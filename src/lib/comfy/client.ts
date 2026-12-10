@@ -145,6 +145,11 @@ export class ComfyClient {
     return Array.isArray(options) ? (options as string[]) : [];
   }
 
+  /** Embedding names (without extension), as `embedding:NAME` takes them */
+  embeddings(): Promise<string[]> {
+    return this.getJson("/embeddings");
+  }
+
   /** Queues a graph. Throws PromptValidationError when ComfyUI rejects it. */
   async queuePrompt(prompt: ComfyPrompt, promptId?: string): Promise<string> {
     const { status, text } = await this.postJson("/prompt", {

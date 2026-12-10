@@ -1,4 +1,6 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { getCompletions, type CompletionContext, type CompletionSources } from "../lib/prompt/completion";
+import { parsePrompt, resolveModelName } from "../lib/prompt/parse";
 import type { GenerationParams } from "../types";
 import { IconButton, Menu } from "./Controls";
 import { Icon } from "./Icon";
@@ -6,29 +8,36 @@ import { Icon } from "./Icon";
 interface Props {
   params: GenerationParams;
   onChange: (patch: Partial<GenerationParams>) => void;
+  /** LoRA files and embeddings from ComfyUI; null when not connected */
+  sources: CompletionSources | null;
 }
 
 const HELP_TEXT = [
-  "Prompt syntax (planned):",
-  "(word:1.2)  emphasis",
-  "<lora:name:0.8>  LoRA",
+  "<lora:name:0.8>  LoRA (model and CLIP weight)",
+  "<lora:name:0.8:0.5>  LoRA (model weight, CLIP weight)",
   "embedding:name  textual inversion",
-  "# comment  ignored line",
+  "(word:1.2)  emphasis",
+  "# comment  ignored line (also //)",
+  "",
+  "Type <lora: or embedding: for suggestions (Tab / Enter to insert).",
 ].join("\n");
 
-export function PromptPanel({ params, onChange }: Props) {
+export function PromptPanel({ params, onChange, sources }: Props) {
   return (
     <div className="prompt-area">
       <PromptEditor
         title="Prompt"
         value={params.prompt}
         onChange={(prompt) => onChange({ prompt })}
+        sources={sources}
         showTools
       />
       <PromptEditor
         title="Negative Prompt"
         value={params.negativePrompt}
         onChange={(negativePrompt) => onChange({ negativePrompt })}
+        sources={sources}
+        isNegative
       />
       <div className="section-header styles-row">
         <span>Styles</span>
@@ -41,20 +50,163 @@ export function PromptPanel({ params, onChange }: Props) {
   );
 }
 
+/**
+ * Pixel position of a character in a wrapping textarea, measured with a hidden copy
+ * of the text that uses the same styles.
+ */
+function caretPosition(el: HTMLTextAreaElement, index: number): { x: number; y: number } {
+  const mirror = document.createElement("div");
+  const style = getComputedStyle(el);
+  for (const prop of [
+    "font",
+    "lineHeight",
+    "paddingTop",
+    "paddingRight",
+    "paddingBottom",
+    "paddingLeft",
+    "whiteSpace",
+    "wordBreak",
+    "overflowWrap",
+    "letterSpacing",
+    "tabSize",
+  ] as const) {
+    mirror.style[prop] = style[prop];
+  }
+  Object.assign(mirror.style, {
+    position: "absolute",
+    visibility: "hidden",
+    top: "0",
+    left: "0",
+    width: `${el.clientWidth}px`,
+    boxSizing: "border-box",
+  });
+  mirror.textContent = el.value.slice(0, index);
+  const marker = document.createElement("span");
+  marker.textContent = "\u200b";
+  mirror.appendChild(marker);
+  document.body.appendChild(mirror);
+  const position = {
+    x: marker.offsetLeft - el.scrollLeft,
+    y: marker.offsetTop + marker.offsetHeight - el.scrollTop,
+  };
+  mirror.remove();
+  return position;
+}
+
+/** Height of each logical line once wrapped, so the line numbers line up */
+function useLineHeights(value: string, textarea: React.RefObject<HTMLTextAreaElement | null>) {
+  const mirror = useRef<HTMLDivElement>(null);
+  const [heights, setHeights] = useState<number[]>([]);
+  const [width, setWidth] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = textarea.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setWidth(el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [textarea]);
+
+  useLayoutEffect(() => {
+    const el = mirror.current;
+    if (!el) return;
+    setHeights(Array.from(el.children, (child) => (child as HTMLElement).offsetHeight));
+  }, [value, width]);
+
+  const lines = value.split("\n");
+  const mirrorElement = (
+    <div className="code-mirror" ref={mirror} style={{ width }} aria-hidden="true">
+      {lines.map((line, i) => (
+        <div key={i}>{line || "\u200b"}</div>
+      ))}
+    </div>
+  );
+  return { heights, mirrorElement, lineCount: lines.length };
+}
+
+interface Suggestion extends CompletionContext {
+  index: number;
+  x: number;
+  y: number;
+}
+
 function PromptEditor({
   title,
   value,
   onChange,
+  sources,
   showTools,
+  isNegative,
 }: {
   title: string;
   value: string;
   onChange: (value: string) => void;
+  sources: CompletionSources | null;
   showTools?: boolean;
+  isNegative?: boolean;
 }) {
   const [collapsed, setCollapsed] = useState(false);
+  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const gutter = useRef<HTMLDivElement>(null);
-  const lineCount = Math.max(1, value.split("\n").length);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const { heights, mirrorElement, lineCount } = useLineHeights(value, textarea);
+
+  const updateSuggestion = (text: string, caret: number) => {
+    const el = textarea.current;
+    const context = sources && el ? getCompletions(text, caret, sources) : null;
+    if (!context || context.items.length === 0 || !el) {
+      setSuggestion(null);
+      return;
+    }
+    const { x, y } = caretPosition(el, context.from);
+    setSuggestion((s) => ({
+      ...context,
+      // Keep the highlighted row while typing when it is still in range
+      index: s && s.from === context.from ? Math.min(s.index, context.items.length - 1) : 0,
+      x: Math.max(0, Math.min(x, el.clientWidth - 260)),
+      y,
+    }));
+  };
+
+  const accept = (s: Suggestion, index = s.index) => {
+    const item = s.items[index];
+    const next = value.slice(0, s.from) + item.insert + value.slice(s.to);
+    onChange(next);
+    setSuggestion(null);
+    const caret = s.from + item.insert.length;
+    requestAnimationFrame(() => {
+      textarea.current?.focus();
+      textarea.current?.setSelectionRange(caret, caret);
+    });
+  };
+
+  const insertAtCaret = (snippet: string) => {
+    const el = textarea.current;
+    const caret = el?.selectionStart ?? value.length;
+    const next = value.slice(0, caret) + snippet + value.slice(el?.selectionEnd ?? caret);
+    onChange(next);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(caret + snippet.length, caret + snippet.length);
+      updateSuggestion(next, caret + snippet.length);
+    });
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!suggestion) return;
+    const count = suggestion.items.length;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      setSuggestion({ ...suggestion, index: (suggestion.index + delta + count) % count });
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      accept(suggestion);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setSuggestion(null);
+    }
+  };
 
   return (
     <div className={`prompt-editor ${collapsed ? "collapsed" : ""}`}>
@@ -63,40 +215,115 @@ function PromptEditor({
           {title}
           <Icon name={collapsed ? "chevronDown" : "chevronUp"} size={13} />
         </button>
-        {showTools && (
-          <div className="section-actions">
-            <IconButton icon="help" title={HELP_TEXT} />
-            <Menu
-              align="right"
-              trigger={(open) => <IconButton icon="more" title="More" onClick={open} />}
-              items={[
-                { label: "Clear", onSelect: () => onChange("") },
-                {
-                  label: "Copy",
-                  onSelect: () => void navigator.clipboard?.writeText(value),
-                },
-              ]}
-            />
-          </div>
-        )}
-      </div>
-      {!collapsed && (
-        <div className="code-box">
-          <div className="code-gutter" ref={gutter} aria-hidden="true">
-            {Array.from({ length: lineCount }, (_, i) => (
-              <div key={i}>{i + 1}</div>
-            ))}
-          </div>
-          <textarea
-            spellCheck={false}
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            onScroll={(e) => {
-              if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop;
-            }}
+        <div className="section-actions">
+          {showTools && <IconButton icon="help" title={HELP_TEXT} />}
+          <Menu
+            align="right"
+            trigger={(open) => <IconButton icon="more" title="More" onClick={open} />}
+            items={[
+              { label: "Insert LoRA", onSelect: () => insertAtCaret("<lora:"), disabled: isNegative },
+              { label: "Insert embedding", onSelect: () => insertAtCaret(" embedding:") },
+              { label: "Copy", onSelect: () => void navigator.clipboard?.writeText(value) },
+              { label: "Clear", onSelect: () => onChange("") },
+            ]}
           />
         </div>
+      </div>
+      {!collapsed && (
+        <>
+          <div className="code-box">
+            <div className="code-gutter" ref={gutter} aria-hidden="true">
+              {Array.from({ length: lineCount }, (_, i) => (
+                <div key={i} style={heights[i] ? { height: heights[i] } : undefined}>
+                  {i + 1}
+                </div>
+              ))}
+            </div>
+            <textarea
+              ref={textarea}
+              spellCheck={false}
+              value={value}
+              onChange={(e) => {
+                onChange(e.target.value);
+                updateSuggestion(e.target.value, e.target.selectionStart);
+              }}
+              onKeyDown={onKeyDown}
+              onClick={(e) => updateSuggestion(value, e.currentTarget.selectionStart)}
+              onBlur={() => setTimeout(() => setSuggestion(null), 150)}
+              onScroll={(e) => {
+                if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop;
+                setSuggestion(null);
+              }}
+            />
+            {mirrorElement}
+            {suggestion && (
+              <div className="completion-list" style={{ left: 34 + suggestion.x, top: suggestion.y }} role="listbox">
+                {suggestion.items.map((item, i) => (
+                  <div
+                    key={`${item.insert}-${i}`}
+                    role="option"
+                    aria-selected={i === suggestion.index}
+                    className={`completion-item ${i === suggestion.index ? "active" : ""}`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      accept(suggestion, i);
+                    }}
+                  >
+                    <span>{item.label}</span>
+                    {item.detail && <span className="completion-detail">{item.detail}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <PromptSummary value={value} sources={sources} isNegative={isNegative} />
+        </>
       )}
+    </div>
+  );
+}
+
+/** LoRAs found in the text and problems with the syntax */
+function PromptSummary({
+  value,
+  sources,
+  isNegative,
+}: {
+  value: string;
+  sources: CompletionSources | null;
+  isNegative?: boolean;
+}) {
+  const parsed = useMemo(() => parsePrompt(value), [value]);
+  if (parsed.loras.length === 0 && parsed.issues.length === 0) return null;
+
+  return (
+    <div className="prompt-summary">
+      {parsed.loras.map((lora, i) => {
+        const resolved = sources ? resolveModelName(lora.name, sources.loras) : null;
+        const error = isNegative
+          ? "Ignored in the negative prompt"
+          : resolved && "error" in resolved
+            ? resolved.error
+            : null;
+        const weights =
+          lora.modelStrength === lora.clipStrength
+            ? `${lora.modelStrength}`
+            : `${lora.modelStrength} / ${lora.clipStrength}`;
+        return (
+          <span
+            key={`${lora.name}-${i}`}
+            className={`lora-chip ${error ? "invalid" : ""}`}
+            title={error ?? (resolved && "file" in resolved ? resolved.file : "Not checked (not connected)")}
+          >
+            LoRA {lora.name} <b>{weights}</b>
+          </span>
+        );
+      })}
+      {parsed.issues.map((issue, i) => (
+        <span key={i} className={`prompt-issue ${issue.severity}`}>
+          {issue.message}
+        </span>
+      ))}
     </div>
   );
 }

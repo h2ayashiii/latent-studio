@@ -1,4 +1,5 @@
 import type { GenerationParams, ProjectKind, StepModule } from "../../types";
+import { embeddingExists, parsePrompt, resolveModelName } from "../prompt/parse";
 import type { ComfyPrompt } from "./client";
 
 /** An output of a node: [node id, output index] */
@@ -30,6 +31,10 @@ export interface WorkflowRequest {
   /** Name of the uploaded input image as LoadImage takes it (image to image only) */
   inputImageName?: string;
   filenamePrefix?: string;
+  /** LoRA files ComfyUI has, to resolve names written in the prompt. Without it names are used as written. */
+  loras?: string[];
+  /** Embedding names ComfyUI has, to warn about missing ones */
+  embeddings?: string[];
 }
 
 export interface BuiltWorkflow {
@@ -43,6 +48,8 @@ export interface BuiltWorkflow {
   height: number;
   /** Enabled steps that are not supported yet and were skipped */
   skippedSteps: StepModule["type"][];
+  /** Problems that did not stop the build (e.g. a missing embedding) */
+  warnings: string[];
 }
 
 export class WorkflowError extends Error {
@@ -73,19 +80,52 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
   const g = new GraphBuilder();
   const nodeLabels: Record<string, string> = {};
   const skippedSteps: StepModule["type"][] = [];
+  const warnings: string[] = [];
+
+  // Prompt syntax: LoRA tags and comments
+  const positivePrompt = parsePrompt(params.prompt);
+  const negativePrompt = parsePrompt(params.negativePrompt);
+  const errors = [...positivePrompt.issues, ...negativePrompt.issues].filter((i) => i.severity === "error");
+  if (errors.length > 0) throw new WorkflowError(errors.map((e) => e.message).join("\n"));
+  warnings.push(...[...positivePrompt.issues, ...negativePrompt.issues].map((i) => i.message));
+  if (negativePrompt.loras.length > 0) {
+    warnings.push("LoRA tags in the negative prompt are ignored");
+  }
+  if (request.embeddings) {
+    for (const name of [...positivePrompt.embeddings, ...negativePrompt.embeddings]) {
+      if (!embeddingExists(name, request.embeddings)) warnings.push(`Embedding not found: ${name}`);
+    }
+  }
 
   // Model, CLIP and VAE
   const checkpoint = g.add("CheckpointLoaderSimple", { ckpt_name: params.model }, "Checkpoint");
-  const model = out(checkpoint, 0);
+  let model = out(checkpoint, 0);
   let clip = out(checkpoint, 1);
   let vae = out(checkpoint, 2);
   if (params.vae) vae = out(g.add("VAELoader", { vae_name: params.vae }, "VAE"));
+
+  for (const lora of positivePrompt.loras) {
+    let file = lora.name;
+    if (request.loras) {
+      const resolved = resolveModelName(lora.name, request.loras);
+      if ("error" in resolved) throw new WorkflowError(resolved.error);
+      file = resolved.file;
+    }
+    const loader = g.add(
+      "LoraLoader",
+      { model, clip, lora_name: file, strength_model: lora.modelStrength, strength_clip: lora.clipStrength },
+      `LoRA ${lora.name}`,
+    );
+    model = out(loader, 0);
+    clip = out(loader, 1);
+  }
+
   if (params.clipSkip > 1) {
     clip = out(g.add("CLIPSetLastLayer", { clip, stop_at_clip_layer: -params.clipSkip }, "CLIP Skip"));
   }
 
-  const positive = out(g.add("CLIPTextEncode", { text: params.prompt, clip }, "Prompt"));
-  const negative = out(g.add("CLIPTextEncode", { text: params.negativePrompt, clip }, "Negative Prompt"));
+  const positive = out(g.add("CLIPTextEncode", { text: positivePrompt.text, clip }, "Prompt"));
+  const negative = out(g.add("CLIPTextEncode", { text: negativePrompt.text, clip }, "Negative Prompt"));
 
   // Current data: a latent or an image, and its size
   let state: { type: "latent" | "image"; link: Link } ;
@@ -217,5 +257,5 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     "Output",
   );
 
-  return { prompt: g.build(), outputNodeId: save, nodeLabels, width, height, skippedSteps };
+  return { prompt: g.build(), outputNodeId: save, nodeLabels, width, height, skippedSteps, warnings };
 }

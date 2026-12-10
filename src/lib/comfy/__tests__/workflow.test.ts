@@ -151,3 +151,54 @@ describe("buildWorkflow", () => {
     expect(() => buildWorkflow({ kind: "imageToImage", params: params(), seed: 1 })).toThrow(WorkflowError);
   });
 });
+
+describe("buildWorkflow with prompt syntax", () => {
+  const loras = ["SDXL/detail.safetensors", "style.safetensors"];
+
+  it("chains LoRA loaders between the checkpoint and the sampler and CLIP", () => {
+    const { prompt } = buildWorkflow({
+      kind: "textToImage",
+      params: params({
+        modules: [],
+        clipSkip: 2,
+        prompt: "# comment\na cat, <lora:detail:0.7>, <lora:style:0.5:1>\nsmile",
+        negativePrompt: "blurry",
+      }),
+      seed: 1,
+      loras,
+    });
+    expectLinksValid(prompt);
+    const [ckptId] = single(prompt, "CheckpointLoaderSimple");
+    const loaders = byClass(prompt, "LoraLoader");
+    expect(loaders.map(([, n]) => n.inputs)).toEqual([
+      { model: [ckptId, 0], clip: [ckptId, 1], lora_name: "SDXL/detail.safetensors", strength_model: 0.7, strength_clip: 0.7 },
+      { model: [loaders[0][0], 0], clip: [loaders[0][0], 1], lora_name: "style.safetensors", strength_model: 0.5, strength_clip: 1 },
+    ]);
+    const last = loaders[1][0];
+    expect(single(prompt, "KSampler")[1].inputs.model).toEqual([last, 0]);
+    // CLIP skip comes after the LoRAs
+    expect(single(prompt, "CLIPSetLastLayer")[1].inputs.clip).toEqual([last, 1]);
+    expect(byClass(prompt, "CLIPTextEncode").map(([, n]) => n.inputs.text)).toEqual(["a cat\nsmile", "blurry"]);
+  });
+
+  it("stops on unknown or malformed LoRAs and warns about the rest", () => {
+    const build = (prompt: string, negativePrompt = "") =>
+      buildWorkflow({
+        kind: "textToImage",
+        params: params({ modules: [], prompt, negativePrompt }),
+        seed: 1,
+        loras,
+        embeddings: ["EasyNegative"],
+      });
+    expect(() => build("<lora:missing>")).toThrow("LoRA not found: missing");
+    expect(() => build("<lora:style:x>")).toThrow("Invalid weight");
+    const { warnings, prompt } = build("a cat embedding:unknown", "<lora:style> embedding:easynegative");
+    expect(warnings).toEqual(["LoRA tags in the negative prompt are ignored", "Embedding not found: unknown"]);
+    expect(byClass(prompt, "LoraLoader")).toHaveLength(0);
+  });
+
+  it("uses names as written when the LoRA list is not known", () => {
+    const { prompt } = buildWorkflow({ kind: "textToImage", params: params({ modules: [], prompt: "<lora:x>" }), seed: 1 });
+    expect(single(prompt, "LoraLoader")[1].inputs.lora_name).toBe("x");
+  });
+});
