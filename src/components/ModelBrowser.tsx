@@ -1,0 +1,445 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import {
+  baseModels,
+  filterModels,
+  formatSize,
+  kindCounts,
+  kindLabel,
+  loadThumbnail,
+  modelTitle,
+  type InfoFilter,
+  type JobSummary,
+  type ModelEntry,
+  type Models,
+  type ModelSettings,
+} from "../lib/models";
+import { IconButton } from "./Controls";
+import { Icon } from "./Icon";
+
+/** What a model can be used for in the active project */
+export type ModelUse = "model" | "vae" | "prompt" | "negativePrompt";
+
+interface Props {
+  models: Models;
+  /** Kind to show when the view opens, e.g. checkpoints from the Model search button */
+  kindRequest: { kind: string | null; at: number };
+  onUse: (entry: ModelEntry, use: ModelUse) => void;
+  onOpenBackend: () => void;
+  notify: (kind: "error" | "warning" | "info", message: string) => void;
+}
+
+const INFO_FILTERS: Record<InfoFilter, string> = {
+  all: "All",
+  withInfo: "With info",
+  withoutInfo: "Without info",
+};
+
+const SOURCE_LABELS: Record<string, string> = {
+  civitai: "Civitai",
+  stabilityMatrix: "Stability Matrix (.cm-info.json)",
+  civitaiInfo: ".civitai.info file",
+};
+
+function summaryText(summary: JobSummary) {
+  const parts = [];
+  if (summary.found) parts.push(`${summary.found} found on Civitai`);
+  if (summary.notFound) parts.push(`${summary.notFound} not on Civitai`);
+  if (summary.hashed) parts.push(`${summary.hashed} hashed`);
+  if (summary.cancelled) parts.push("cancelled");
+  return parts.join(", ") || "Nothing to do";
+}
+
+/** Plain text of Civitai's HTML description; nothing of it is run or rendered as HTML */
+function plainText(html: string) {
+  const doc = new DOMParser().parseFromString(html.replace(/<\/(p|li|h\d)>|<br\s*\/?>/gi, "\n"), "text/html");
+  for (const el of doc.querySelectorAll("script, style")) el.remove();
+  return (doc.body.textContent ?? "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function Thumbnail({ entry, large }: { entry: ModelEntry; large?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSrc(null);
+    const el = ref.current;
+    if (!el || !entry.hasThumbnail) return;
+    let cancelled = false;
+    const observer = new IntersectionObserver((items) => {
+      if (!items.some((i) => i.isIntersecting)) return;
+      observer.disconnect();
+      void loadThumbnail(entry.path).then((url) => !cancelled && setSrc(url));
+    });
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [entry.path, entry.hasThumbnail]);
+
+  return (
+    <div className={`model-thumb ${large ? "large" : ""}`} ref={ref}>
+      {src ? <img src={src} alt="" draggable={false} /> : <Icon name="file" size={large ? 40 : 28} />}
+    </div>
+  );
+}
+
+function SettingsPanel({ models, onClose }: { models: Models; onClose: () => void }) {
+  const [settings, setSettings] = useState<ModelSettings | null>(null);
+  useEffect(() => {
+    void models.settings().then(setSettings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  if (!settings) return null;
+  return (
+    <div className="model-settings">
+      <label htmlFor="civitai-key">Civitai API key (optional)</label>
+      <input
+        id="civitai-key"
+        className="text-input"
+        type="password"
+        value={settings.civitaiApiKey ?? ""}
+        placeholder="Only for models that need a Civitai login"
+        onChange={(e) => setSettings({ ...settings, civitaiApiKey: e.target.value || null })}
+      />
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={settings.showNsfwPreviews}
+          onChange={(e) => setSettings({ ...settings, showNsfwPreviews: e.target.checked })}
+        />
+        Use NSFW preview images from Civitai
+      </label>
+      <div className="dialog-row">
+        <button
+          type="button"
+          className="primary-button"
+          onClick={() => void models.saveSettings(settings).then(onClose)}
+        >
+          Save
+        </button>
+        <button type="button" className="secondary-button" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Details({
+  entry,
+  models,
+  onUse,
+  run,
+}: {
+  entry: ModelEntry;
+  models: Models;
+  onUse: Props["onUse"];
+  run: (job: () => Promise<JobSummary>) => void;
+}) {
+  const info = entry.info;
+  const description = useMemo(() => (info?.description ? plainText(info.description) : ""), [info?.description]);
+  const [showDescription, setShowDescription] = useState(false);
+  const uses: [ModelUse, string][] =
+    entry.kind === "checkpoints"
+      ? [["model", "Use as model"]]
+      : entry.kind === "vae"
+        ? [["vae", "Use as VAE"]]
+        : entry.kind === "loras"
+          ? [["prompt", "Add to prompt"]]
+          : entry.kind === "embeddings"
+            ? [
+                ["prompt", "Add to prompt"],
+                ["negativePrompt", "Add to negative"],
+              ]
+            : [];
+
+  const rows: [string, string | null | undefined][] = [
+    ["File", entry.comfyName],
+    ["Kind", kindLabel(entry.kind)],
+    ["Size", formatSize(entry.size)],
+    ["Modified", new Date(entry.modified * 1000).toLocaleString()],
+    ["Version", info?.versionName],
+    ["Base model", info?.baseModel],
+    ["Type", info?.modelType],
+    ["Author", info?.author],
+    ["Info from", info ? SOURCE_LABELS[info.source] : entry.civitai === "notFound" ? "Not found on Civitai" : null],
+    ["AutoV2", entry.autoV2],
+  ];
+
+  return (
+    <div className="model-details">
+      <Thumbnail entry={entry} large />
+      <div className="model-details-title">{modelTitle(entry)}</div>
+      <div className="model-actions">
+        {uses.map(([use, label]) => (
+          <button key={use} type="button" className="primary-button" onClick={() => onUse(entry, use)}>
+            {label}
+          </button>
+        ))}
+        <button
+          type="button"
+          className="secondary-button"
+          disabled={models.busy}
+          onClick={() => run(() => models.fetchCivitai([entry.path], entry.civitai !== null))}
+        >
+          {entry.civitai ? "Refresh from Civitai" : "Get info from Civitai"}
+        </button>
+        {!entry.sha256 && (
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={models.busy}
+            onClick={() => run(() => models.hash([entry.path]))}
+          >
+            Compute hash
+          </button>
+        )}
+      </div>
+      <dl className="model-fields">
+        {rows
+          .filter(([, value]) => value)
+          .map(([label, value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        {entry.sha256 && (
+          <div>
+            <dt>SHA256</dt>
+            <dd className="hash" title="Click to copy" onClick={() => void navigator.clipboard.writeText(entry.sha256!)}>
+              {entry.sha256}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {!!info?.trainedWords.length && (
+        <div className="model-words">
+          <div className="model-section-label">Trigger words (click to copy)</div>
+          {info.trainedWords.map((word) => (
+            <button key={word} type="button" className="word-chip" onClick={() => void navigator.clipboard.writeText(word)}>
+              {word}
+            </button>
+          ))}
+        </div>
+      )}
+      {!!info?.tags.length && (
+        <div className="model-words">
+          <div className="model-section-label">Tags</div>
+          {info.tags.map((tag) => (
+            <span key={tag} className="tag-chip">
+              {tag}
+            </span>
+          ))}
+        </div>
+      )}
+      {description && (
+        <div className="model-description">
+          <button type="button" className="link-button small" onClick={() => setShowDescription((v) => !v)}>
+            {showDescription ? "Hide description" : "Show description"}
+          </button>
+          {showDescription && <p>{description}</p>}
+        </div>
+      )}
+      <div className="model-links">
+        {info?.url && (
+          <button type="button" className="link-button small" onClick={() => void openUrl(info.url!)}>
+            Open on Civitai
+          </button>
+        )}
+        <button type="button" className="link-button small" onClick={() => void revealItemInDir(entry.path)}>
+          Show in folder
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Models in the models folder: search, information from Civitai, and use in the active project */
+export function ModelBrowser({ models, kindRequest, onUse, onOpenBackend, notify }: Props) {
+  const [kind, setKind] = useState<string | null>(kindRequest.kind);
+  const [query, setQuery] = useState("");
+  const [baseModel, setBaseModel] = useState<string | null>(null);
+  const [infoFilter, setInfoFilter] = useState<InfoFilter>("all");
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const { list, refresh } = models;
+
+  useEffect(() => setKind(kindRequest.kind), [kindRequest]);
+  useEffect(() => {
+    if (models.available && !list) refresh().catch((e) => notify("error", String(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [models.available]);
+
+  const entries = list?.entries ?? [];
+  const counts = useMemo(() => kindCounts(entries), [entries]);
+  const bases = useMemo(() => baseModels(entries), [entries]);
+  const shown = useMemo(
+    () => filterModels(entries, { kind, query, baseModel, info: infoFilter }),
+    [entries, kind, query, baseModel, infoFilter],
+  );
+  const selected = entries.find((e) => e.path === selectedPath) ?? null;
+  const unchecked = shown.filter((e) => e.civitai === null);
+
+  const run = (job: () => Promise<JobSummary>) => {
+    job()
+      .then((summary) => {
+        notify(summary.failed.length ? "warning" : "info", summaryText(summary));
+        for (const failure of summary.failed.slice(0, 3)) notify("error", failure);
+      })
+      .catch((e) => notify("error", String(e)));
+  };
+
+  if (!models.available) {
+    return (
+      <div className="models-empty">
+        Model management reads the models folder, so it is only available in the desktop app.
+      </div>
+    );
+  }
+
+  if (list && !list.modelsDir) {
+    return (
+      <div className="models-empty">
+        <p>No models folder is set.</p>
+        <button type="button" className="primary-button" onClick={onOpenBackend}>
+          Choose the models folder
+        </button>
+      </div>
+    );
+  }
+
+  const progress = models.progress;
+  return (
+    <div className="models-view">
+      <aside className="models-sidebar">
+        <button type="button" className={`kind-item ${kind === null ? "active" : ""}`} onClick={() => setKind(null)}>
+          <span>All models</span>
+          <span className="count">{entries.length}</span>
+        </button>
+        {counts.map(([k, count]) => (
+          <button key={k} type="button" className={`kind-item ${kind === k ? "active" : ""}`} onClick={() => setKind(k)}>
+            <span>{kindLabel(k)}</span>
+            <span className="count">{count}</span>
+          </button>
+        ))}
+        <div className="models-folder" title={list?.modelsDir ?? ""}>
+          <div className="model-section-label">Models folder</div>
+          <div className="folder-path">{list?.modelsDir}</div>
+          <button type="button" className="link-button small" onClick={onOpenBackend}>
+            Change
+          </button>
+        </div>
+      </aside>
+
+      <section className="models-main">
+        <div className="models-toolbar">
+          <div className="search-box">
+            <Icon name="search" size={14} />
+            <input
+              value={query}
+              placeholder="Search name, trigger word, tag, hash..."
+              spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <select className="text-input" value={baseModel ?? ""} onChange={(e) => setBaseModel(e.target.value || null)}>
+            <option value="">All base models</option>
+            {bases.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+          <select className="text-input" value={infoFilter} onChange={(e) => setInfoFilter(e.target.value as InfoFilter)}>
+            {(Object.keys(INFO_FILTERS) as InfoFilter[]).map((k) => (
+              <option key={k} value={k}>
+                {INFO_FILTERS[k]}
+              </option>
+            ))}
+          </select>
+          <span className="spacer" />
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={models.busy || !unchecked.length}
+            title="Hash the files (if needed) and look them up on Civitai. Files already looked up are skipped."
+            onClick={() => run(() => models.fetchCivitai(unchecked.map((e) => e.path)))}
+          >
+            Get info from Civitai ({unchecked.length})
+          </button>
+          <IconButton
+            icon="repeat"
+            title="Rescan the models folder"
+            disabled={models.busy || models.loading}
+            onClick={() => void refresh().catch((e) => notify("error", String(e)))}
+          />
+          <IconButton icon="settings" title="Civitai settings" onClick={() => setShowSettings((v) => !v)} />
+        </div>
+
+        {showSettings && <SettingsPanel models={models} onClose={() => setShowSettings(false)} />}
+
+        {models.busy && (
+          <div className="models-progress">
+            <span>
+              {progress
+                ? `${progress.task === "hash" || progress.fraction < 1 ? "Hashing" : "Asking Civitai"} ${progress.current + 1}/${progress.total}: ${progress.name}`
+                : "Working..."}
+            </span>
+            <div className="progress-track">
+              <div
+                className="progress-fill"
+                style={{
+                  width: `${progress ? ((progress.current + progress.fraction) / progress.total) * 100 : 0}%`,
+                }}
+              />
+            </div>
+            <button type="button" className="link-button small" onClick={() => void models.cancel()}>
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {models.loading && !list ? (
+          <div className="models-empty">Scanning the models folder...</div>
+        ) : shown.length === 0 ? (
+          <div className="models-empty">{entries.length ? "No models match" : "No model files found in this folder"}</div>
+        ) : (
+          <div className="model-grid">
+            {shown.map((entry) => (
+              <button
+                key={entry.path}
+                type="button"
+                className={`model-card ${entry.path === selectedPath ? "selected" : ""}`}
+                onClick={() => setSelectedPath(entry.path)}
+                onDoubleClick={() => {
+                  if (entry.kind === "checkpoints") onUse(entry, "model");
+                }}
+                title={entry.comfyName}
+              >
+                <Thumbnail entry={entry} />
+                <div className="model-card-title">{modelTitle(entry)}</div>
+                <div className="model-card-sub">
+                  {kind === null && <span className="kind-badge">{kindLabel(entry.kind)}</span>}
+                  {entry.info?.baseModel && <span>{entry.info.baseModel}</span>}
+                  <span>{formatSize(entry.size)}</span>
+                  {entry.civitai === "notFound" && <span className="muted">not on Civitai</span>}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <aside className="models-detail-panel">
+        {selected ? (
+          <Details entry={selected} models={models} onUse={onUse} run={run} />
+        ) : (
+          <div className="models-empty small">Select a model to see its details</div>
+        )}
+      </aside>
+    </div>
+  );
+}

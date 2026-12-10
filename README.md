@@ -12,6 +12,7 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 - Gallery：生成した画像の一覧（アプリを閉じると消えます）。プロンプトとシードで検索、パラメータの呼び戻し、Image to Image への送信、削除
 - プロンプト：`<lora:名前:強さ>` で LoRA を使えます。`embedding:名前` で埋め込み、`#` または `//` で始まる行はコメントです。`<lora:` と `embedding:` の入力中は、ComfyUI の一覧から候補を出します（Enter / Tab で挿入）
 - バックエンド：ComfyUI を WSL Containers（wslc）で動かします。初回起動時に設定画面が開き、モデルフォルダを選んで「Run setup」でインストールします（数 GB をダウンロード）。以降はアプリの起動で ComfyUI も起動し、終了で停止します。タイトルバーの「Backend」から設定、起動・停止、ログを確認できます
+- モデル：タイトルバー左の「Models」で、モデルフォルダのモデルを種類ごとに一覧・検索できます。Stability Matrix の `.cm-info.json` があればその情報を使い、なければ「Get info from Civitai」でファイルのハッシュから Civitai の情報とプレビュー画像を取得します（アカウント不要）。Checkpoint・VAE の設定、LoRA・Embedding のプロンプトへの追加もここからできます
 - 未対応：Addons（FreeU など）と FaceDetailer は追加できますが生成には使われません（FaceDetailer は有効にすると警告を出して飛ばします）。Styles、タグの入力補完、生成画像の一覧の保存
 
 進み具合と、やり残している項目の一覧は [docs/plan.md](docs/plan.md) の「5. 進み具合」にあります。
@@ -83,6 +84,8 @@ cd src-tauri && LATENT_STUDIO_WSLC=<wslc のパス> cargo test --lib full_lifecy
 | `src/lib/comfy/workflow.ts` | パラメータから ComfyUI のグラフ（API 形式）を組み立てる |
 | `src/lib/comfy/transport.ts` | 通信経路（Tauri では Rust 経由、ブラウザでは直接） |
 | `src/lib/prompt/` | プロンプトの解析（LoRA、埋め込み、コメント）と入力補完の候補 |
+| `src-tauri/src/models/` | モデルフォルダの走査、ハッシュ、情報ファイルと Civitai の情報、サムネイル |
+| `src/lib/models.ts`、`src/components/ModelBrowser.tsx` | モデル画面と検索 |
 | `src/lib/backend.ts`、`src/components/BackendDialog.tsx` | バックエンドの状態と設定画面 |
 | `src/lib/useComfy.ts` | 接続の管理と、ComfyUI から取得した一覧 |
 | `src/lib/generation.ts` | 生成の実行（ComfyUI、または未接続時のダミー） |

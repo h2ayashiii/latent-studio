@@ -25,13 +25,15 @@ interface Props {
   params: GenerationParams;
   lists: OptionLists;
   onChange: (patch: Partial<GenerationParams>) => void;
+  /** Opens the model browser on checkpoints */
+  onSearchModels?: () => void;
 }
 
-export function ConfigPanel({ kind, params, lists, onChange }: Props) {
+export function ConfigPanel({ kind, params, lists, onChange, onSearchModels }: Props) {
   return (
     <Panel title="Config" className="config-panel">
       <div className="config-scroll">
-        <ModelCard params={params} lists={lists} onChange={onChange} />
+        <ModelCard params={params} lists={lists} onChange={onChange} onSearchModels={onSearchModels} />
         {kind === "imageToImage" && <InputImageCard params={params} onChange={onChange} />}
         <SamplerCard kind={kind} params={params} lists={lists} onChange={onChange} />
         <StepsSection params={params} lists={lists} onChange={onChange} />
@@ -42,7 +44,7 @@ export function ConfigPanel({ kind, params, lists, onChange }: Props) {
   );
 }
 
-function ModelCard({ params, lists, onChange }: Omit<Props, "kind">) {
+function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kind">) {
   const [showSettings, setShowSettings] = useState(false);
   return (
     <Card>
@@ -54,7 +56,7 @@ function ModelCard({ params, lists, onChange }: Omit<Props, "kind">) {
           placeholder=""
           onChange={(model) => onChange({ model })}
         />
-        <IconButton icon="search" title="Search models (planned)" disabled />
+        <IconButton icon="search" title="Browse models" onClick={onSearchModels} />
         <IconButton
           icon="settings"
           title="Model settings"

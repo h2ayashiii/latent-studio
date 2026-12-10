@@ -5,6 +5,7 @@ import { ConnectionDialog } from "./components/ConnectionDialog";
 import { Panel } from "./components/Controls";
 import { Gallery } from "./components/Gallery";
 import { GenerateBar } from "./components/GenerateBar";
+import { ModelBrowser, type ModelUse } from "./components/ModelBrowser";
 import { ImageOutput } from "./components/ImageOutput";
 import { PromptPanel } from "./components/PromptPanel";
 import { TitleBar } from "./components/TitleBar";
@@ -13,6 +14,8 @@ import { createProject, newId, randomSeed } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { generateSimulated, generateWithComfy } from "./lib/generation";
 import { useBackend } from "./lib/backend";
+import { useModels, type ModelEntry } from "./lib/models";
+import { loraTagName } from "./lib/prompt/completion";
 import { getOptionLists } from "./lib/optionLists";
 import { useComfy } from "./lib/useComfy";
 import type { GeneratedImage, GenerationParams, GenerationProgress, Project, ProjectKind } from "./types";
@@ -30,6 +33,8 @@ export function App() {
   const [gridView, setGridView] = useState(false);
   const [showConnection, setShowConnection] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
+  const [view, setView] = useState<"generate" | "models">("generate");
+  const [kindRequest, setKindRequest] = useState<{ kind: string | null; at: number }>({ kind: null, at: 0 });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const repeatRef = useRef(repeat);
@@ -87,6 +92,31 @@ export function App() {
 
   const updateParams = (patch: Partial<GenerationParams>) =>
     updateProject(active.id, (p) => ({ ...p, params: { ...p.params, ...patch } }));
+
+  const models = useModels();
+  const openModels = (kind: string | null) => {
+    setKindRequest({ kind, at: Date.now() });
+    setView("models");
+  };
+
+  /** Puts a model from the model browser into the active project */
+  const useModel = (entry: ModelEntry, use: ModelUse) => {
+    const name = entry.comfyName;
+    const listed = (names: string[] | undefined) => !comfy.state.options || (names ?? []).includes(name);
+    if (use === "model" || use === "vae") {
+      updateParams(use === "model" ? { model: name } : { vae: name });
+      if (!listed(use === "model" ? comfy.state.options?.checkpoints : comfy.state.options?.vaes)) {
+        notify("warning", "ComfyUI does not list this file yet. Reload the model lists or restart the backend.");
+      }
+      setView("generate");
+      return;
+    }
+    const tag = entry.kind === "loras" ? `<lora:${loraTagName(name)}:1>` : `embedding:${loraTagName(name)}`;
+    const field = use === "negativePrompt" ? "negativePrompt" : "prompt";
+    const current = active.params[field].trimEnd();
+    updateParams({ [field]: current ? `${current}, ${tag}` : tag });
+    notify("info", `Added ${tag} to the ${use === "negativePrompt" ? "negative prompt" : "prompt"}`);
+  };
 
   const addProject = (kind: ProjectKind, params?: GenerationParams) => {
     projectCounter.current += 1;
@@ -194,6 +224,8 @@ export function App() {
         activeId={active.id}
         comfy={comfy.state}
         backend={backend.info?.status ?? null}
+        view={view}
+        onViewChange={(v) => (v === "models" ? openModels(null) : setView(v))}
         onOpenBackend={() => setShowBackend(true)}
         onSelect={setActiveId}
         onClose={closeProject}
@@ -202,8 +234,25 @@ export function App() {
         onConnectToggle={() => (connected ? comfy.disconnect() : void comfy.connect(comfy.state.url))}
         onRefreshModels={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
       />
-      <main className="workspace">
-        <ConfigPanel kind={active.kind} params={active.params} lists={lists} onChange={updateParams} />
+      {view === "models" && (
+        <main className="workspace models-workspace">
+          <ModelBrowser
+            models={models}
+            kindRequest={kindRequest}
+            onUse={useModel}
+            onOpenBackend={() => setShowBackend(true)}
+            notify={notify}
+          />
+        </main>
+      )}
+      <main className="workspace" hidden={view !== "generate"}>
+        <ConfigPanel
+          kind={active.kind}
+          params={active.params}
+          lists={lists}
+          onChange={updateParams}
+          onSearchModels={() => openModels("checkpoints")}
+        />
         <div className="center-column">
           <Panel title="Prompt" className="prompt-panel">
             <PromptPanel params={active.params} onChange={updateParams} sources={comfy.state.options} />

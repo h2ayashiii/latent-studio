@@ -223,7 +223,7 @@ pub fn split_args(text: &str) -> Vec<String> {
 }
 
 /// Model folders for each ComfyUI folder name, relative to the models folder
-fn model_folders(layout: ModelLayout) -> &'static [(&'static str, &'static [&'static str])] {
+pub fn model_folders(layout: ModelLayout) -> &'static [(&'static str, &'static [&'static str])] {
     match layout {
         // The Models folder of Stability Matrix
         ModelLayout::StabilityMatrix => &[

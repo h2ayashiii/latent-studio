@@ -1,0 +1,214 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+/** Model files in the models folder and their information (src-tauri/src/models) */
+
+export interface ModelInfo {
+  source: "civitai" | "stabilityMatrix" | "civitaiInfo";
+  modelId: number | null;
+  versionId: number | null;
+  modelName: string | null;
+  versionName: string | null;
+  modelType: string | null;
+  baseModel: string | null;
+  trainedWords: string[];
+  tags: string[];
+  nsfw: boolean;
+  author: string | null;
+  description: string | null;
+  url: string | null;
+}
+
+export interface ModelEntry {
+  /** ComfyUI's folder name: checkpoints, loras, vae, ... */
+  kind: string;
+  comfyName: string;
+  fileName: string;
+  path: string;
+  size: number;
+  modified: number;
+  sha256: string | null;
+  autoV2: string | null;
+  info: ModelInfo | null;
+  civitai: "found" | "notFound" | null;
+  hasThumbnail: boolean;
+}
+
+export interface ModelList {
+  modelsDir: string | null;
+  layout: "stabilityMatrix" | "comfyui";
+  entries: ModelEntry[];
+}
+
+export interface ModelProgress {
+  task: "hash" | "civitai";
+  current: number;
+  total: number;
+  name: string;
+  fraction: number;
+}
+
+export interface JobSummary {
+  hashed: number;
+  found: number;
+  notFound: number;
+  failed: string[];
+  cancelled: boolean;
+}
+
+export interface ModelSettings {
+  civitaiApiKey: string | null;
+  showNsfwPreviews: boolean;
+}
+
+export const KIND_LABELS: Record<string, string> = {
+  checkpoints: "Checkpoints",
+  loras: "LoRA",
+  embeddings: "Embeddings",
+  vae: "VAE",
+  upscale_models: "Upscalers",
+  controlnet: "ControlNet",
+  diffusion_models: "Diffusion models",
+  text_encoders: "Text encoders",
+  clip_vision: "CLIP vision",
+  hypernetworks: "Hypernetworks",
+  style_models: "Style models",
+  gligen: "GLIGEN",
+  vae_approx: "VAE approx",
+  latent_upscale_models: "Latent upscalers",
+  photomaker: "PhotoMaker",
+  model_patches: "Model patches",
+};
+
+export function kindLabel(kind: string) {
+  return KIND_LABELS[kind] ?? kind;
+}
+
+/** Title shown for a model: Civitai's name, else the file name without extension */
+export function modelTitle(entry: ModelEntry) {
+  return entry.info?.modelName || entry.fileName.replace(/\.[^.]+$/, "");
+}
+
+export function formatSize(bytes: number) {
+  if (bytes >= 1 << 30) return `${(bytes / (1 << 30)).toFixed(2)} GB`;
+  if (bytes >= 1 << 20) return `${(bytes / (1 << 20)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export type InfoFilter = "all" | "withInfo" | "withoutInfo";
+
+export interface ModelFilter {
+  kind: string | null;
+  query: string;
+  baseModel: string | null;
+  info: InfoFilter;
+}
+
+/** Words of the query must all appear in the name, path, Civitai names, base model, trigger words or tags */
+export function filterModels(entries: ModelEntry[], filter: ModelFilter): ModelEntry[] {
+  const words = filter.query.toLowerCase().split(/\s+/).filter(Boolean);
+  return entries.filter((e) => {
+    if (filter.kind && e.kind !== filter.kind) return false;
+    if (filter.baseModel && e.info?.baseModel !== filter.baseModel) return false;
+    if (filter.info === "withInfo" && !e.info) return false;
+    if (filter.info === "withoutInfo" && e.info) return false;
+    if (!words.length) return true;
+    const haystack = [
+      e.comfyName,
+      e.info?.modelName,
+      e.info?.versionName,
+      e.info?.baseModel,
+      e.info?.modelType,
+      e.info?.author,
+      ...(e.info?.trainedWords ?? []),
+      ...(e.info?.tags ?? []),
+      e.autoV2,
+    ]
+      .filter(Boolean)
+      .join("\n")
+      .toLowerCase();
+    return words.every((w) => haystack.includes(w));
+  });
+}
+
+export function baseModels(entries: ModelEntry[]): string[] {
+  return [...new Set(entries.map((e) => e.info?.baseModel).filter((b): b is string => !!b))].sort();
+}
+
+export function kindCounts(entries: ModelEntry[]): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const e of entries) counts.set(e.kind, (counts.get(e.kind) ?? 0) + 1);
+  const order = Object.keys(KIND_LABELS);
+  const rank = (kind: string) => (order.indexOf(kind) + 1 || 99);
+  return [...counts].sort((a, b) => rank(a[0]) - rank(b[0]));
+}
+
+const thumbnails = new Map<string, Promise<string | null>>();
+
+/** Thumbnail data URL, loaded once per path and kept until the list is reloaded */
+export function loadThumbnail(path: string): Promise<string | null> {
+  let promise = thumbnails.get(path);
+  if (!promise) {
+    promise = invoke<string | null>("models_thumbnail", { path }).catch(() => null);
+    thumbnails.set(path, promise);
+  }
+  return promise;
+}
+
+/** The model list and the actions on it. `available` is false outside the Tauri app. */
+export function useModels() {
+  const available = isTauri();
+  const [list, setList] = useState<ModelList | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState<ModelProgress | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(async () => {
+    if (!available) return;
+    setLoading(true);
+    try {
+      thumbnails.clear();
+      setList(await invoke<ModelList>("models_list"));
+    } finally {
+      setLoading(false);
+    }
+  }, [available]);
+
+  useEffect(() => {
+    if (!available) return;
+    const unlisten = listen<ModelProgress>("models-progress", (e) => setProgress(e.payload));
+    return () => void unlisten.then((f) => f());
+  }, [available]);
+
+  const runJob = useCallback(
+    async (command: "models_hash" | "models_fetch_civitai", args: Record<string, unknown>) => {
+      setBusy(true);
+      setProgress(null);
+      try {
+        return await invoke<JobSummary>(command, args);
+      } finally {
+        setBusy(false);
+        setProgress(null);
+        await refresh();
+      }
+    },
+    [refresh],
+  );
+
+  return {
+    available,
+    list,
+    loading,
+    progress,
+    busy,
+    refresh,
+    hash: (paths: string[]) => runJob("models_hash", { paths }),
+    fetchCivitai: (paths: string[], refresh = false) => runJob("models_fetch_civitai", { paths, refresh }),
+    cancel: () => invoke<void>("models_cancel"),
+    settings: () => invoke<ModelSettings>("models_settings"),
+    saveSettings: (settings: ModelSettings) => invoke<void>("models_save_settings", { settings }),
+  };
+}
+
+export type Models = ReturnType<typeof useModels>;
