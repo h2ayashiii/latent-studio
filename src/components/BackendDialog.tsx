@@ -92,13 +92,14 @@ export function BackendDialog({ backend, onStart, onStop, onClose, notify }: Pro
 
         {message && <p className="backend-message">{message}</p>}
 
-        {phase === "unsupported" ? (
+        {phase === "unsupported" && (
           <p className="dialog-note">
             WSL Containers (wslc.exe) was not found. Install or update WSL to a version that includes it, then restart
-            the app. Without it, you can still connect to a ComfyUI that you start yourself (Connection settings).
+            the app. Without it, you can still connect to a ComfyUI that you start yourself (Connection settings), and
+            the Models view uses the models folder set here.
           </p>
-        ) : (
-          <>
+        )}
+        <>
             {phase === "needsSetup" && (
               <p className="dialog-note">
                 First, choose your models folder and run setup. Setup builds the container image, downloads ComfyUI{" "}
@@ -216,7 +217,7 @@ export function BackendDialog({ backend, onStart, onStop, onClose, notify }: Pro
                 <button
                   type="button"
                   className={phase === "needsSetup" ? "primary-button" : "secondary-button"}
-                  disabled={busy || phase === "running"}
+                  disabled={busy || phase === "running" || phase === "unsupported"}
                   title="Build the image and install ComfyUI and PyTorch. Already installed parts are kept."
                   onClick={() =>
                     run(async () => {
@@ -253,15 +254,14 @@ export function BackendDialog({ backend, onStart, onStop, onClose, notify }: Pro
                 <button
                   type="button"
                   className="link-button small"
-                  disabled={busy || phase === "running"}
+                  disabled={busy || phase === "running" || phase === "unsupported"}
                   onClick={() => setConfirmRemove(true)}
                 >
                   Remove…
                 </button>
               )}
             </div>
-          </>
-        )}
+        </>
 
         <div className="log-header">
           <span>Log</span>

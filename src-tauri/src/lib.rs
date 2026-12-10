@@ -1,5 +1,6 @@
 mod backend;
 mod comfy;
+mod models;
 
 use std::sync::Arc;
 
@@ -9,10 +10,13 @@ use tauri::{Manager, RunEvent};
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(comfy::ComfyState::default())
         .setup(|app| {
             let backend = backend::create(app.handle())?;
             app.manage(backend::BackendHandle(Arc::new(backend)));
+            let models = models::create(app.handle())?;
+            app.manage(models::ModelHandle(Arc::new(models)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -24,6 +28,13 @@ pub fn run() {
             backend::backend_stop,
             backend::backend_remove,
             backend::backend_open_output,
+            models::models_list,
+            models::models_hash,
+            models::models_fetch_civitai,
+            models::models_cancel,
+            models::models_thumbnail,
+            models::models_settings,
+            models::models_save_settings,
             comfy::comfy_http,
             comfy::comfy_ws_open,
             comfy::comfy_ws_close,
