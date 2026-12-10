@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BackendDialog } from "./components/BackendDialog";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { ConnectionDialog } from "./components/ConnectionDialog";
 import { Panel } from "./components/Controls";
@@ -11,6 +12,7 @@ import { Toasts, type Toast } from "./components/Toasts";
 import { createProject, newId, randomSeed } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { generateSimulated, generateWithComfy } from "./lib/generation";
+import { useBackend } from "./lib/backend";
 import { getOptionLists } from "./lib/optionLists";
 import { useComfy } from "./lib/useComfy";
 import type { GeneratedImage, GenerationParams, GenerationProgress, Project, ProjectKind } from "./types";
@@ -27,6 +29,7 @@ export function App() {
   const [repeat, setRepeat] = useState(false);
   const [gridView, setGridView] = useState(false);
   const [showConnection, setShowConnection] = useState(false);
+  const [showBackend, setShowBackend] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const repeatRef = useRef(repeat);
@@ -42,6 +45,32 @@ export function App() {
     setToasts((t) => [...t, { id, kind, message }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), TOAST_DURATION_MS);
   }, []);
+
+  const backend = useBackend();
+  const { connect: connectComfy, disconnect: disconnectComfy } = comfy;
+  const startBackend = useCallback(() => {
+    backend
+      .start()
+      .then((url) => connectComfy(url))
+      .catch((e) => notify("error", String(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backend.start, connectComfy, notify]);
+  const stopBackend = useCallback(() => {
+    disconnectComfy();
+    backend.stop().catch((e) => notify("error", String(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backend.stop, disconnectComfy, notify]);
+
+  // On launch: open setup the first time, otherwise start ComfyUI if the settings say so
+  const launched = useRef(false);
+  useEffect(() => {
+    const info = backend.info;
+    if (!info || launched.current) return;
+    launched.current = true;
+    if (info.status.phase === "needsSetup") setShowBackend(true);
+    else if (info.status.phase === "stopped" && info.settings.autoStart) startBackend();
+    else if (info.status.phase === "running" && info.status.url) void connectComfy(info.status.url);
+  }, [backend.info, startBackend, connectComfy]);
 
   const updateProject = useCallback((id: string, update: (p: Project) => Project) => {
     setProjects((list) => list.map((p) => (p.id === id ? update(p) : p)));
@@ -164,6 +193,8 @@ export function App() {
         projects={projects}
         activeId={active.id}
         comfy={comfy.state}
+        backend={backend.info?.status ?? null}
+        onOpenBackend={() => setShowBackend(true)}
         onSelect={setActiveId}
         onClose={closeProject}
         onAdd={(kind) => addProject(kind)}
@@ -219,6 +250,15 @@ export function App() {
           onDisconnect={comfy.disconnect}
           onRefresh={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
           onClose={() => setShowConnection(false)}
+        />
+      )}
+      {showBackend && (
+        <BackendDialog
+          backend={backend}
+          onStart={startBackend}
+          onStop={stopBackend}
+          onClose={() => setShowBackend(false)}
+          notify={notify}
         />
       )}
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />

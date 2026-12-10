@@ -1,0 +1,575 @@
+//! The backend's lifecycle: setup, start, stop and removal of ComfyUI in wslc.
+//!
+//! Independent of Tauri: status changes and log lines go to a callback, so the whole flow can
+//! be run in tests with a Docker-compatible CLI in place of wslc.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
+
+use super::plan::{self, HostPaths};
+use super::process;
+use super::settings::{BackendSettings, SavedBackend, SetupState};
+
+const LOG_LINES: usize = 3000;
+const START_TIMEOUT: Duration = Duration::from_secs(600);
+const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    /// wslc was not found
+    Unsupported,
+    /// Setup has not run, or has to run again
+    NeedsSetup,
+    SettingUp,
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendStatus {
+    pub phase: Phase,
+    /// Why setup is needed, the last error, or what is happening
+    pub message: String,
+    /// ComfyUI's URL while running
+    pub url: Option<String>,
+}
+
+pub enum BackendEvent {
+    Status(BackendStatus),
+    Log(String),
+}
+
+pub type EventSink = Arc<dyn Fn(BackendEvent) + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendInfo {
+    pub status: BackendStatus,
+    pub settings: BackendSettings,
+    pub wslc: Option<String>,
+    pub data_dir: String,
+    pub output_dir: String,
+    pub logs: Vec<String>,
+}
+
+/// The running ComfyUI container
+struct RunHandle {
+    kill: Arc<Notify>,
+    exited: watch::Receiver<bool>,
+}
+
+struct Shared {
+    status: BackendStatus,
+    logs: VecDeque<String>,
+    run: Option<RunHandle>,
+    setup_cancel: Option<Arc<Notify>>,
+    /// Set by stop, so an exit is not reported as a crash
+    stopping: bool,
+}
+
+pub struct Backend {
+    data_dir: PathBuf,
+    wslc: Option<PathBuf>,
+    sink: EventSink,
+    shared: Arc<Mutex<Shared>>,
+    /// One of setup, start, stop and remove at a time
+    operation: AsyncMutex<()>,
+}
+
+impl Backend {
+    pub fn new(data_dir: PathBuf, wslc: Option<PathBuf>, sink: EventSink) -> Self {
+        let backend = Self {
+            data_dir,
+            wslc,
+            sink,
+            shared: Arc::new(Mutex::new(Shared {
+                status: BackendStatus { phase: Phase::Unsupported, message: String::new(), url: None },
+                logs: VecDeque::new(),
+                run: None,
+                setup_cancel: None,
+                stopping: false,
+            })),
+            operation: AsyncMutex::new(()),
+        };
+        let status = backend.idle_status(String::new());
+        backend.shared.lock().unwrap().status = status;
+        backend
+    }
+
+    pub fn output_dir(&self) -> PathBuf {
+        self.data_dir.join("output")
+    }
+
+    fn config_dir(&self) -> PathBuf {
+        self.data_dir.join("config")
+    }
+
+    fn saved(&self) -> SavedBackend {
+        SavedBackend::load(&self.data_dir)
+    }
+
+    pub fn info(&self) -> BackendInfo {
+        let shared = self.shared.lock().unwrap();
+        BackendInfo {
+            status: shared.status.clone(),
+            settings: self.saved().settings,
+            wslc: self.wslc.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            data_dir: self.data_dir.to_string_lossy().into_owned(),
+            output_dir: self.output_dir().to_string_lossy().into_owned(),
+            logs: shared.logs.iter().cloned().collect(),
+        }
+    }
+
+    pub fn status(&self) -> BackendStatus {
+        self.shared.lock().unwrap().status.clone()
+    }
+
+    /// Status when nothing is running: unsupported, needs setup, or stopped
+    fn idle_status(&self, message: String) -> BackendStatus {
+        if self.wslc.is_none() {
+            return BackendStatus {
+                phase: Phase::Unsupported,
+                message: "WSL Containers (wslc.exe) was not found. Install or update WSL.".into(),
+                url: None,
+            };
+        }
+        match self.saved().setup_needed(&plan::image_tag()) {
+            Some(reason) => BackendStatus {
+                phase: Phase::NeedsSetup,
+                message: if message.is_empty() { reason.into() } else { message },
+                url: None,
+            },
+            None => BackendStatus { phase: Phase::Stopped, message, url: None },
+        }
+    }
+
+    fn set_status(&self, status: BackendStatus) {
+        self.shared.lock().unwrap().status = status.clone();
+        (self.sink)(BackendEvent::Status(status));
+    }
+
+    fn set_phase(&self, phase: Phase, message: impl Into<String>) {
+        self.set_status(BackendStatus { phase, message: message.into(), url: None });
+    }
+
+    fn logger(&self) -> impl Fn(String) + Clone + Send + 'static {
+        let shared = self.shared.clone();
+        let sink = self.sink.clone();
+        move |line: String| {
+            {
+                let mut shared = shared.lock().unwrap();
+                if shared.logs.len() >= LOG_LINES {
+                    shared.logs.pop_front();
+                }
+                shared.logs.push_back(line.clone());
+            }
+            sink(BackendEvent::Log(line));
+        }
+    }
+
+    fn wslc(&self) -> Result<&PathBuf, String> {
+        self.wslc.as_ref().ok_or_else(|| "WSL Containers (wslc.exe) was not found".to_string())
+    }
+
+    fn is_busy(&self) -> bool {
+        !matches!(self.status().phase, Phase::Unsupported | Phase::NeedsSetup | Phase::Stopped)
+    }
+
+    pub fn save_settings(&self, settings: BackendSettings) -> Result<(), String> {
+        settings.validate()?;
+        let mut saved = self.saved();
+        saved.settings = settings;
+        saved.save(&self.data_dir)?;
+        if !self.is_busy() {
+            self.set_status(self.idle_status(String::new()));
+        }
+        Ok(())
+    }
+
+    /// Builds the image if needed, then installs ComfyUI and its packages
+    pub async fn setup(&self) -> Result<(), String> {
+        let _operation = self.operation.lock().await;
+        if self.is_busy() {
+            return Err("Stop ComfyUI before running setup".into());
+        }
+        let wslc = self.wslc()?.clone();
+        let saved = self.saved();
+        saved.settings.validate()?;
+        let cancel = Arc::new(Notify::new());
+        self.shared.lock().unwrap().setup_cancel = Some(cancel.clone());
+        self.set_phase(Phase::SettingUp, "Preparing the container image");
+
+        let result = tokio::select! {
+            result = self.run_setup(&wslc, saved) => result,
+            _ = cancel.notified() => Err("Setup was cancelled".to_string()),
+        };
+        self.shared.lock().unwrap().setup_cancel = None;
+        let log = self.logger();
+        match &result {
+            Ok(()) => log("Setup finished".into()),
+            Err(error) => {
+                log(format!("Setup failed: {error}"));
+                // A cancelled run leaves the container behind
+                process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::SETUP_CONTAINER.into()]).await;
+            }
+        }
+        self.set_status(self.idle_status(result.clone().err().unwrap_or_default()));
+        result
+    }
+
+    pub fn cancel_setup(&self) {
+        if let Some(cancel) = &self.shared.lock().unwrap().setup_cancel {
+            cancel.notify_one();
+        }
+    }
+
+    async fn run_setup(&self, wslc: &PathBuf, mut saved: SavedBackend) -> Result<(), String> {
+        let log = self.logger();
+        let tag = plan::image_tag();
+        let image = plan::image_ref(&tag);
+
+        if process::run_quiet(wslc, &["image".into(), "inspect".into(), image.clone()]).await {
+            log(format!("Image {image} is already built"));
+        } else {
+            let context = self.data_dir.join("wslc");
+            std::fs::create_dir_all(&context).map_err(|e| e.to_string())?;
+            std::fs::write(context.join("Dockerfile"), plan::dockerfile()).map_err(|e| e.to_string())?;
+            let status = process::run_logged(wslc, &plan::build_args(&tag, &context), log.clone()).await?;
+            if !status.success() {
+                return Err(format!("Building the container image failed ({status})"));
+            }
+        }
+
+        self.set_phase(Phase::SettingUp, "Installing ComfyUI and PyTorch");
+        process::run_quiet(wslc, &["rm".into(), "-f".into(), plan::SETUP_CONTAINER.into()]).await;
+        let status = process::run_logged(wslc, &plan::setup_args(&saved.settings, &tag), log.clone()).await?;
+        if !status.success() {
+            return Err(format!("Installing ComfyUI failed ({status})"));
+        }
+
+        let venv = plan::venv_volume(&tag, saved.settings.torch);
+        let replaced = saved
+            .setup
+            .as_ref()
+            .filter(|old| old.venv_volume != venv)
+            .map(|old| (old.image_tag.clone(), old.venv_volume.clone()));
+        saved.setup = Some(SetupState {
+            image_tag: tag.clone(),
+            venv_volume: venv,
+            comfyui_version: saved.settings.comfyui_version.clone(),
+            torch: saved.settings.torch,
+        });
+        saved.save(&self.data_dir)?;
+
+        self.set_phase(Phase::SettingUp, "Removing temporary files");
+        let replaced_ref = replaced.as_ref().map(|(tag, venv)| (tag.as_str(), venv.as_str()));
+        for args in plan::cleanup_after_setup(&tag, replaced_ref) {
+            if !process::run_quiet(wslc, &args).await {
+                log(format!("(not removed: {})", process::describe(&args)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts ComfyUI and waits until its API answers. Returns its URL.
+    pub async fn start(&self) -> Result<String, String> {
+        let _operation = self.operation.lock().await;
+        let status = self.status();
+        match status.phase {
+            Phase::Running => return status.url.ok_or_else(|| "No URL".to_string()),
+            Phase::Stopped => {}
+            Phase::NeedsSetup => return Err(format!("Run setup first: {}", status.message)),
+            _ => return Err(status.message),
+        }
+        let wslc = self.wslc()?.clone();
+        let saved = self.saved();
+        saved.settings.validate()?;
+        let settings = saved.settings;
+        let tag = saved.setup.map(|s| s.image_tag).unwrap_or_default();
+        let url = format!("http://127.0.0.1:{}", settings.port);
+
+        if std::net::TcpListener::bind(("127.0.0.1", settings.port)).is_err() {
+            let error = format!("Port {} is already in use. Is another ComfyUI running?", settings.port);
+            self.set_status(self.idle_status(error.clone()));
+            return Err(error);
+        }
+
+        let prepared = self.prepare_host_folders(&settings);
+        if let Err(error) = prepared {
+            self.set_status(self.idle_status(error.clone()));
+            return Err(error);
+        }
+
+        self.set_phase(Phase::Starting, "Starting ComfyUI");
+        let log = self.logger();
+        process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]).await;
+        let config_dir = self.config_dir();
+        let output_dir = self.output_dir();
+        let args = plan::run_args(&settings, &tag, &HostPaths { config_dir: &config_dir, output_dir: &output_dir });
+        log(format!("> {}", process::describe(&args)));
+        let child = match process::spawn_logged(&wslc, &args, log.clone()) {
+            Ok(child) => child,
+            Err(error) => {
+                let error = format!("Could not run wslc: {error}");
+                self.set_status(self.idle_status(error.clone()));
+                return Err(error);
+            }
+        };
+
+        let kill = Arc::new(Notify::new());
+        let (exited_tx, mut exited) = watch::channel(false);
+        {
+            let mut shared = self.shared.lock().unwrap();
+            shared.stopping = false;
+            shared.run = Some(RunHandle { kill: kill.clone(), exited: exited.clone() });
+        }
+        self.watch_exit(child, kill, exited_tx);
+
+        let ready = async {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap_or_default();
+            loop {
+                let answer = client
+                    .get(format!("{url}/system_stats"))
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await;
+                if answer.is_ok_and(|response| response.status().is_success()) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+            }
+        };
+        let result = tokio::select! {
+            _ = ready => Ok(()),
+            _ = exited.wait_for(|exited| *exited) => Err("ComfyUI exited while starting. See the log.".to_string()),
+            _ = tokio::time::sleep(START_TIMEOUT) => Err("ComfyUI did not answer within 10 minutes".to_string()),
+        };
+        match result {
+            Ok(()) => {
+                log(format!("ComfyUI is ready at {url}"));
+                self.set_status(BackendStatus { phase: Phase::Running, message: String::new(), url: Some(url.clone()) });
+                Ok(url)
+            }
+            Err(error) => {
+                self.stop_inner(&wslc).await;
+                self.set_status(self.idle_status(error.clone()));
+                Err(error)
+            }
+        }
+    }
+
+    /// extra_model_paths.yaml and the output folder
+    fn prepare_host_folders(&self, settings: &BackendSettings) -> Result<(), String> {
+        let config_dir = self.config_dir();
+        std::fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(self.output_dir()).map_err(|e| e.to_string())?;
+        std::fs::write(config_dir.join("extra_model_paths.yaml"), plan::extra_model_paths(settings.model_layout))
+            .map_err(|e| format!("Could not write the model folder settings: {e}"))
+    }
+
+    /// Waits for the container process; reports an exit that stop did not ask for
+    fn watch_exit(&self, mut child: tokio::process::Child, kill: Arc<Notify>, exited: watch::Sender<bool>) {
+        let shared = self.shared.clone();
+        let sink = self.sink.clone();
+        let log = self.logger();
+        let needs_setup = self.saved().setup_needed(&plan::image_tag()).is_some();
+        tokio::spawn(async move {
+            let status = tokio::select! {
+                status = child.wait() => status.ok(),
+                _ = kill.notified() => {
+                    let _ = child.kill().await;
+                    child.wait().await.ok()
+                }
+            };
+            let _ = exited.send(true);
+            let code = status.map(|s| s.to_string()).unwrap_or_else(|| "unknown".into());
+            log(format!("ComfyUI container exited ({code})"));
+            let report = {
+                let mut shared = shared.lock().unwrap();
+                shared.run = None;
+                let crashed = !shared.stopping && shared.status.phase == Phase::Running;
+                if crashed {
+                    shared.status = BackendStatus {
+                        phase: if needs_setup { Phase::NeedsSetup } else { Phase::Stopped },
+                        message: format!("ComfyUI stopped unexpectedly ({code}). See the log."),
+                        url: None,
+                    };
+                    Some(shared.status.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(status) = report {
+                sink(BackendEvent::Status(status));
+            }
+        });
+    }
+
+    pub async fn stop(&self) -> Result<(), String> {
+        let _operation = self.operation.lock().await;
+        let wslc = self.wslc()?.clone();
+        if self.shared.lock().unwrap().run.is_none() {
+            return Ok(());
+        }
+        self.set_phase(Phase::Stopping, "Stopping ComfyUI");
+        self.stop_inner(&wslc).await;
+        self.set_status(self.idle_status(String::new()));
+        Ok(())
+    }
+
+    /// `wslc stop`, then kill the wslc process if the container has not exited
+    async fn stop_inner(&self, wslc: &PathBuf) {
+        let handle = {
+            let mut shared = self.shared.lock().unwrap();
+            shared.stopping = true;
+            shared.run.as_ref().map(|run| (run.kill.clone(), run.exited.clone()))
+        };
+        let Some((kill, mut exited)) = handle else { return };
+        let log = self.logger();
+        let stop_args: Vec<String> = vec!["stop".into(), plan::RUN_CONTAINER.into()];
+        log(format!("> {}", process::describe(&stop_args)));
+        let _ = tokio::time::timeout(STOP_TIMEOUT, process::run_quiet(wslc, &stop_args)).await;
+        if tokio::time::timeout(STOP_TIMEOUT, exited.wait_for(|e| *e)).await.is_err() {
+            log("The container did not exit; ending the wslc process".into());
+            kill.notify_one();
+            let _ = tokio::time::timeout(STOP_TIMEOUT, exited.wait_for(|e| *e)).await;
+        }
+        process::run_quiet(wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]).await;
+    }
+
+    /// Removes the container image and volumes: ComfyUI, its packages and caches.
+    /// Settings, the models folder and the output folder are kept.
+    pub async fn remove(&self) -> Result<(), String> {
+        let _operation = self.operation.lock().await;
+        if self.is_busy() {
+            return Err("Stop ComfyUI first".into());
+        }
+        let wslc = self.wslc()?.clone();
+        let mut saved = self.saved();
+        let log = self.logger();
+        let setup = saved.setup.take();
+        let commands = plan::remove_all(
+            setup.as_ref().map(|s| s.image_tag.as_str()),
+            setup.as_ref().map(|s| s.venv_volume.as_str()),
+        );
+        for args in commands {
+            log(format!("> {}", process::describe(&args)));
+            process::run_quiet(&wslc, &args).await;
+        }
+        saved.save(&self.data_dir)?;
+        log("Removed the backend data".into());
+        self.set_status(self.idle_status(String::new()));
+        Ok(())
+    }
+
+    /// For app exit: stop without waiting for other operations
+    pub async fn shutdown(&self) {
+        if let Some(wslc) = self.wslc.clone() {
+            self.cancel_setup();
+            self.stop_inner(&wslc).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::settings::{ModelLayout, TorchVariant};
+
+    fn backend(data_dir: PathBuf, wslc: Option<PathBuf>) -> (Backend, Arc<Mutex<Vec<Phase>>>) {
+        let phases = Arc::new(Mutex::new(Vec::new()));
+        let seen = phases.clone();
+        let sink: EventSink = Arc::new(move |event| match event {
+            BackendEvent::Status(status) => seen.lock().unwrap().push(status.phase),
+            BackendEvent::Log(line) => println!("{line}"),
+        });
+        (Backend::new(data_dir, wslc, sink), phases)
+    }
+
+    #[test]
+    fn without_wslc_the_backend_is_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (backend, _) = backend(dir.path().into(), None);
+        assert_eq!(backend.status().phase, Phase::Unsupported);
+    }
+
+    #[tokio::test]
+    async fn needs_setup_until_it_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("wslc");
+        std::fs::write(&fake, "").unwrap();
+        let (backend, _) = backend(dir.path().into(), Some(fake));
+        assert_eq!(backend.status().phase, Phase::NeedsSetup);
+        assert!(backend.start().await.unwrap_err().starts_with("Run setup first"));
+        // Settings are validated and saved
+        let bad = BackendSettings { port: 22, ..BackendSettings::default() };
+        assert!(backend.save_settings(bad).is_err());
+        let good = BackendSettings { port: 8200, ..BackendSettings::default() };
+        backend.save_settings(good).unwrap();
+        assert_eq!(backend.info().settings.port, 8200);
+    }
+
+    /// Setup, start, a request to ComfyUI, stop, and removal, with a real wslc
+    /// (or a Docker-compatible CLI) given in LATENT_STUDIO_WSLC.
+    /// Optional: LATENT_STUDIO_MODELS (a ComfyUI-style models folder), LATENT_STUDIO_KEEP=1 to skip removal.
+    #[tokio::test]
+    #[ignore = "needs wslc or Docker, and downloads several GB"]
+    async fn full_lifecycle() {
+        let wslc = process::find_wslc().expect("set LATENT_STUDIO_WSLC");
+        let dir = tempfile::tempdir().unwrap();
+        let (backend, phases) = backend(dir.path().into(), Some(wslc));
+        let settings = BackendSettings {
+            models_dir: std::env::var("LATENT_STUDIO_MODELS").ok(),
+            model_layout: ModelLayout::Comfyui,
+            gpu: false,
+            torch: TorchVariant::Cpu,
+            ..BackendSettings::default()
+        };
+        backend.save_settings(settings).unwrap();
+
+        backend.setup().await.expect("setup");
+        assert_eq!(backend.status().phase, Phase::Stopped);
+        let saved = SavedBackend::load(dir.path());
+        assert_eq!(saved.setup.unwrap().image_tag, plan::image_tag());
+
+        // Setup again is a quick no-op: the image exists and the packages are installed
+        backend.setup().await.expect("second setup");
+
+        let url = backend.start().await.expect("start");
+        assert_eq!(backend.status().phase, Phase::Running);
+        let body = reqwest::get(format!("{url}/object_info/CheckpointLoaderSimple"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        println!("checkpoints: {body}");
+        assert!(body.contains("ckpt_name"));
+        assert!(dir.path().join("config/extra_model_paths.yaml").is_file());
+
+        backend.stop().await.unwrap();
+        assert_eq!(backend.status().phase, Phase::Stopped);
+        assert!(reqwest::get(format!("{url}/system_stats")).await.is_err());
+
+        // Starting twice in a row works (the old container is gone)
+        backend.start().await.expect("restart");
+        backend.shutdown().await;
+        assert!(backend.shared.lock().unwrap().run.is_none());
+        backend.set_status(backend.idle_status(String::new()));
+
+        if std::env::var("LATENT_STUDIO_KEEP").is_err() {
+            backend.remove().await.unwrap();
+            assert_eq!(backend.status().phase, Phase::NeedsSetup);
+        }
+        println!("phases: {:?}", phases.lock().unwrap());
+    }
+}

@@ -1,6 +1,7 @@
 import { KIND_LABELS } from "../defaults";
 import type { Project, ProjectKind } from "../types";
 import type { ComfyState } from "../lib/useComfy";
+import { PHASE_LABELS, type BackendStatus } from "../lib/backend";
 import { IconButton, Menu } from "./Controls";
 import { Icon } from "./Icon";
 
@@ -8,6 +9,9 @@ interface Props {
   projects: Project[];
   activeId: string;
   comfy: ComfyState;
+  /** null outside the Tauri app */
+  backend: BackendStatus | null;
+  onOpenBackend: () => void;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onAdd: (kind: ProjectKind) => void;
@@ -65,6 +69,17 @@ export function TitleBar(props: Props) {
         />
       </div>
       <div className="title-actions">
+        {props.backend && (
+          <button
+            type="button"
+            className={`backend-pill backend-${props.backend.phase}`}
+            title={props.backend.message || "ComfyUI in a WSL container"}
+            onClick={props.onOpenBackend}
+          >
+            <span className="dot" />
+            Backend: {PHASE_LABELS[props.backend.phase]}
+          </button>
+        )}
         <button
           type="button"
           className={`backend-pill ${comfy.status}`}
@@ -90,6 +105,7 @@ export function TitleBar(props: Props) {
           align="right"
           trigger={(open) => <IconButton icon="more" title="Menu" onClick={open} />}
           items={[
+            ...(props.backend ? [{ label: "Backend (ComfyUI in WSL)", onSelect: props.onOpenBackend }] : []),
             { label: "Connection settings", onSelect: props.onOpenConnection },
             { label: "Reload model lists", onSelect: props.onRefreshModels, disabled: !connected },
           ]}

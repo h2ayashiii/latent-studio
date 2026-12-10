@@ -11,13 +11,18 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 - モデル・VAE・アップスケールモデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはサンプルの値）
 - Gallery：生成した画像の一覧（アプリを閉じると消えます）。プロンプトとシードで検索、パラメータの呼び戻し、Image to Image への送信、削除
 - プロンプト：`<lora:名前:強さ>` で LoRA を使えます。`embedding:名前` で埋め込み、`#` または `//` で始まる行はコメントです。`<lora:` と `embedding:` の入力中は、ComfyUI の一覧から候補を出します（Enter / Tab で挿入）
-- 未対応：Addons（FreeU など）と FaceDetailer は追加できますが生成には使われません（FaceDetailer は有効にすると警告を出して飛ばします）。Styles、タグの入力補完、バックエンド（wslc）の起動・セットアップ、生成画像のディスクへの保存
+- バックエンド：ComfyUI を WSL Containers（wslc）で動かします。初回起動時に設定画面が開き、モデルフォルダを選んで「Run setup」でインストールします（数 GB をダウンロード）。以降はアプリの起動で ComfyUI も起動し、終了で停止します。タイトルバーの「Backend」から設定、起動・停止、ログを確認できます
+- 未対応：Addons（FreeU など）と FaceDetailer は追加できますが生成には使われません（FaceDetailer は有効にすると警告を出して飛ばします）。Styles、タグの入力補完、生成画像の一覧の保存
 
 進み具合と、やり残している項目の一覧は [docs/plan.md](docs/plan.md) の「5. 進み具合」にあります。
 
-### いま ComfyUI で試す方法
+### バックエンドの前提
 
-バックエンドの管理は未実装のため、ComfyUI は別に起動しておきます。Stability Matrix フォークの「ComfyUI (WSL Container)」は `127.0.0.1:8188` で待ち受けるので、それを起動してから Latent Studio を開けば接続されます。ComfyUI 側に追加のオプションは不要です（通信はアプリの Rust 側から送るため）。
+- Windows 11 と、WSL Containers（`wslc.exe`）を含む WSL
+- NVIDIA の GPU。PyTorch の CUDA 13.0 版にはドライバ 580 以上が必要です（古い場合は設定画面で CUDA 12.6 版を選びます）
+- 構成と手順の詳細は [docs/plan.md](docs/plan.md) の段階 3 にあります
+
+自分で起動した ComfyUI に接続することもできます（タイトルバーの接続設定）。Stability Matrix フォークの「ComfyUI (WSL Container)」なども `127.0.0.1:8188` で使えます。その場合はバックエンドの「Start with the app」を外し、ポートが重ならないようにしてください。
 
 実装の手順と設計方針は [docs/plan.md](docs/plan.md) にあります。
 
@@ -57,7 +62,13 @@ COMFY_URL=http://127.0.0.1:8188 COMFY_CHECKPOINT=<チェックポイント名> n
 Rust の中継のテスト（起動中の ComfyUI が必要なものを含む）：
 
 ```bash
-cd src-tauri && COMFY_URL=http://127.0.0.1:8188 cargo test -- --include-ignored
+cd src-tauri && COMFY_URL=http://127.0.0.1:8188 cargo test comfy -- --include-ignored
+```
+
+バックエンドの通しのテスト（セットアップ、起動、停止、削除。数 GB をダウンロードします）。`LATENT_STUDIO_WSLC` に wslc.exe、または Docker 互換の CLI を指定します：
+
+```bash
+cd src-tauri && LATENT_STUDIO_WSLC=<wslc のパス> cargo test --lib full_lifecycle -- --ignored --nocapture
 ```
 
 ## 構成
@@ -72,10 +83,11 @@ cd src-tauri && COMFY_URL=http://127.0.0.1:8188 cargo test -- --include-ignored
 | `src/lib/comfy/workflow.ts` | パラメータから ComfyUI のグラフ（API 形式）を組み立てる |
 | `src/lib/comfy/transport.ts` | 通信経路（Tauri では Rust 経由、ブラウザでは直接） |
 | `src/lib/prompt/` | プロンプトの解析（LoRA、埋め込み、コメント）と入力補完の候補 |
+| `src/lib/backend.ts`、`src/components/BackendDialog.tsx` | バックエンドの状態と設定画面 |
 | `src/lib/useComfy.ts` | 接続の管理と、ComfyUI から取得した一覧 |
 | `src/lib/generation.ts` | 生成の実行（ComfyUI、または未接続時のダミー） |
 | `src-tauri/src/comfy.rs` | ComfyUI への HTTP / WebSocket の中継（ループバックのみ） |
-| `src-tauri/src/backend.rs` | バックエンド（wslc）管理の置き場所（未実装） |
+| `src-tauri/src/backend/` | バックエンド（wslc）：イメージとコマンド、設定、セットアップ・起動・停止・削除 |
 | `tests/` | 実際の ComfyUI に対する結合テスト |
 
 ## ライセンス
