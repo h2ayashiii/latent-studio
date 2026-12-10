@@ -6,18 +6,21 @@ interface Props {
   selectedId: string | null;
   onSelect: (id: string) => void;
   progress: GenerationProgress | null;
+  previewUrl: string | null;
   fitToView: boolean;
   gridView: boolean;
 }
 
-export function ImageOutput({ outputs, selectedId, onSelect, progress, fitToView, gridView }: Props) {
+export function ImageOutput({ outputs, selectedId, onSelect, progress, previewUrl, fitToView, gridView }: Props) {
   const selected = outputs.find((o) => o.id === selectedId) ?? outputs[0];
   const showGrid = gridView && outputs.length > 1;
 
   return (
     <div className="image-output">
       <div className={`image-stage ${fitToView ? "fit" : "actual"}`}>
-        {showGrid ? (
+        {progress && previewUrl ? (
+          <img src={previewUrl} alt="Preview" className="live-preview" />
+        ) : showGrid ? (
           <div className="image-grid">
             {outputs.map((o) => (
               <img key={o.id} src={o.url} alt="" onClick={() => onSelect(o.id)} />
@@ -31,7 +34,8 @@ export function ImageOutput({ outputs, selectedId, onSelect, progress, fitToView
         {progress && (
           <div className="progress-overlay">
             <div className="progress-label">
-              {progress.label} {progress.current}/{progress.total}
+              {progress.label}
+              {progress.total > 1 ? ` ${progress.current}/${progress.total}` : ""}
             </div>
             <div className="progress-track">
               <div className="progress-fill" style={{ width: `${(progress.current / progress.total) * 100}%` }} />
@@ -59,7 +63,10 @@ export function ImageOutput({ outputs, selectedId, onSelect, progress, fitToView
           <span>
             {selected.width}×{selected.height}
           </span>
-          <span>Seed {selected.seed}</span>
+          <span>
+            Seed {selected.seed}
+            {outputs.length > 1 && selected.params.batchSize > 1 ? ` #${selected.batchIndex + 1}` : ""}
+          </span>
           <span>{SAMPLERS.find((s) => s.value === selected.params.sampler)?.label}</span>
           <span>{selected.params.steps} steps</span>
           <span>CFG {selected.params.cfg}</span>

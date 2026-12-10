@@ -4,21 +4,19 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 
 ## 現在の状態
 
-画面の土台だけを実装しています。ComfyUI には接続していません。
-
 - 生成画面：Config、Prompt、Image Output、Gallery の4列。上部のタブで Text to Image / Image to Image のプロジェクトを開けます
-- Generate Image は**ダミー**です。ステップ数に合わせて進捗を表示し、シードから作った仮の画像を出力します（Image to Image では入力画像を重ねます）
-- Gallery：生成した画像の一覧（このセッション内のみ）。プロンプトとシードで検索、パラメータの呼び戻し、Image to Image への送信、削除
-- モデル・VAE・アップスケーラーの一覧はサンプルの値です
-- バックエンド（WSL コンテナ上の ComfyUI）の管理は未実装です。Rust 側は状態を返すコマンドの枠だけあります
+- ComfyUI への接続：起動時に `http://127.0.0.1:8188` へ自動で接続を試みます。接続先はタイトルバーの接続状態の表示（または右上のメニュー）から変更できます
+- 接続中は ComfyUI で生成します：モデル、VAE、CLIP Skip、サンプラー、スケジューラー、ステップ数、CFG、サイズ、シード、バッチ、i2i の入力画像と Denoise、HiresFix、Upscaler。生成中は進捗と（ComfyUI 側で有効なら）プレビューを表示し、キャンセルできます
+- 未接続のときは Generate Image が**ダミー**の画像を出します
+- モデル・VAE・アップスケールモデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはサンプルの値）
+- Gallery：生成した画像の一覧（アプリを閉じると消えます）。プロンプトとシードで検索、パラメータの呼び戻し、Image to Image への送信、削除
+- 未対応：Addons（FreeU など）と FaceDetailer は追加できますが生成には使われません（FaceDetailer は有効にすると警告を出して飛ばします）。LoRA の構文、Styles、バックエンド（wslc）の起動・セットアップ、生成画像のディスクへの保存
 
-## 今後の予定
+### いま ComfyUI で試す方法
 
-1. ComfyUI との通信（キュー投入、進捗、画像の取得・アップロード）
-2. ワークフローの組み立て（t2i / i2i、HiresFix、Upscaler、LoRA など）
-3. 初回起動時のバックエンドのセットアップ（wslc）
-4. モデルフォルダの読み込みとメタ情報の検索
-5. 生成画像の保存と管理
+バックエンドの管理は未実装のため、ComfyUI は別に起動しておきます。Stability Matrix フォークの「ComfyUI (WSL Container)」は `127.0.0.1:8188` で待ち受けるので、それを起動してから Latent Studio を開けば接続されます。ComfyUI 側に追加のオプションは不要です（通信はアプリの Rust 側から送るため）。
+
+実装の手順と設計方針は [docs/plan.md](docs/plan.md) にあります。
 
 ## 開発環境（Windows）
 
@@ -35,18 +33,46 @@ npm install
 npm run tauri dev
 ```
 
-画面だけをブラウザで確認する場合は `npm run dev` で http://localhost:1420 を開きます（タイトルバーに「Browser preview」と表示されます）。
+画面だけをブラウザで確認する場合は `npm run dev` で http://localhost:1420 を開きます。ブラウザから ComfyUI に接続するには、ComfyUI を `--enable-cors-header http://localhost:1420` 付きで起動してください（Tauri アプリでは不要）。
+
+## テスト
+
+単体テスト：
+
+```bash
+npm test
+```
+
+実際の ComfyUI に対するテスト（起動中の ComfyUI が必要。ブラウザ用の通信経路を使うので CORS の指定は不要）：
+
+```bash
+COMFY_URL=http://127.0.0.1:8188 COMFY_CHECKPOINT=<チェックポイント名> npm run test:integration
+```
+
+チェックポイントが本物なら `COMFY_EXPECT_IMAGES=1` を付けると、生成まで成功することを確認します。
+
+Rust の中継のテスト（起動中の ComfyUI が必要なものを含む）：
+
+```bash
+cd src-tauri && COMFY_URL=http://127.0.0.1:8188 cargo test -- --include-ignored
+```
 
 ## 構成
 
 | パス | 内容 |
 |---|---|
 | `src/App.tsx` | 画面全体と、プロジェクト・ギャラリー・生成の状態 |
-| `src/components/` | 各パネル（Config、Prompt、Generate、Image Output、Gallery、タイトルバー）と共通部品 |
+| `src/components/` | 各パネル（Config、Prompt、Generate、Image Output、Gallery、タイトルバー）、接続設定、通知、共通部品 |
 | `src/defaults.ts` | サンプラー、スケジューラー、サイズのプリセット、初期値 |
-| `src/lib/backend.ts` | Rust 側へのバックエンド状態の問い合わせ |
-| `src/lib/mockGenerator.ts` | ダミーの画像生成（ComfyUI 接続までの仮実装） |
-| `src-tauri/` | Tauri（Rust）。`src/backend.rs` がバックエンド管理の置き場所 |
+| `src/lib/comfy/client.ts` | ComfyUI の HTTP API（一覧、キュー投入、アップロード、画像の取得、中断） |
+| `src/lib/comfy/connection.ts` | WebSocket の接続と、キュー投入から結果の取得までの実行 |
+| `src/lib/comfy/workflow.ts` | パラメータから ComfyUI のグラフ（API 形式）を組み立てる |
+| `src/lib/comfy/transport.ts` | 通信経路（Tauri では Rust 経由、ブラウザでは直接） |
+| `src/lib/useComfy.ts` | 接続の管理と、ComfyUI から取得した一覧 |
+| `src/lib/generation.ts` | 生成の実行（ComfyUI、または未接続時のダミー） |
+| `src-tauri/src/comfy.rs` | ComfyUI への HTTP / WebSocket の中継（ループバックのみ） |
+| `src-tauri/src/backend.rs` | バックエンド（wslc）管理の置き場所（未実装） |
+| `tests/` | 実際の ComfyUI に対する結合テスト |
 
 ## ライセンス
 

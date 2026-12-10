@@ -1,19 +1,31 @@
 import { KIND_LABELS } from "../defaults";
 import type { Project, ProjectKind } from "../types";
-import type { BackendStatus } from "../lib/backend";
+import type { ComfyState } from "../lib/useComfy";
 import { IconButton, Menu } from "./Controls";
 import { Icon } from "./Icon";
 
 interface Props {
   projects: Project[];
   activeId: string;
-  backend: BackendStatus;
+  comfy: ComfyState;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onAdd: (kind: ProjectKind) => void;
+  onOpenConnection: () => void;
+  onConnectToggle: () => void;
+  onRefreshModels: () => void;
 }
 
-export function TitleBar({ projects, activeId, backend, onSelect, onClose, onAdd }: Props) {
+const PILL_LABELS: Record<ComfyState["status"], string> = {
+  disconnected: "Not connected (simulated)",
+  connecting: "Connecting...",
+  connected: "ComfyUI connected",
+  error: "Connection failed",
+};
+
+export function TitleBar(props: Props) {
+  const { projects, activeId, comfy } = props;
+  const connected = comfy.status === "connected";
   return (
     <div className="title-bar">
       <div className="tabs" role="tablist">
@@ -23,7 +35,7 @@ export function TitleBar({ projects, activeId, backend, onSelect, onClose, onAdd
             role="tab"
             aria-selected={p.id === activeId}
             className={`tab ${p.id === activeId ? "active" : ""}`}
-            onClick={() => onSelect(p.id)}
+            onClick={() => props.onSelect(p.id)}
             title={KIND_LABELS[p.kind]}
           >
             <Icon name={p.kind === "imageToImage" ? "image" : "file"} size={14} />
@@ -36,7 +48,7 @@ export function TitleBar({ projects, activeId, backend, onSelect, onClose, onAdd
                 aria-label="Close tab"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onClose(p.id);
+                  props.onClose(p.id);
                 }}
               >
                 <Icon name="close" size={12} />
@@ -48,22 +60,40 @@ export function TitleBar({ projects, activeId, backend, onSelect, onClose, onAdd
           trigger={(open) => <IconButton icon="plus" title="New project" onClick={open} />}
           items={(Object.keys(KIND_LABELS) as ProjectKind[]).map((kind) => ({
             label: KIND_LABELS[kind],
-            onSelect: () => onAdd(kind),
+            onSelect: () => props.onAdd(kind),
           }))}
         />
       </div>
       <div className="title-actions">
-        <div className={`backend-pill ${backend.state}`} title={backend.message}>
+        <button
+          type="button"
+          className={`backend-pill ${comfy.status}`}
+          title={comfy.message || comfy.url}
+          onClick={props.onOpenConnection}
+        >
           <span className="dot" />
-          {backend.label}
-        </div>
-        <button type="button" className="launch-button" disabled title="Start the backend (planned)">
-          <Icon name="rocket" size={15} />
-          Launch
+          {PILL_LABELS[comfy.status]}
+        </button>
+        <button
+          type="button"
+          className="launch-button"
+          disabled={comfy.status === "connecting"}
+          title={connected ? `Disconnect from ${comfy.url}` : `Connect to ${comfy.url}`}
+          onClick={props.onConnectToggle}
+        >
+          <Icon name={connected ? "stop" : "rocket"} size={15} />
+          {connected ? "Disconnect" : "Connect"}
         </button>
         <IconButton icon="list" title="Queue (planned)" disabled />
         <IconButton icon="help" title="Help (planned)" disabled />
-        <IconButton icon="more" title="Menu (planned)" disabled />
+        <Menu
+          align="right"
+          trigger={(open) => <IconButton icon="more" title="Menu" onClick={open} />}
+          items={[
+            { label: "Connection settings", onSelect: props.onOpenConnection },
+            { label: "Reload model lists", onSelect: props.onRefreshModels, disabled: !connected },
+          ]}
+        />
       </div>
     </div>
   );
