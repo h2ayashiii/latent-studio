@@ -29,6 +29,9 @@ pub struct CivitaiRecord {
     pub fetched_at: i64,
     /// Civitai's answer; None when it did not know the hash
     pub response: Option<serde_json::Value>,
+    /// The model the version belongs to (`/api/v1/models/<id>`), for tags and author
+    #[serde(default)]
+    pub model: Option<serde_json::Value>,
     /// File name in thumbs/
     pub thumbnail: Option<String>,
 }
@@ -123,10 +126,10 @@ mod tests {
         let sha = "a".repeat(64);
         assert!(store.civitai(&sha).is_none());
         store
-            .save_civitai(&sha, &CivitaiRecord { fetched_at: 1, response: None, thumbnail: None })
+            .save_civitai(&sha, &CivitaiRecord { fetched_at: 1, response: None, model: None, thumbnail: None })
             .unwrap();
         assert_eq!(store.civitai(&sha).unwrap().fetched_at, 1);
-        assert!(store.save_civitai("../x", &CivitaiRecord { fetched_at: 1, response: None, thumbnail: None }).is_err());
+        assert!(store.save_civitai("../x", &CivitaiRecord { fetched_at: 1, response: None, model: None, thumbnail: None }).is_err());
         let mut index = store.index();
         index.hashes.insert("p".into(), HashRecord { size: 1, modified: 2, sha256: sha.clone() });
         store.save_index(&index).unwrap();

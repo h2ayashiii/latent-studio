@@ -136,6 +136,49 @@ pub fn from_civitai(json: &str, source: &str) -> Result<(ModelInfo, Vec<RemoteIm
 }
 
 #[derive(Deserialize, Default)]
+#[serde(default)]
+struct CivitaiModelDetails {
+    name: Option<String>,
+    #[serde(rename = "type")]
+    model_type: Option<String>,
+    nsfw: Option<bool>,
+    tags: Vec<Value>,
+    description: Option<String>,
+    creator: Option<CivitaiCreator>,
+}
+
+/// Adds what only the model (`/api/v1/models/<id>`) has: tags, author, and the model's description
+pub fn merge_civitai_model(info: &mut ModelInfo, json: &str) {
+    let Ok(model) = serde_json::from_str::<CivitaiModelDetails>(json) else { return };
+    let tags = tag_names(&model.tags);
+    if !tags.is_empty() {
+        info.tags = tags;
+    }
+    info.author = info.author.take().or(model.creator.and_then(|c| c.username));
+    info.description = info.description.take().or(model.description);
+    info.model_name = info.model_name.take().or(model.name);
+    info.model_type = info.model_type.take().or(model.model_type);
+    info.nsfw = info.nsfw || model.nsfw.unwrap_or(false);
+}
+
+/// Civitai serves images in other sizes when the size part of the URL is changed:
+/// `/original=true/` or `/width=1024/` becomes `/width=<width>/`
+pub fn resized_image_url(url: &str, width: u32) -> String {
+    let parts: Vec<&str> = url.split('/').collect();
+    let resized: Vec<String> = parts
+        .iter()
+        .map(|part| {
+            if *part == "original=true" || (part.starts_with("width=") && part[6..].chars().all(|c| c.is_ascii_digit())) {
+                format!("width={width}")
+            } else {
+                part.to_string()
+            }
+        })
+        .collect();
+    resized.join("/")
+}
+
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 struct ConnectedInfo {
     model_id: Option<i64>,
@@ -222,6 +265,28 @@ mod tests {
                 RemoteImage { url: "https://image.civitai.com/c.jpeg".into(), nsfw_level: Some(1) },
             ]
         );
+    }
+
+    #[test]
+    fn merges_model_details_and_resizes_images() {
+        let (mut info, _) = from_civitai(CIVITAI_SAMPLE, "civitai").unwrap();
+        merge_civitai_model(
+            &mut info,
+            r#"{"name":"Other","tags":["photo","base model"],"creator":{"username":"someone"},"description":"<p>Model</p>"}"#,
+        );
+        assert_eq!(info.tags, vec!["photo", "base model"]);
+        assert_eq!(info.author.as_deref(), Some("someone"));
+        assert_eq!(info.model_name.as_deref(), Some("Realistic Vision"));
+        assert_eq!(info.description.as_deref(), Some("<p>Version notes</p>"));
+        assert_eq!(
+            resized_image_url("https://image.civitai.com/abc/uuid/original=true/1.jpeg", 450),
+            "https://image.civitai.com/abc/uuid/width=450/1.jpeg"
+        );
+        assert_eq!(
+            resized_image_url("https://image.civitai.com/abc/uuid/width=1024/1.jpeg", 450),
+            "https://image.civitai.com/abc/uuid/width=450/1.jpeg"
+        );
+        assert_eq!(resized_image_url("https://example.com/a.png", 450), "https://example.com/a.png");
     }
 
     #[test]

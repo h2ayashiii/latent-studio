@@ -27,6 +27,8 @@ use store::{CivitaiRecord, HashRecord, ModelSettings, Store};
 
 pub const PROGRESS_EVENT: &str = "models-progress";
 const THUMBNAIL_SIZE: u32 = 384;
+/// Width of the preview image asked from Civitai
+const PREVIEW_WIDTH: u32 = 450;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,7 +148,10 @@ impl ModelManager {
         }
         let record = sha256.as_deref().and_then(|sha| self.store.civitai(sha));
         if let Some(response) = record.as_ref().and_then(|r| r.response.as_ref()) {
-            if let Ok((civitai_info, _)) = info::from_civitai(&response.to_string(), "civitai") {
+            if let Ok((mut civitai_info, _)) = info::from_civitai(&response.to_string(), "civitai") {
+                if let Some(model) = record.as_ref().and_then(|r| r.model.as_ref()) {
+                    info::merge_civitai_model(&mut civitai_info, &model.to_string());
+                }
                 info = Some(civitai_info);
             }
         }
@@ -336,16 +341,26 @@ impl ModelManager {
             fraction: 1.0,
         });
         let record = match client.by_hash(&sha).await? {
-            Lookup::NotFound => CivitaiRecord { fetched_at: now(), response: None, thumbnail: None },
+            Lookup::NotFound => CivitaiRecord { fetched_at: now(), response: None, model: None, thumbnail: None },
             Lookup::Found(body) => {
-                let (_, images) = info::from_civitai(&body, "civitai")?;
+                let (version, images) = info::from_civitai(&body, "civitai")?;
+                // Tags and author are only on the model; without them the lookup still counts
+                let model = match version.model_id {
+                    Some(id) => client.model(id).await.ok().and_then(|text| serde_json::from_str(&text).ok()),
+                    None => None,
+                };
                 let image = images
                     .iter()
                     .find(|img| settings.show_nsfw_previews || img.nsfw_level.unwrap_or(1) <= 1);
                 let mut thumbnail = None;
                 if let Some(image) = image {
-                    // A missing preview does not fail the lookup
-                    if let Ok(bytes) = client.download(&image.url).await {
+                    // A smaller copy than the original; a missing preview does not fail the lookup
+                    let resized = info::resized_image_url(&image.url, PREVIEW_WIDTH);
+                    let downloaded = match client.download(&resized).await {
+                        Ok(bytes) => Ok(bytes),
+                        Err(_) => client.download(&image.url).await,
+                    };
+                    if let Ok(bytes) = downloaded {
                         if let Ok(thumb) = store::make_thumbnail(&bytes, THUMBNAIL_SIZE) {
                             let name = format!("{sha}.jpg");
                             let dir = self.store.thumbs_dir();
@@ -356,7 +371,7 @@ impl ModelManager {
                     }
                 }
                 let response = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-                CivitaiRecord { fetched_at: now(), response: Some(response), thumbnail }
+                CivitaiRecord { fetched_at: now(), response: Some(response), model, thumbnail }
             }
         };
         let found = record.response.is_some();

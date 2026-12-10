@@ -55,7 +55,10 @@ async fn mock_civitai(known_sha: String) -> (String, Arc<Mutex<Vec<String>>>) {
                 let line = request.lines().next().unwrap_or("").to_string();
                 let auth = request.lines().any(|l| l.to_ascii_lowercase().starts_with("authorization: bearer key123"));
                 seen.lock().unwrap().push(format!("{line}{}", if auth { " +auth" } else { "" }));
-                let (status, content_type, body): (&str, &str, Vec<u8>) = if line.contains("/img.png") {
+                let (status, content_type, body): (&str, &str, Vec<u8>) = if line.contains("/api/v1/models/1 ") {
+                    let json = r#"{"id":1,"name":"Detail Tweaker","tags":["detail"],"creator":{"username":"maker"}}"#;
+                    ("200 OK", "application/json", json.as_bytes().to_vec())
+                } else if line.contains("/img.png") {
                     ("200 OK", "image/png", png(600, 300))
                 } else if line.contains(&format!("/by-hash/{known} ")) {
                     let json = format!(
@@ -113,12 +116,15 @@ async fn lists_hashes_and_looks_up_on_civitai() {
     let seen = requests.lock().unwrap().clone();
     assert!(seen.iter().any(|r| r.contains(&format!("/api/v1/model-versions/by-hash/{} ", sha_detail.to_uppercase())) && r.ends_with("+auth")));
     assert!(seen.iter().any(|r| r.contains("/img.png")));
+    assert!(seen.iter().any(|r| r.contains("/api/v1/models/1 ")));
 
     let list = manager.list();
     let detail = list.entries.iter().find(|e| e.comfy_name == "SDXL/detail.safetensors").unwrap();
     let info = detail.info.as_ref().unwrap();
     assert_eq!(info.model_name.as_deref(), Some("Detail Tweaker"));
     assert_eq!(info.trained_words, vec!["tweak"]);
+    assert_eq!(info.tags, vec!["detail"]);
+    assert_eq!(info.author.as_deref(), Some("maker"));
     assert_eq!(detail.civitai.as_deref(), Some("found"));
     assert!(detail.has_thumbnail);
     let unknown = list.entries.iter().find(|e| e.comfy_name == "unknown.safetensors").unwrap();
@@ -168,4 +174,34 @@ fn without_a_models_folder_the_list_is_empty() {
     let manager = ModelManager::new(data.path().into(), Arc::new(|_| {}));
     let list = manager.list();
     assert!(list.models_dir.is_none() && list.entries.is_empty());
+}
+
+/// Against the real Civitai API: `LATENT_STUDIO_REAL_CIVITAI=1 cargo test --lib real_civitai -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "calls civitai.com"]
+async fn real_civitai() {
+    assert!(std::env::var("LATENT_STUDIO_REAL_CIVITAI").is_ok(), "set LATENT_STUDIO_REAL_CIVITAI=1");
+    let client = Civitai::new(None).unwrap();
+    // Detail Tweaker XL v1.0 (add-detail-xl.safetensors), lower case like the app computes it
+    let sha = "0d9bd1b873a7863e128b4672e3e245838858f71469a3cec58123c16c06f83bd7";
+    let Lookup::Found(body) = client.by_hash(sha).await.unwrap() else { panic!("not found") };
+    let (info, images) = info::from_civitai(&body, "civitai").unwrap();
+    println!("{info:#?}");
+    println!("{} images, first: {:?}", images.len(), images.first());
+    assert_eq!(info.model_name.as_deref(), Some("Detail Tweaker XL"));
+    assert!(info.model_id.is_some() && info.version_id.is_some());
+    assert!(info.base_model.is_some());
+    let image = images.iter().find(|i| i.nsfw_level.unwrap_or(1) <= 1).expect("a PG image");
+    let model = client.model(info.model_id.unwrap()).await.unwrap();
+    let mut info = info;
+    info::merge_civitai_model(&mut info, &model);
+    println!("tags: {:?}, author: {:?}", info.tags, info.author);
+    assert!(!info.tags.is_empty() && info.author.is_some());
+    let url = info::resized_image_url(&image.url, PREVIEW_WIDTH);
+    println!("preview: {url}");
+    let bytes = client.download(&url).await.unwrap();
+    let thumb = store::make_thumbnail(&bytes, THUMBNAIL_SIZE).unwrap();
+    println!("image {} bytes -> thumbnail {} bytes", bytes.len(), thumb.len());
+
+    assert!(matches!(client.by_hash(&"0".repeat(64)).await.unwrap(), Lookup::NotFound));
 }

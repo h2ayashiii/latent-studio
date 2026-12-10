@@ -55,6 +55,16 @@ impl Civitai {
         }
     }
 
+    /// The model (tags, author, description). Failures are left to the caller to ignore.
+    pub async fn model(&self, model_id: i64) -> Result<String, String> {
+        let url = format!("{}/api/v1/models/{model_id}", self.base);
+        let response = self.get(&url).send().await.map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("Civitai answered {}", response.status()));
+        }
+        response.text().await.map_err(|e| e.to_string())
+    }
+
     /// An image, limited to 30 MB
     pub async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
         let response = self.get(url).send().await.map_err(|e| e.to_string())?;
