@@ -1,43 +1,60 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfigPanel } from "./components/ConfigPanel";
+import { ConnectionDialog } from "./components/ConnectionDialog";
 import { Panel } from "./components/Controls";
 import { Gallery } from "./components/Gallery";
 import { GenerateBar } from "./components/GenerateBar";
 import { ImageOutput } from "./components/ImageOutput";
 import { PromptPanel } from "./components/PromptPanel";
 import { TitleBar } from "./components/TitleBar";
+import { Toasts, type Toast } from "./components/Toasts";
 import { createProject, newId, randomSeed } from "./defaults";
-import { fetchBackendStatus, INITIAL_BACKEND_STATUS, type BackendStatus } from "./lib/backend";
-import { renderPlaceholder } from "./lib/mockGenerator";
+import { GenerationCancelledError } from "./lib/comfy/connection";
+import { generateSimulated, generateWithComfy } from "./lib/generation";
+import { getOptionLists } from "./lib/optionLists";
+import { useComfy } from "./lib/useComfy";
 import type { GeneratedImage, GenerationParams, GenerationProgress, Project, ProjectKind } from "./types";
 
-const STEP_INTERVAL_MS = 40;
+const TOAST_DURATION_MS = 8000;
 
 export function App() {
   const [projects, setProjects] = useState<Project[]>(() => [createProject("textToImage", 1)]);
   const [activeId, setActiveId] = useState(() => projects[0].id);
   const [gallery, setGallery] = useState<GeneratedImage[]>([]);
   const [progress, setProgress] = useState<GenerationProgress | null>(null);
-  const [backend, setBackend] = useState<BackendStatus>(INITIAL_BACKEND_STATUS);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fitToView, setFitToView] = useState(true);
   const [repeat, setRepeat] = useState(false);
   const [gridView, setGridView] = useState(false);
-  const cancelRef = useRef(false);
+  const [showConnection, setShowConnection] = useState(false);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
   const repeatRef = useRef(repeat);
   repeatRef.current = repeat;
   const projectCounter = useRef(1);
 
+  const comfy = useComfy();
+  const lists = useMemo(() => getOptionLists(comfy.state.options), [comfy.state.options]);
   const active = projects.find((p) => p.id === activeId) ?? projects[0];
 
-  useEffect(() => {
-    fetchBackendStatus()
-      .then(setBackend)
-      .catch((e) => setBackend({ ...INITIAL_BACKEND_STATUS, message: String(e) }));
+  const notify = useCallback((kind: Toast["kind"], message: string) => {
+    const id = newId("toast");
+    setToasts((t) => [...t, { id, kind, message }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), TOAST_DURATION_MS);
   }, []);
 
   const updateProject = useCallback((id: string, update: (p: Project) => Project) => {
     setProjects((list) => list.map((p) => (p.id === id ? update(p) : p)));
   }, []);
+
+  // Pick the first checkpoint for projects without a model once ComfyUI lists them
+  useEffect(() => {
+    const first = comfy.state.options?.checkpoints[0];
+    if (!first) return;
+    setProjects((list) =>
+      list.map((p) => (p.params.model ? p : { ...p, params: { ...p.params, model: first } })),
+    );
+  }, [comfy.state.options]);
 
   const updateParams = (patch: Partial<GenerationParams>) =>
     updateProject(active.id, (p) => ({ ...p, params: { ...p.params, ...patch } }));
@@ -46,6 +63,7 @@ export function App() {
     projectCounter.current += 1;
     const project = createProject(kind, projectCounter.current);
     if (params) project.params = params;
+    else if (comfy.state.options?.checkpoints[0]) project.params.model = comfy.state.options.checkpoints[0];
     setProjects((list) => [...list, project]);
     setActiveId(project.id);
   };
@@ -59,43 +77,29 @@ export function App() {
     });
   };
 
-  /** Simulated generation: steps advance on a timer, then placeholder images are drawn. */
   const generate = async () => {
     const project = active;
-    cancelRef.current = false;
-    let current = project.params;
-    do {
-      const params = current;
-      let seed = params.seed;
-      const produced: GeneratedImage[] = [];
+    const connection = comfy.state.connection;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let params = project.params;
 
-      for (let batch = 0; batch < params.batches && !cancelRef.current; batch++) {
-        for (let step = 1; step <= params.steps && !cancelRef.current; step++) {
-          setProgress({
-            projectId: project.id,
-            current: step,
-            total: params.steps,
-            label: params.batches > 1 ? `Sampling (batch ${batch + 1}/${params.batches})` : "Sampling",
-          });
-          await new Promise((r) => setTimeout(r, STEP_INTERVAL_MS));
-        }
-        if (cancelRef.current) break;
-        for (let i = 0; i < params.batchSize; i++) {
-          const imageSeed = seed + i;
-          const image = await renderPlaceholder(params, imageSeed);
-          produced.push({
-            id: newId("image"),
-            ...image,
-            seed: imageSeed,
-            kind: project.kind,
-            createdAt: Date.now(),
-            params: { ...params, seed: imageSeed },
-          });
-        }
-        seed += params.batchSize;
-      }
+    try {
+      do {
+        const callbacks = {
+          signal: controller.signal,
+          onProgress: (current: number, total: number, label: string) =>
+            setProgress({ projectId: project.id, current, total, label }),
+          onPreview: setPreviewUrl,
+          onWarning: (message: string) => notify("warning", message),
+        };
+        setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
+        const produced = connection
+          ? await generateWithComfy(connection, project.kind, params, callbacks)
+          : await generateSimulated(project.kind, params, callbacks);
+        setPreviewUrl(null);
+        if (controller.signal.aborted || produced.length === 0) break;
 
-      if (produced.length > 0) {
         const nextSeed = params.randomizeSeed ? randomSeed() : null;
         updateProject(project.id, (p) => ({
           ...p,
@@ -104,10 +108,15 @@ export function App() {
           params: nextSeed !== null ? { ...p.params, seed: nextSeed } : p.params,
         }));
         setGallery((g) => [...produced.slice().reverse(), ...g]);
-        current = nextSeed !== null ? { ...params, seed: nextSeed } : params;
-      }
-    } while (repeatRef.current && !cancelRef.current);
-    setProgress(null);
+        params = nextSeed !== null ? { ...params, seed: nextSeed } : params;
+      } while (repeatRef.current && !controller.signal.aborted);
+    } catch (e) {
+      if (!(e instanceof GenerationCancelledError)) notify("error", e instanceof Error ? e.message : String(e));
+    } finally {
+      abortRef.current = null;
+      setPreviewUrl(null);
+      setProgress(null);
+    }
   };
 
   const useParameters = (image: GeneratedImage) => {
@@ -125,7 +134,12 @@ export function App() {
 
   const sendToImageToImage = (image: GeneratedImage) => {
     const target = projects.find((p) => p.kind === "imageToImage");
-    const inputImage = { name: `seed-${image.seed}.png`, url: image.url, width: image.width, height: image.height };
+    const inputImage = {
+      name: image.source?.filename ?? `seed-${image.seed}.png`,
+      url: image.url,
+      width: image.width,
+      height: image.height,
+    };
     if (target) {
       updateProject(target.id, (p) => ({ ...p, params: { ...p.params, inputImage } }));
       setActiveId(target.id);
@@ -141,33 +155,36 @@ export function App() {
       selectedOutputId: image.id,
     }));
 
-  const isBusy = progress !== null;
   const activeProgress = progress?.projectId === active.id ? progress : null;
+  const connected = comfy.state.status === "connected";
 
   return (
     <div className="app">
       <TitleBar
         projects={projects}
         activeId={active.id}
-        backend={backend}
+        comfy={comfy.state}
         onSelect={setActiveId}
         onClose={closeProject}
         onAdd={(kind) => addProject(kind)}
+        onOpenConnection={() => setShowConnection(true)}
+        onConnectToggle={() => (connected ? comfy.disconnect() : void comfy.connect(comfy.state.url))}
+        onRefreshModels={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
       />
       <main className="workspace">
-        <ConfigPanel kind={active.kind} params={active.params} onChange={updateParams} />
+        <ConfigPanel kind={active.kind} params={active.params} lists={lists} onChange={updateParams} />
         <div className="center-column">
           <Panel title="Prompt" className="prompt-panel">
             <PromptPanel params={active.params} onChange={updateParams} />
           </Panel>
           <Panel title="Generate" className="generate-panel">
             <GenerateBar
-              progress={isBusy ? progress : null}
+              progress={progress}
               fitToView={fitToView}
               repeat={repeat}
               gridView={gridView}
               onGenerate={() => void generate()}
-              onCancel={() => (cancelRef.current = true)}
+              onCancel={() => abortRef.current?.abort()}
               onToggleFit={() => setFitToView((v) => !v)}
               onToggleRepeat={() => setRepeat((v) => !v)}
               onToggleGrid={() => setGridView((v) => !v)}
@@ -180,6 +197,7 @@ export function App() {
             selectedId={active.selectedOutputId}
             onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
             progress={activeProgress}
+            previewUrl={activeProgress ? previewUrl : null}
             fitToView={fitToView}
             gridView={gridView}
           />
@@ -194,6 +212,16 @@ export function App() {
           />
         </Panel>
       </main>
+      {showConnection && (
+        <ConnectionDialog
+          state={comfy.state}
+          onConnect={(url) => void comfy.connect(url)}
+          onDisconnect={comfy.disconnect}
+          onRefresh={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
+          onClose={() => setShowConnection(false)}
+        />
+      )}
+      <Toasts toasts={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
     </div>
   );
 }

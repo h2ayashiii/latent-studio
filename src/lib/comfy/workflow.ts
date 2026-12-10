@@ -1,0 +1,221 @@
+import type { GenerationParams, ProjectKind, StepModule } from "../../types";
+import type { ComfyPrompt } from "./client";
+
+/** An output of a node: [node id, output index] */
+export type Link = [string, number];
+
+/** Collects nodes and hands out sequential ids */
+export class GraphBuilder {
+  private readonly nodes: ComfyPrompt = {};
+  private nextId = 1;
+
+  add(classType: string, inputs: Record<string, unknown>, title?: string): string {
+    const id = String(this.nextId++);
+    this.nodes[id] = { class_type: classType, inputs, ...(title ? { _meta: { title } } : {}) };
+    return id;
+  }
+
+  build(): ComfyPrompt {
+    return structuredClone(this.nodes);
+  }
+}
+
+export const out = (nodeId: string, index = 0): Link => [nodeId, index];
+
+export interface WorkflowRequest {
+  kind: ProjectKind;
+  params: GenerationParams;
+  /** Seed of the first image; the batch uses consecutive noise from it */
+  seed: number;
+  /** Name of the uploaded input image as LoadImage takes it (image to image only) */
+  inputImageName?: string;
+  filenamePrefix?: string;
+}
+
+export interface BuiltWorkflow {
+  prompt: ComfyPrompt;
+  /** The SaveImage node holding the result */
+  outputNodeId: string;
+  /** Human readable labels for nodes that report progress (samplers, upscalers) */
+  nodeLabels: Record<string, string>;
+  /** Final image size */
+  width: number;
+  height: number;
+  /** Enabled steps that are not supported yet and were skipped */
+  skippedSteps: StepModule["type"][];
+}
+
+export class WorkflowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkflowError";
+  }
+}
+
+const LATENT_UPSCALER = "latent";
+const IMAGE_SCALE_METHOD = "lanczos";
+const LATENT_SCALE_METHOD = "bilinear";
+
+/** Sizes passed to the latent space must be multiples of 8 */
+const roundTo8 = (n: number) => Math.max(8, Math.round(n / 8) * 8);
+
+/**
+ * Turns the generation parameters into a ComfyUI graph (API format).
+ *
+ * The data between steps is either a latent or an image; each step converts it
+ * to what it needs with VAEDecode / VAEEncode, so steps can come in any order.
+ */
+export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
+  const { kind, params, seed } = request;
+  if (!params.model) throw new WorkflowError("Select a model");
+  if (kind === "imageToImage" && !request.inputImageName) throw new WorkflowError("Select an input image");
+
+  const g = new GraphBuilder();
+  const nodeLabels: Record<string, string> = {};
+  const skippedSteps: StepModule["type"][] = [];
+
+  // Model, CLIP and VAE
+  const checkpoint = g.add("CheckpointLoaderSimple", { ckpt_name: params.model }, "Checkpoint");
+  const model = out(checkpoint, 0);
+  let clip = out(checkpoint, 1);
+  let vae = out(checkpoint, 2);
+  if (params.vae) vae = out(g.add("VAELoader", { vae_name: params.vae }, "VAE"));
+  if (params.clipSkip > 1) {
+    clip = out(g.add("CLIPSetLastLayer", { clip, stop_at_clip_layer: -params.clipSkip }, "CLIP Skip"));
+  }
+
+  const positive = out(g.add("CLIPTextEncode", { text: params.prompt, clip }, "Prompt"));
+  const negative = out(g.add("CLIPTextEncode", { text: params.negativePrompt, clip }, "Negative Prompt"));
+
+  // Current data: a latent or an image, and its size
+  let state: { type: "latent" | "image"; link: Link } ;
+  let width = roundTo8(params.width);
+  let height = roundTo8(params.height);
+
+  const toLatent = (): Link => {
+    if (state.type === "image") state = { type: "latent", link: out(g.add("VAEEncode", { pixels: state.link, vae })) };
+    return state.link;
+  };
+  const toImage = (): Link => {
+    if (state.type === "latent") state = { type: "image", link: out(g.add("VAEDecode", { samples: state.link, vae })) };
+    return state.link;
+  };
+
+  const sampler = (latent: Link, samplerSeed: number, steps: number, denoise: number, label: string) => {
+    const id = g.add(
+      "KSampler",
+      {
+        model,
+        seed: samplerSeed,
+        steps,
+        cfg: params.cfg,
+        sampler_name: params.sampler,
+        scheduler: params.scheduler,
+        positive,
+        negative,
+        latent_image: latent,
+        denoise,
+      },
+      label,
+    );
+    nodeLabels[id] = label;
+    return out(id);
+  };
+
+  const upscaleWithModel = (modelName: string, targetWidth: number, targetHeight: number, label: string) => {
+    const loader = g.add("UpscaleModelLoader", { model_name: modelName });
+    const upscaled = g.add("ImageUpscaleWithModel", { upscale_model: out(loader), image: toImage() }, label);
+    nodeLabels[upscaled] = label;
+    // The model scales by its own factor (often 4x): resize to the requested size
+    const resized = g.add("ImageScale", {
+      image: out(upscaled),
+      upscale_method: IMAGE_SCALE_METHOD,
+      width: targetWidth,
+      height: targetHeight,
+      crop: "disabled",
+    });
+    state = { type: "image", link: out(resized) };
+  };
+
+  // Starting latent
+  if (kind === "textToImage") {
+    state = {
+      type: "latent",
+      link: out(g.add("EmptyLatentImage", { width, height, batch_size: params.batchSize })),
+    };
+  } else {
+    const loaded = g.add("LoadImage", { image: request.inputImageName }, "Input Image");
+    const scaled = g.add("ImageScale", {
+      image: out(loaded),
+      upscale_method: IMAGE_SCALE_METHOD,
+      width,
+      height,
+      crop: "center",
+    });
+    state = { type: "image", link: out(scaled) };
+    toLatent();
+    if (params.batchSize > 1) {
+      state = {
+        type: "latent",
+        link: out(g.add("RepeatLatentBatch", { samples: state.link, amount: params.batchSize })),
+      };
+    }
+  }
+
+  state = {
+    type: "latent",
+    link: sampler(toLatent(), seed, params.steps, kind === "textToImage" ? 1 : params.denoise, "Sampler"),
+  };
+
+  for (const step of params.modules) {
+    if (!step.enabled) continue;
+    switch (step.type) {
+      case "hiresFix": {
+        const s = step.hiresFix;
+        const targetWidth = roundTo8(width * s.scale);
+        const targetHeight = roundTo8(height * s.scale);
+        if (s.upscaler === LATENT_UPSCALER) {
+          state = {
+            type: "latent",
+            link: out(
+              g.add("LatentUpscale", {
+                samples: toLatent(),
+                upscale_method: LATENT_SCALE_METHOD,
+                width: targetWidth,
+                height: targetHeight,
+                crop: "disabled",
+              }),
+            ),
+          };
+        } else {
+          upscaleWithModel(s.upscaler, targetWidth, targetHeight, "HiresFix Upscale");
+        }
+        width = targetWidth;
+        height = targetHeight;
+        state = { type: "latent", link: sampler(toLatent(), seed, s.steps, s.denoise, "HiresFix") };
+        break;
+      }
+      case "upscaler": {
+        const s = step.upscaler;
+        width = Math.round(width * s.scale);
+        height = Math.round(height * s.scale);
+        upscaleWithModel(s.model, width, height, "Upscaler");
+        break;
+      }
+      case "saveIntermediate": {
+        g.add("SaveImage", { images: toImage(), filename_prefix: `${request.filenamePrefix ?? "LatentStudio"}-intermediate` });
+        break;
+      }
+      default:
+        skippedSteps.push(step.type);
+    }
+  }
+
+  const save = g.add(
+    "SaveImage",
+    { images: toImage(), filename_prefix: request.filenamePrefix ?? "LatentStudio" },
+    "Output",
+  );
+
+  return { prompt: g.build(), outputNodeId: save, nodeLabels, width, height, skippedSteps };
+}

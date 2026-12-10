@@ -4,15 +4,11 @@ import {
   createStepModule,
   newId,
   randomSeed,
-  SAMPLE_MODELS,
-  SAMPLE_UPSCALERS,
-  SAMPLE_VAES,
-  SAMPLERS,
-  SCHEDULERS,
   SIZE_PRESETS,
   STEP_MODULE_LABELS,
   WORKFLOWS,
 } from "../defaults";
+import { ensureOption, type OptionLists } from "../lib/optionLists";
 import type {
   AddonType,
   GenerationParams,
@@ -27,17 +23,18 @@ import { InputImageCard } from "./InputImageCard";
 interface Props {
   kind: ProjectKind;
   params: GenerationParams;
+  lists: OptionLists;
   onChange: (patch: Partial<GenerationParams>) => void;
 }
 
-export function ConfigPanel({ kind, params, onChange }: Props) {
+export function ConfigPanel({ kind, params, lists, onChange }: Props) {
   return (
     <Panel title="Config" className="config-panel">
       <div className="config-scroll">
-        <ModelCard params={params} onChange={onChange} />
+        <ModelCard params={params} lists={lists} onChange={onChange} />
         {kind === "imageToImage" && <InputImageCard params={params} onChange={onChange} />}
-        <SamplerCard kind={kind} params={params} onChange={onChange} />
-        <StepsSection params={params} onChange={onChange} />
+        <SamplerCard kind={kind} params={params} lists={lists} onChange={onChange} />
+        <StepsSection params={params} lists={lists} onChange={onChange} />
         <SeedCard params={params} onChange={onChange} />
         <BatchCard params={params} onChange={onChange} />
       </div>
@@ -45,7 +42,7 @@ export function ConfigPanel({ kind, params, onChange }: Props) {
   );
 }
 
-function ModelCard({ params, onChange }: Omit<Props, "kind">) {
+function ModelCard({ params, lists, onChange }: Omit<Props, "kind">) {
   const [showSettings, setShowSettings] = useState(false);
   return (
     <Card>
@@ -53,7 +50,7 @@ function ModelCard({ params, onChange }: Omit<Props, "kind">) {
         <label>Model</label>
         <Select
           value={params.model}
-          options={SAMPLE_MODELS}
+          options={ensureOption(lists.models, params.model)}
           placeholder=""
           onChange={(model) => onChange({ model })}
         />
@@ -68,7 +65,11 @@ function ModelCard({ params, onChange }: Omit<Props, "kind">) {
       {showSettings && (
         <div className="model-settings">
           <FieldRow label="VAE">
-            <Select value={params.vae} options={SAMPLE_VAES} onChange={(vae) => onChange({ vae })} />
+            <Select
+              value={params.vae}
+              options={ensureOption(lists.vaes, params.vae)}
+              onChange={(vae) => onChange({ vae })}
+            />
           </FieldRow>
           <FieldRow label="CLIP Skip">
             <NumberBox value={params.clipSkip} min={1} max={12} onChange={(clipSkip) => onChange({ clipSkip })} />
@@ -84,7 +85,7 @@ function ModelCard({ params, onChange }: Omit<Props, "kind">) {
   );
 }
 
-function SamplerCard({ kind, params, onChange }: Props) {
+function SamplerCard({ kind, params, lists, onChange }: Props) {
   const usedAddons = new Set(params.addons.map((a) => a.type));
   const [editAddons, setEditAddons] = useState(false);
 
@@ -95,12 +96,16 @@ function SamplerCard({ kind, params, onChange }: Props) {
     <Card>
       <div className="form-grid">
         <FieldRow label="Sampler">
-          <Select value={params.sampler} options={SAMPLERS} onChange={(sampler) => onChange({ sampler })} />
+          <Select
+            value={params.sampler}
+            options={ensureOption(lists.samplers, params.sampler)}
+            onChange={(sampler) => onChange({ sampler })}
+          />
         </FieldRow>
         <FieldRow label="Scheduler">
           <Select
             value={params.scheduler}
-            options={SCHEDULERS}
+            options={ensureOption(lists.schedulers, params.scheduler)}
             onChange={(scheduler) => onChange({ scheduler })}
           />
         </FieldRow>
@@ -205,7 +210,7 @@ function SamplerCard({ kind, params, onChange }: Props) {
   );
 }
 
-function StepsSection({ params, onChange }: Omit<Props, "kind">) {
+function StepsSection({ params, lists, onChange }: Omit<Props, "kind">) {
   const [editing, setEditing] = useState(false);
 
   const update = (id: string, patch: Partial<StepModule>) =>
@@ -265,21 +270,33 @@ function StepsSection({ params, onChange }: Omit<Props, "kind">) {
               />
             )}
           </div>
-          {module.expanded && !editing && <ModuleSettings module={module} update={(p) => update(module.id, p)} />}
+          {module.expanded && !editing && <ModuleSettings module={module} lists={lists} update={(p) => update(module.id, p)} />}
         </Card>
       ))}
     </div>
   );
 }
 
-function ModuleSettings({ module, update }: { module: StepModule; update: (patch: Partial<StepModule>) => void }) {
+function ModuleSettings({
+  module,
+  lists,
+  update,
+}: {
+  module: StepModule;
+  lists: OptionLists;
+  update: (patch: Partial<StepModule>) => void;
+}) {
   if (module.type === "hiresFix") {
     const s = module.hiresFix;
     const set = (patch: Partial<typeof s>) => update({ hiresFix: { ...s, ...patch } });
     return (
       <div className="form-grid module-body">
         <FieldRow label="Upscaler">
-          <Select value={s.upscaler} options={SAMPLE_UPSCALERS} onChange={(upscaler) => set({ upscaler })} />
+          <Select
+            value={s.upscaler}
+            options={ensureOption(lists.hiresUpscalers, s.upscaler)}
+            onChange={(upscaler) => set({ upscaler })}
+          />
         </FieldRow>
         <FieldRow label="Scale">
           <NumberBox value={s.scale} min={1} max={4} step={0.25} decimals={2} onChange={(scale) => set({ scale })} />
@@ -301,7 +318,7 @@ function ModuleSettings({ module, update }: { module: StepModule; update: (patch
         <FieldRow label="Model">
           <Select
             value={s.model}
-            options={SAMPLE_UPSCALERS.filter((u) => u.value !== "latent")}
+            options={ensureOption(lists.upscaleModels, s.model)}
             onChange={(model) => set({ model })}
           />
         </FieldRow>
@@ -314,7 +331,7 @@ function ModuleSettings({ module, update }: { module: StepModule; update: (patch
   return <div className="module-body muted small">Settings for this step are planned.</div>;
 }
 
-function SeedCard({ params, onChange }: Omit<Props, "kind">) {
+function SeedCard({ params, onChange }: Pick<Props, "params" | "onChange">) {
   return (
     <Card>
       <div className="seed-row">
@@ -342,7 +359,7 @@ function SeedCard({ params, onChange }: Omit<Props, "kind">) {
   );
 }
 
-function BatchCard({ params, onChange }: Omit<Props, "kind">) {
+function BatchCard({ params, onChange }: Pick<Props, "params" | "onChange">) {
   return (
     <Card>
       <div className="batch-row">
