@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+import { createDefaultParams } from "../../defaults";
+import {
+  filenamePrefix,
+  filterItems,
+  itemFromFile,
+  metadataFor,
+  paramsFromMetadata,
+  parseParametersText,
+  type GalleryFile,
+} from "../gallery";
+
+function file(patch: Partial<GalleryFile>): GalleryFile {
+  return {
+    path: "LatentStudio/2026-12-10/img_00001_.png",
+    file: "/out/LatentStudio/2026-12-10/img_00001_.png",
+    size: 100,
+    modified: 1000,
+    width: 1024,
+    height: 768,
+    latentStudio: null,
+    parameters: null,
+    comfyGraph: false,
+    comfyTexts: [],
+    ...patch,
+  };
+}
+
+describe("metadata", () => {
+  it("round-trips the parameters without the input image data", () => {
+    const params = {
+      ...createDefaultParams("imageToImage"),
+      prompt: "a cat",
+      seed: 42,
+      inputImage: { name: "in.png", url: "data:image/png;base64,AAAA", width: 8, height: 8, outputPath: "a/in.png" },
+    };
+    const meta = JSON.parse(JSON.stringify(metadataFor("imageToImage", params))) as Record<string, unknown>;
+    expect(JSON.stringify(meta)).not.toContain("base64");
+    const back = paramsFromMetadata(meta)!;
+    expect(back.kind).toBe("imageToImage");
+    expect(back.params.prompt).toBe("a cat");
+    expect(back.params.seed).toBe(42);
+    expect(back.params.inputImage).toEqual({ name: "in.png", url: "", width: 8, height: 8, outputPath: "a/in.png" });
+  });
+
+  it("fills missing or malformed values with defaults", () => {
+    const back = paramsFromMetadata({ version: 1, kind: "textToImage", params: { steps: "x", cfg: 7, modules: 3 } })!;
+    expect(back.params.cfg).toBe(7);
+    expect(back.params.steps).toBe(createDefaultParams("textToImage").steps);
+    expect(Array.isArray(back.params.modules)).toBe(true);
+    expect(paramsFromMetadata({ version: 1 })).toBeNull();
+  });
+});
+
+describe("A1111 parameters text", () => {
+  it("reads prompt, negative prompt and settings", () => {
+    const text =
+      "masterpiece, a cat\nsitting\nNegative prompt: lowres, bad hands\n" +
+      'Steps: 28, Sampler: DPM++ 2M Karras, CFG scale: 6.5, Seed: 1234, Size: 832x1216, Model hash: abc, Model: myModel, Denoising strength: 0.4, Clip skip: 2, Lora hashes: "a: 1, b: 2"';
+    const p = parseParametersText(text);
+    expect(p.prompt).toBe("masterpiece, a cat\nsitting");
+    expect(p.negativePrompt).toBe("lowres, bad hands");
+    expect(p).toMatchObject({
+      steps: 28,
+      sampler: "dpmpp_2m",
+      scheduler: "karras",
+      cfg: 6.5,
+      seed: 1234,
+      width: 832,
+      height: 1216,
+      model: "myModel",
+      denoise: 0.4,
+      clipSkip: 2,
+    });
+  });
+
+  it("handles text without settings and newer schedule types", () => {
+    expect(parseParametersText("just a prompt")).toEqual({ prompt: "just a prompt", negativePrompt: "" });
+    const p = parseParametersText("x\nSteps: 20, Sampler: Euler a, Schedule type: Exponential");
+    expect(p.scheduler).toBe("exponential");
+    expect(p.sampler).toBe("euler_ancestral");
+    expect(parseParametersText("x\nSteps: 20, Sampler: Unknown").sampler).toBeUndefined();
+  });
+});
+
+describe("gallery items", () => {
+  it("reads each kind of file", () => {
+    const ours = itemFromFile(
+      file({ latentStudio: metadataFor("textToImage", { ...createDefaultParams("textToImage"), prompt: "cat", seed: 7 }) }),
+    );
+    expect(ours).toMatchObject({ source: "latentStudio", prompt: "cat", seed: 7, kind: "textToImage" });
+    expect(ours.params?.inputImage).toBeNull();
+
+    const other = itemFromFile(file({ parameters: "dog\nSteps: 20, Seed: 5", comfyGraph: true }));
+    expect(other).toMatchObject({ source: "parameters", prompt: "dog", seed: 5, params: null });
+
+    const graph = itemFromFile(file({ comfyGraph: true, comfyTexts: ["bird", "blurry"] }));
+    expect(graph).toMatchObject({ source: "comfyui", prompt: "bird", negativePrompt: "blurry", recalled: null });
+    expect(itemFromFile(file({})).source).toBe("none");
+  });
+
+  it("filters by all words and by source", () => {
+    const items = [
+      itemFromFile(file({ path: "a.png", parameters: "red cat\nSteps: 20, Seed: 11" })),
+      itemFromFile(file({ path: "b.png", comfyGraph: true, comfyTexts: ["blue cat"] })),
+    ];
+    expect(filterItems(items, "cat").map((i) => i.path)).toEqual(["a.png", "b.png"]);
+    expect(filterItems(items, "cat red").map((i) => i.path)).toEqual(["a.png"]);
+    expect(filterItems(items, "11").map((i) => i.path)).toEqual(["a.png"]);
+    expect(filterItems(items, "b.png").map((i) => i.path)).toEqual(["b.png"]);
+    expect(filterItems(items, "", "comfyui").map((i) => i.path)).toEqual(["b.png"]);
+  });
+
+  it("names the day folder in local time", () => {
+    expect(filenamePrefix(new Date(2026, 0, 5, 23, 59))).toBe("LatentStudio/2026-01-05/img");
+  });
+});

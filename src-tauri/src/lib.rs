@@ -1,5 +1,6 @@
 mod backend;
 mod comfy;
+mod gallery;
 mod models;
 
 use std::sync::Arc;
@@ -17,6 +18,8 @@ pub fn run() {
             app.manage(backend::BackendHandle(Arc::new(backend)));
             let models = models::create(app.handle())?;
             app.manage(models::ModelHandle(Arc::new(models)));
+            let gallery = gallery::create(app.handle())?;
+            app.manage(gallery::GalleryHandle(Arc::new(gallery)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -35,6 +38,11 @@ pub fn run() {
             models::models_thumbnail,
             models::models_settings,
             models::models_save_settings,
+            gallery::gallery_list,
+            gallery::gallery_thumbnail,
+            gallery::gallery_read,
+            gallery::gallery_store,
+            gallery::gallery_delete,
             comfy::comfy_http,
             comfy::comfy_ws_open,
             comfy::comfy_ws_close,

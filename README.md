@@ -9,11 +9,11 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 - 接続中は ComfyUI で生成します：モデル、VAE、CLIP Skip、サンプラー、スケジューラー、ステップ数、CFG、サイズ、シード、バッチ、i2i の入力画像と Denoise、HiresFix、Upscaler。生成中は進捗と（ComfyUI 側で有効なら）プレビューを表示し、キャンセルできます
 - 未接続のときは Generate Image が**ダミー**の画像を出します
 - モデル・VAE・アップスケールモデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはサンプルの値）
-- Gallery：生成した画像の一覧（アプリを閉じると消えます）。プロンプトとシードで検索、パラメータの呼び戻し、Image to Image への送信、削除
+- 生成画像：ComfyUI の output フォルダ（`%APPDATA%\dev.h2ayashiii.latentstudio\output`、日付ごとのフォルダ）がそのままギャラリーです。アプリは画像をコピーしません。生成時のパラメータを PNG に埋め込み、Gallery 欄とタイトルバー左の「Images」で一覧、検索（プロンプト、モデル、シード、ファイル名）、パラメータの呼び戻し、Image to Image への送信、フォルダで表示、削除（ごみ箱へ移動）ができます。他のツール（A1111 形式の `parameters`）の画像もパラメータを読み取ります
 - プロンプト：`<lora:名前:強さ>` で LoRA を使えます。`embedding:名前` で埋め込み、`#` または `//` で始まる行はコメントです。`<lora:` と `embedding:` の入力中は、ComfyUI の一覧から候補を出します（Enter / Tab で挿入）
 - バックエンド：ComfyUI を WSL Containers（wslc）で動かします。初回起動時に設定画面が開き、モデルフォルダを選んで「Run setup」でインストールします（数 GB をダウンロード）。以降はアプリの起動で ComfyUI も起動し、終了で停止します。タイトルバーの「Backend」から設定、起動・停止、ログを確認できます
 - モデル：タイトルバー左の「Models」で、モデルフォルダのモデルを種類ごとに一覧・検索できます。Stability Matrix の `.cm-info.json` があればその情報を使い、なければ「Get info from Civitai」でファイルのハッシュから Civitai の情報とプレビュー画像を取得します（アカウント不要）。Checkpoint・VAE の設定、LoRA・Embedding のプロンプトへの追加もここからできます
-- 未対応：Addons（FreeU など）と FaceDetailer は追加できますが生成には使われません（FaceDetailer は有効にすると警告を出して飛ばします）。Styles、タグの入力補完、生成画像の一覧の保存
+- 未対応：Addons（FreeU など）と FaceDetailer は追加できますが生成には使われません（FaceDetailer は有効にすると警告を出して飛ばします）。Styles、タグの入力補完
 
 進み具合と、やり残している項目の一覧は [docs/plan.md](docs/plan.md) の「5. 進み具合」にあります。
 
@@ -84,6 +84,8 @@ cd src-tauri && LATENT_STUDIO_WSLC=<wslc のパス> cargo test --lib full_lifecy
 | `src/lib/comfy/workflow.ts` | パラメータから ComfyUI のグラフ（API 形式）を組み立てる |
 | `src/lib/comfy/transport.ts` | 通信経路（Tauri では Rust 経由、ブラウザでは直接） |
 | `src/lib/prompt/` | プロンプトの解析（LoRA、埋め込み、コメント）と入力補完の候補 |
+| `src-tauri/src/gallery/` | 生成画像（output フォルダ）の一覧、埋め込まれたパラメータの読み取り、重複しない保存、削除、サムネイル |
+| `src/lib/gallery.ts`、`src/components/Gallery.tsx`、`src/components/ImageBrowser.tsx` | 生成画像の一覧・検索・呼び戻しと画面 |
 | `src-tauri/src/models/` | モデルフォルダの走査、ハッシュ、情報ファイルと Civitai の情報、サムネイル |
 | `src/lib/models.ts`、`src/components/ModelBrowser.tsx` | モデル画面と検索 |
 | `src/lib/backend.ts`、`src/components/BackendDialog.tsx` | バックエンドの状態と設定画面 |

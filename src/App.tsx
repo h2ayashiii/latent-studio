@@ -8,24 +8,25 @@ import { GenerateBar } from "./components/GenerateBar";
 import { ModelBrowser, type ModelUse } from "./components/ModelBrowser";
 import { ImageOutput } from "./components/ImageOutput";
 import { PromptPanel } from "./components/PromptPanel";
-import { TitleBar } from "./components/TitleBar";
+import { ImageBrowser } from "./components/ImageBrowser";
+import { TitleBar, type View } from "./components/TitleBar";
 import { Toasts, type Toast } from "./components/Toasts";
 import { createProject, newId, randomSeed } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { generateSimulated, generateWithComfy } from "./lib/generation";
 import { useBackend } from "./lib/backend";
+import { generatedFromItem, inputImageFromItem, useGallery, type GalleryItem } from "./lib/gallery";
 import { useModels, type ModelEntry } from "./lib/models";
 import { loraTagName } from "./lib/prompt/completion";
 import { getOptionLists } from "./lib/optionLists";
 import { useComfy } from "./lib/useComfy";
-import type { GeneratedImage, GenerationParams, GenerationProgress, Project, ProjectKind } from "./types";
+import type { GenerationParams, GenerationProgress, Project, ProjectKind } from "./types";
 
 const TOAST_DURATION_MS = 8000;
 
 export function App() {
   const [projects, setProjects] = useState<Project[]>(() => [createProject("textToImage", 1)]);
   const [activeId, setActiveId] = useState(() => projects[0].id);
-  const [gallery, setGallery] = useState<GeneratedImage[]>([]);
   const [progress, setProgress] = useState<GenerationProgress | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fitToView, setFitToView] = useState(true);
@@ -33,7 +34,7 @@ export function App() {
   const [gridView, setGridView] = useState(false);
   const [showConnection, setShowConnection] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
-  const [view, setView] = useState<"generate" | "models">("generate");
+  const [view, setView] = useState<View>("generate");
   const [kindRequest, setKindRequest] = useState<{ kind: string | null; at: number }>({ kind: null, at: 0 });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const abortRef = useRef<AbortController | null>(null);
@@ -52,6 +53,7 @@ export function App() {
   }, []);
 
   const backend = useBackend();
+  const gallery = useGallery();
   const { connect: connectComfy, disconnect: disconnectComfy } = comfy;
   const startBackend = useCallback(() => {
     backend
@@ -136,6 +138,13 @@ export function App() {
     });
   };
 
+  /** Connected to the app's own ComfyUI, whose output folder is the gallery */
+  const backendStatus = backend.info?.status;
+  const ownComfy =
+    backendStatus?.phase === "running" &&
+    !!backendStatus.url &&
+    comfy.state.url.replace(/\/+$/, "") === backendStatus.url.replace(/\/+$/, "");
+
   const generate = async () => {
     const project = active;
     const connection = comfy.state.connection;
@@ -154,7 +163,13 @@ export function App() {
         };
         setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
         const produced = connection
-          ? await generateWithComfy(connection, project.kind, params, callbacks, comfy.state.options)
+          ? await generateWithComfy(
+              connection,
+              project.kind,
+              params,
+              { ...callbacks, store: gallery.available ? gallery.store : undefined, outputIsGallery: ownComfy },
+              comfy.state.options,
+            )
           : await generateSimulated(project.kind, params, callbacks);
         setPreviewUrl(null);
         if (controller.signal.aborted || produced.length === 0) break;
@@ -166,7 +181,7 @@ export function App() {
           selectedOutputId: produced[0].id,
           params: nextSeed !== null ? { ...p.params, seed: nextSeed } : p.params,
         }));
-        setGallery((g) => [...produced.slice().reverse(), ...g]);
+        gallery.addSession(produced.filter((image) => !image.galleryPath));
         params = nextSeed !== null ? { ...params, seed: nextSeed } : params;
       } while (repeatRef.current && !controller.signal.aborted);
     } catch (e) {
@@ -178,41 +193,68 @@ export function App() {
     }
   };
 
-  const useParameters = (image: GeneratedImage) => {
-    updateProject(active.id, (p) => ({
-      ...p,
-      params: {
-        ...image.params,
-        // Keep the tab's own input image and denoise when it is image to image
-        inputImage: p.kind === "imageToImage" ? p.params.inputImage : null,
-        denoise: p.kind === "imageToImage" ? p.params.denoise : 1,
-        randomizeSeed: false,
-      },
-    }));
+  const useParameters = (item: GalleryItem) => {
+    if (!item.params && !item.recalled) {
+      notify("warning", "This image has no parameters that the app can read");
+      return;
+    }
+    updateProject(active.id, (p) => {
+      const isI2I = p.kind === "imageToImage";
+      if (item.params) {
+        // Image to image tabs keep their own input image unless the image says which one it used
+        const inputImage = isI2I ? (item.params.inputImage?.url ? item.params.inputImage : p.params.inputImage) : null;
+        return {
+          ...p,
+          params: {
+            ...item.params,
+            inputImage,
+            denoise: isI2I ? (item.kind === "imageToImage" ? item.params.denoise : p.params.denoise) : 1,
+            randomizeSeed: false,
+          },
+        };
+      }
+      const { denoise, ...recalled } = item.recalled!;
+      return {
+        ...p,
+        params: { ...p.params, ...recalled, ...(isI2I && denoise !== undefined ? { denoise } : {}), randomizeSeed: false },
+      };
+    });
+    setView("generate");
+    if (item.recalled) notify("info", "Applied the parameters the image states. Other settings were kept.");
   };
 
-  const sendToImageToImage = (image: GeneratedImage) => {
+  const sendToImageToImage = (item: GalleryItem) => {
     const target = projects.find((p) => p.kind === "imageToImage");
-    const inputImage = {
-      name: image.source?.filename ?? `seed-${image.seed}.png`,
-      url: image.url,
-      width: image.width,
-      height: image.height,
-    };
+    const inputImage = inputImageFromItem(item);
     if (target) {
       updateProject(target.id, (p) => ({ ...p, params: { ...p.params, inputImage } }));
       setActiveId(target.id);
     } else {
-      addProject("imageToImage", { ...image.params, inputImage, denoise: 0.7 });
+      addProject("imageToImage", { ...(item.params ?? { ...active.params, ...item.recalled }), inputImage, denoise: 0.7 });
     }
+    setView("generate");
   };
 
-  const openFromGallery = (image: GeneratedImage) =>
-    updateProject(active.id, (p) => ({
-      ...p,
-      outputs: p.outputs.some((o) => o.id === image.id) ? p.outputs : [image],
-      selectedOutputId: image.id,
-    }));
+  const openFromGallery = (item: GalleryItem) => {
+    const image = generatedFromItem(item, active.params);
+    updateProject(active.id, (p) => {
+      const existing = p.outputs.find((o) => o.id === image.id || (item.path && o.galleryPath === item.path));
+      return existing
+        ? { ...p, selectedOutputId: existing.id }
+        : { ...p, outputs: [image], selectedOutputId: image.id };
+    });
+    setView("generate");
+  };
+
+  const deleteImages = (items: GalleryItem[]) => {
+    gallery
+      .remove(items)
+      .then((n) => {
+        if (n < items.length) notify("warning", `Removed ${n} of ${items.length} images`);
+        else if (items.some((i) => i.path)) notify("info", n === 1 ? "Moved to the recycle bin" : `Moved ${n} images to the recycle bin`);
+      })
+      .catch((e) => notify("error", String(e)));
+  };
 
   const activeProgress = progress?.projectId === active.id ? progress : null;
   const connected = comfy.state.status === "connected";
@@ -241,6 +283,18 @@ export function App() {
             kindRequest={kindRequest}
             onUse={useModel}
             onOpenBackend={() => setShowBackend(true)}
+            notify={notify}
+          />
+        </main>
+      )}
+      {view === "images" && (
+        <main className="workspace models-workspace">
+          <ImageBrowser
+            gallery={gallery}
+            onOpen={openFromGallery}
+            onUseParameters={useParameters}
+            onSendToImageToImage={sendToImageToImage}
+            onDelete={deleteImages}
             notify={notify}
           />
         </main>
@@ -284,11 +338,12 @@ export function App() {
         </Panel>
         <Panel title="Gallery" className="gallery-panel">
           <Gallery
-            images={gallery}
+            items={gallery.items}
             onOpen={openFromGallery}
             onUseParameters={useParameters}
             onSendToImageToImage={sendToImageToImage}
-            onDelete={(image) => setGallery((g) => g.filter((i) => i.id !== image.id))}
+            onDelete={(item) => deleteImages([item])}
+            onBrowse={() => setView("images")}
           />
         </Panel>
       </main>

@@ -1,61 +1,113 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { KIND_LABELS } from "../defaults";
-import type { GeneratedImage } from "../types";
+import { filterItems, loadGalleryThumbnail, type GalleryItem } from "../lib/gallery";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
 
-interface Props {
-  images: GeneratedImage[];
-  onOpen: (image: GeneratedImage) => void;
-  onUseParameters: (image: GeneratedImage) => void;
-  onSendToImageToImage: (image: GeneratedImage) => void;
-  onDelete: (image: GeneratedImage) => void;
+/** A thumbnail that loads when it scrolls into view */
+export function GalleryThumb({ item, className }: { item: GalleryItem; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [src, setSrc] = useState<string | null>(item.path ? null : item.url);
+
+  useEffect(() => {
+    if (!item.path) {
+      setSrc(item.url);
+      return;
+    }
+    setSrc(null);
+    const el = ref.current;
+    if (!el) return;
+    let cancelled = false;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      observer.disconnect();
+      void loadGalleryThumbnail(item).then((url) => !cancelled && setSrc(url));
+    });
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [item]);
+
+  return (
+    <div
+      ref={ref}
+      className={`gallery-thumb ${className ?? ""}`}
+      style={{ aspectRatio: item.width && item.height ? `${item.width} / ${item.height}` : undefined }}
+    >
+      {src ? <img src={src} alt="" draggable={false} /> : <Icon name="image" size={24} />}
+    </div>
+  );
 }
 
-/** All images generated in this session, newest first. Searches prompt text and seed. */
-export function Gallery({ images, onOpen, onUseParameters, onSendToImageToImage, onDelete }: Props) {
-  const [query, setQuery] = useState("");
+export function revealImage(item: GalleryItem) {
+  if (item.file) void revealItemInDir(item.file);
+}
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return images;
-    return images.filter(
-      (i) =>
-        i.params.prompt.toLowerCase().includes(q) ||
-        i.params.negativePrompt.toLowerCase().includes(q) ||
-        String(i.seed).includes(q),
-    );
-  }, [images, query]);
+interface Props {
+  items: GalleryItem[];
+  onOpen: (item: GalleryItem) => void;
+  onUseParameters: (item: GalleryItem) => void;
+  onSendToImageToImage: (item: GalleryItem) => void;
+  onDelete: (item: GalleryItem) => void;
+  onBrowse: () => void;
+}
+
+const SHOWN = 200;
+
+/** Generated images, newest first (the output folder and unsaved images of this session) */
+export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, onDelete, onBrowse }: Props) {
+  const [query, setQuery] = useState("");
+  const filtered = useMemo(() => filterItems(items, query), [items, query]);
 
   return (
     <div className="gallery">
-      <div className="search-box">
-        <input placeholder="Search..." value={query} onChange={(e) => setQuery(e.target.value)} />
-        <Icon name="search" size={14} />
+      <div className="gallery-toolbar">
+        <div className="search-box">
+          <input placeholder="Search..." value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Icon name="search" size={14} />
+        </div>
+        <IconButton icon="grid" title="Open the image browser" onClick={onBrowse} />
       </div>
       <div className="gallery-list">
         {filtered.length === 0 && (
-          <div className="empty-hint small">{images.length === 0 ? "No images yet" : "No matches"}</div>
+          <div className="empty-hint small">{items.length === 0 ? "No images yet" : "No matches"}</div>
         )}
-        {filtered.map((image) => (
-          <div key={image.id} className="gallery-item" title={image.params.prompt || "(empty prompt)"}>
-            <img src={image.url} alt="" onClick={() => onOpen(image)} />
+        {filtered.slice(0, SHOWN).map((item) => (
+          <div key={item.id} className="gallery-item" title={item.prompt || item.path || ""}>
+            <div onClick={() => onOpen(item)}>
+              <GalleryThumb item={item} />
+            </div>
             <div className="gallery-item-meta">
-              <span>{KIND_LABELS[image.kind]}</span>
-              <span>{new Date(image.createdAt).toLocaleTimeString()}</span>
+              <span>{item.kind ? KIND_LABELS[item.kind] : item.path ? "Image" : ""}</span>
+              <span>{new Date(item.createdAt).toLocaleString()}</span>
             </div>
             <div className="gallery-item-actions">
-              <IconButton icon="restore" title="Use these parameters" size={14} onClick={() => onUseParameters(image)} />
               <IconButton
-                icon="send"
-                title="Send to Image to Image"
+                icon="restore"
+                title="Use these parameters"
                 size={14}
-                onClick={() => onSendToImageToImage(image)}
+                disabled={!item.params && !item.recalled}
+                onClick={() => onUseParameters(item)}
               />
-              <IconButton icon="trash" title="Delete" size={14} onClick={() => onDelete(image)} />
+              <IconButton icon="send" title="Send to Image to Image" size={14} onClick={() => onSendToImageToImage(item)} />
+              {item.file && <IconButton icon="folder" title="Show in folder" size={14} onClick={() => revealImage(item)} />}
+              <IconButton
+                icon="trash"
+                title={item.path ? "Move to the recycle bin" : "Remove"}
+                size={14}
+                onClick={() => onDelete(item)}
+              />
             </div>
           </div>
         ))}
+        {filtered.length > SHOWN && (
+          <button type="button" className="link-button small" onClick={onBrowse}>
+            {filtered.length - SHOWN} more in the image browser
+          </button>
+        )}
       </div>
     </div>
   );

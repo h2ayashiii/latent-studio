@@ -151,11 +151,13 @@ export class ComfyClient {
   }
 
   /** Queues a graph. Throws PromptValidationError when ComfyUI rejects it. */
-  async queuePrompt(prompt: ComfyPrompt, promptId?: string): Promise<string> {
+  /** `extraPngInfo`: each key is written by SaveImage as a text chunk of the PNG (JSON) */
+  async queuePrompt(prompt: ComfyPrompt, promptId?: string, extraPngInfo?: Record<string, unknown>): Promise<string> {
     const { status, text } = await this.postJson("/prompt", {
       prompt,
       client_id: this.clientId,
       ...(promptId ? { prompt_id: promptId } : {}),
+      ...(extraPngInfo ? { extra_data: { extra_pnginfo: extraPngInfo } } : {}),
     });
     let data: { prompt_id?: string; error?: { message?: string } | string; node_errors?: Record<string, NodeError> };
     try {
