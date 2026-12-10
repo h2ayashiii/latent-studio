@@ -12,6 +12,8 @@ export interface ComfyOptions {
   upscaleModels: string[];
   samplers: string[];
   schedulers: string[];
+  loras: string[];
+  embeddings: string[];
 }
 
 export type ComfyStatus = "disconnected" | "connecting" | "connected" | "error";
@@ -26,14 +28,16 @@ export interface ComfyState {
 }
 
 async function loadOptions(client: ComfyClient): Promise<ComfyOptions> {
-  const [checkpoints, vaes, upscaleModels, samplers, schedulers] = await Promise.all([
+  const [checkpoints, vaes, upscaleModels, samplers, schedulers, loras, embeddings] = await Promise.all([
     client.comboOptions("CheckpointLoaderSimple", "ckpt_name"),
     client.comboOptions("VAELoader", "vae_name"),
     client.comboOptions("UpscaleModelLoader", "model_name"),
     client.comboOptions("KSampler", "sampler_name"),
     client.comboOptions("KSampler", "scheduler"),
+    client.comboOptions("LoraLoader", "lora_name"),
+    client.embeddings(),
   ]);
-  return { checkpoints, vaes, upscaleModels, samplers, schedulers };
+  return { checkpoints, vaes, upscaleModels, samplers, schedulers, loras, embeddings };
 }
 
 /** Connection to ComfyUI: connect, disconnect, and the model lists it offers */

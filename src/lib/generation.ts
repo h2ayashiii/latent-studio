@@ -41,6 +41,7 @@ export async function generateWithComfy(
   kind: ProjectKind,
   params: GenerationParams,
   callbacks: GenerationCallbacks,
+  available: { loras: string[]; embeddings: string[] } | null,
 ): Promise<GeneratedImage[]> {
   const client = connection.client;
 
@@ -58,9 +59,20 @@ export async function generateWithComfy(
   try {
     for (let batch = 0; batch < params.batches; batch++) {
       const seed = params.seed + batch * params.batchSize;
-      const workflow = buildWorkflow({ kind, params, seed, inputImageName, filenamePrefix: "LatentStudio/img" });
-      if (batch === 0 && workflow.skippedSteps.length > 0) {
-        callbacks.onWarning(`Not supported yet, skipped: ${workflow.skippedSteps.join(", ")}`);
+      const workflow = buildWorkflow({
+        kind,
+        params,
+        seed,
+        inputImageName,
+        filenamePrefix: "LatentStudio/img",
+        loras: available?.loras,
+        embeddings: available?.embeddings,
+      });
+      if (batch === 0) {
+        if (workflow.skippedSteps.length > 0) {
+          callbacks.onWarning(`Not supported yet, skipped: ${workflow.skippedSteps.join(", ")}`);
+        }
+        for (const warning of workflow.warnings) callbacks.onWarning(warning);
       }
       const batchLabel = params.batches > 1 ? ` (batch ${batch + 1}/${params.batches})` : "";
       callbacks.onProgress(0, 1, `Queued${batchLabel}`);

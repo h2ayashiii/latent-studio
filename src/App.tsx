@@ -95,7 +95,7 @@ export function App() {
         };
         setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
         const produced = connection
-          ? await generateWithComfy(connection, project.kind, params, callbacks)
+          ? await generateWithComfy(connection, project.kind, params, callbacks, comfy.state.options)
           : await generateSimulated(project.kind, params, callbacks);
         setPreviewUrl(null);
         if (controller.signal.aborted || produced.length === 0) break;
@@ -175,7 +175,7 @@ export function App() {
         <ConfigPanel kind={active.kind} params={active.params} lists={lists} onChange={updateParams} />
         <div className="center-column">
           <Panel title="Prompt" className="prompt-panel">
-            <PromptPanel params={active.params} onChange={updateParams} />
+            <PromptPanel params={active.params} onChange={updateParams} sources={comfy.state.options} />
           </Panel>
           <Panel title="Generate" className="generate-panel">
             <GenerateBar

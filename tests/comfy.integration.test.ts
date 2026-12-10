@@ -144,6 +144,32 @@ describe.skipIf(!url)("ComfyUI integration", () => {
     }
   });
 
+  it("accepts LoRA tags resolved against ComfyUI's LoRA list", async () => {
+    const loras = await client.comboOptions("LoraLoader", "lora_name");
+    const embeddings = await client.embeddings();
+    expect(loras.length, "put at least one file in models/loras").toBeGreaterThan(0);
+    // Write the first LoRA the short way: file name without folder and extension
+    const short = loras[0].replace(/\\/g, "/").split("/").pop()!.replace(/\.[^.]+$/, "");
+    const params = {
+      ...createDefaultParams("textToImage"),
+      model: await firstOption("CheckpointLoaderSimple", "ckpt_name", checkpoint),
+      width: 512,
+      height: 512,
+      steps: 2,
+      prompt: `# test\na cat, <lora:${short}:0.6>`,
+      negativePrompt: embeddings[0] ? `embedding:${embeddings[0]}, blurry` : "blurry",
+      modules: [],
+    };
+    const workflow = buildWorkflow({ kind: "textToImage", params, seed: 1, loras, embeddings });
+    expect(workflow.warnings).toEqual([]);
+    const loader = Object.values(workflow.prompt).find((n) => n.class_type === "LoraLoader")!;
+    expect(loras).toContain(loader.inputs.lora_name);
+    const promptId = await client.queuePrompt(workflow.prompt);
+    expect(promptId).toBeTruthy();
+    await client.interrupt(promptId);
+    await client.deleteFromQueue(promptId);
+  });
+
   it("reports validation errors", async () => {
     const params = {
       ...createDefaultParams("textToImage"),
