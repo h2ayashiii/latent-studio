@@ -92,6 +92,15 @@ Latent Studio（Tauri）
 段階 3 で対応しなかったもの：
 
 - [ ] NVIDIA ドライバのバージョンの確認（cu130 には 580 以上が必要）。いまは設定画面の PyTorch の選択で利用者が選ぶ
+  - メモ（方針案）：
+    - CUDA の版ごとにイメージを分ける必要はない。CUDA の実行ライブラリは PyTorch と一緒に pip で venv に入るので、切り替えるのは PyTorch の取得先（cu126 / cu128 / cu130）だけ。ComfyUI 自体は CUDA の版を決めていない（README の推奨のみで、機械的に読める対応表はない）
+    - 決め手はドライバのバージョンと GPU の世代の 2 つ。cu130 はドライバ 580 以上で、Maxwell・Pascal・Volta 非対応。RTX 50 系（Blackwell）は cu128 以上が必要。cu126・cu128 の最低ドライバは要確認（NVIDIA の公式表）
+    - 手順案：
+      1. Windows 側で `nvidia-smi --query-gpu=name,driver_version,compute_cap --format=csv,noheader` を実行する（古い nvidia-smi が `compute_cap` に対応するかは不明）
+      2. アプリ内の表（版ごとの最低ドライバと対応する GPU の世代）から、条件を満たす一番新しい版を既定値にする。表はアプリの更新と一緒に更新し、外部からは取得しない
+      3. 設定画面で利用者が選び直せるようにしておく
+      4. セットアップ後、コンテナ内で `torch.cuda.is_available()`・`get_device_capability()`・`get_arch_list()` を確認し、使えなければ警告する
+    - 実機で確認が必要な点：nvidia/cuda イメージの `NVIDIA_REQUIRE_CUDA`（cuda>=13.0）を wslc が見て、古いドライバだと起動を拒否するか。拒否する場合は、ベースイメージを `ubuntu:24.04` にして GPU 用の環境変数だけ自分で付けるか、PyTorch の版に合わせてベースイメージを切り替える。cu130 と cu126 の両方で試してから決める
 - [ ] セットアップの進捗の割合表示（ログと段階の表示のみ）
 - [ ] ComfyUI のバージョンの一覧からの選択（タグ名を入力する）
 - [ ] wslc の VM ディスク（vhdx）の圧縮
