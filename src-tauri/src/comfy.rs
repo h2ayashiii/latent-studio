@@ -30,6 +30,8 @@ impl Default for ComfyState {
     fn default() -> Self {
         Self {
             http: reqwest::Client::builder()
+                // Only loopback addresses are used; a system proxy must not get them
+                .no_proxy()
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(300))
                 .build()
