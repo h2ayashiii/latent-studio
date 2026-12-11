@@ -13,7 +13,7 @@ export interface GenerationCallbacks {
   onWarning: (message: string) => void;
   signal: AbortSignal;
   /** Puts a result into the gallery (the output folder); resolves null when there is no gallery */
-  store?: (ref: ImageRef, data: Uint8Array) => Promise<GalleryItem | null>;
+  store?: (ref: ImageRef, data: Uint8Array, seed: number) => Promise<GalleryItem | null>;
   /**
    * ComfyUI's output folder is the gallery folder (the app's own ComfyUI). Input images from the
    * gallery are then loaded from there instead of being uploaded again.
@@ -125,7 +125,7 @@ export async function generateWithComfy(
         let galleryPath: string | undefined;
         if (callbacks.store && !storeFailed) {
           try {
-            galleryPath = (await callbacks.store(ref, data))?.path ?? undefined;
+            galleryPath = (await callbacks.store(ref, data, seed))?.path ?? undefined;
           } catch (e) {
             storeFailed = true;
             callbacks.onWarning(`Could not add the image to the gallery: ${e instanceof Error ? e.message : String(e)}`);

@@ -9,7 +9,7 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 - 接続中は ComfyUI で生成します：モデル、VAE、CLIP Skip、サンプラー、スケジューラー、ステップ数、CFG、サイズ、シード、バッチ、i2i の入力画像と Denoise、HiresFix、Upscaler。生成中は進捗と（ComfyUI 側で有効なら）プレビューを表示し、キャンセルできます
 - 未接続のときは Generate Image が**ダミー**の画像を出します
 - モデル・VAE・アップスケールモデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはサンプルの値）
-- 生成画像：ComfyUI の output フォルダ（`%APPDATA%\dev.h2ayashiii.latentstudio\output`、日付ごとのフォルダ）がそのままギャラリーです。アプリは画像をコピーしません。生成時のパラメータを PNG に埋め込み、Gallery 欄とタイトルバー左の「Images」で一覧、検索（プロンプト、モデル、シード、ファイル名）、パラメータの呼び戻し、Image to Image への送信、フォルダで表示、削除（ごみ箱へ移動）ができます。他のツール（A1111 形式の `parameters`）の画像もパラメータを読み取ります
+- 生成画像：ComfyUI の output フォルダ（`%APPDATA%\dev.h2ayashiii.latentstudio\output`、日付ごとのフォルダ）がそのままギャラリーです。ファイル名は Images 画面の設定で `{date}_{time}_{seed}` のような書式で決められます（変数はシード、モデルハッシュ、日付、時刻）。アプリは画像をコピーしません。生成時のパラメータを PNG に埋め込み、Gallery 欄とタイトルバー左の「Images」で一覧、検索（プロンプト、モデル、シード、ファイル名）、パラメータの呼び戻し、Image to Image への送信、フォルダで表示、削除（ごみ箱へ移動）ができます。他のツール（A1111 形式の `parameters`）の画像もパラメータを読み取ります
 - プロンプト：`<lora:名前:強さ>` で LoRA を使えます。`embedding:名前` で埋め込み、`#` または `//` で始まる行はコメントです。`<lora:` と `embedding:` の入力中は、ComfyUI の一覧から候補を出します（Enter / Tab で挿入）
 - バックエンド：ComfyUI を WSL Containers（wslc）で動かします。初回起動時に設定画面が開き、モデルフォルダを選んで「Run setup」でインストールします（数 GB をダウンロード）。以降はアプリの起動で ComfyUI も起動し、終了で停止します。タイトルバーの「Backend」から設定、起動・停止、ログを確認できます
 - モデル：タイトルバー左の「Models」で、モデルフォルダのモデルを種類ごとに一覧・検索できます。Stability Matrix の `.cm-info.json` があればその情報を使い、なければ「Get info from Civitai」でファイルのハッシュから Civitai の情報とプレビュー画像を取得します（アカウント不要）。Checkpoint・VAE の設定、LoRA・Embedding のプロンプトへの追加もここからできます

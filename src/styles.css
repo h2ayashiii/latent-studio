@@ -1797,3 +1797,57 @@ button.backend-pill {
 .images-view:focus {
   outline: none;
 }
+
+.name-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background: #1d1d1d;
+  max-width: 640px;
+}
+
+.name-format-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.name-format-row .text-input {
+  flex: 1;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.name-settings .error-text {
+  color: #ef6b6b;
+}
+
+.name-variables {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.name-variables th {
+  padding: 6px 8px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: #242424;
+}
+
+.name-variables td {
+  padding: 6px 8px;
+  border-top: 1px solid #2a2a2a;
+}
+
+.name-variables tbody tr {
+  cursor: pointer;
+}
+
+.name-variables tbody tr:hover {
+  background: #262626;
+}

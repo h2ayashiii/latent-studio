@@ -136,6 +136,125 @@ fn thumb_key(path: &str, size: u64, modified: i64) -> String {
     digest[..12].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Variables of the file name format; the frontend fills them in
+pub const NAME_VARIABLES: [&str; 4] = ["seed", "model_hash", "date", "time"];
+pub const DEFAULT_NAME_FORMAT: &str = "{date}_{time}_{seed}";
+const MAX_STEM_CHARS: usize = 120;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GallerySettings {
+    /// Name of saved images without the extension, e.g. `{date}_{time}_{seed}`
+    pub file_name_format: String,
+}
+
+impl Default for GallerySettings {
+    fn default() -> Self {
+        Self { file_name_format: DEFAULT_NAME_FORMAT.into() }
+    }
+}
+
+impl GallerySettings {
+    pub fn validate(&self) -> Result<(), String> {
+        let format = self.file_name_format.trim();
+        if format.is_empty() {
+            return Err("The file name format is empty".into());
+        }
+        let mut rest = format;
+        loop {
+            let open = rest.find('{');
+            let close = rest.find('}');
+            match (open, close) {
+                (None, None) => return Ok(()),
+                (Some(start), Some(end)) if start < end => {
+                    let var = &rest[start + 1..end];
+                    if !NAME_VARIABLES.contains(&var) {
+                        return Err(format!("Unknown variable {{{var}}}"));
+                    }
+                    rest = &rest[end + 1..];
+                }
+                _ => return Err("Braces must enclose a variable, like {seed}".into()),
+            }
+        }
+    }
+}
+
+/// A file name (without extension) that Windows and Linux accept
+pub fn sanitize_file_stem(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .take(MAX_STEM_CHARS)
+        .collect();
+    while out.ends_with(['.', ' ']) {
+        out.pop();
+    }
+    let out = out.trim_start_matches(['.', ' ']).to_string();
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
+        "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let base = out.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if RESERVED.contains(&base.as_str()) {
+        return format!("{out}_");
+    }
+    out
+}
+
+enum Slot {
+    /// A file with the same content already has this name
+    Same(PathBuf),
+    Free(PathBuf),
+}
+
+/// `stem.ext`, or `stem-1.ext`, `stem-2.ext`, ... for the first name that is free or already holds
+/// these bytes. `skip` is the file being renamed.
+fn free_name(dir: &Path, stem: &str, ext: &str, bytes: &[u8], skip: Option<&Path>) -> Slot {
+    for n in 0.. {
+        let name = if n == 0 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") };
+        let path = dir.join(name);
+        if skip.is_some_and(|s| s == path) {
+            return Slot::Free(path);
+        }
+        if !path.exists() {
+            return Slot::Free(path);
+        }
+        if same_content(&path, bytes) {
+            return Slot::Same(path);
+        }
+    }
+    unreachable!()
+}
+
+/// A file directly in `dir` with exactly these bytes
+fn same_content_in(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
+        is_image(p)
+            && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+            && same_content(p, bytes)
+    })
+}
+
+/// Decodes `%XX` escapes (header values are ASCII; the frontend escapes with encodeURIComponent)
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(b) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn same_content(path: &Path, bytes: &[u8]) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.len() == bytes.len() as u64)
         && std::fs::read(path).is_ok_and(|existing| existing == bytes)
@@ -267,10 +386,14 @@ impl Gallery {
         std::fs::read(self.resolve(rel)?).map_err(|e| e.to_string())
     }
 
-    /// Puts an image that ComfyUI returned into the output folder, under ComfyUI's own subfolder and
-    /// name. Nothing is written when that file already has the same content, which is the case when
-    /// the app's own ComfyUI made it. Another file with that name gets a new name.
-    pub fn store(&self, subfolder: &str, filename: &str, bytes: &[u8]) -> Result<StoreResult, String> {
+    /// Puts an image that ComfyUI returned into the output folder, in ComfyUI's subfolder, named
+    /// `name` (the file name format, already filled in; ComfyUI's own name when None).
+    ///
+    /// - The app's own ComfyUI already wrote the file: it is renamed, not copied.
+    /// - Otherwise (another ComfyUI, or a cached result that was renamed before): a file in that
+    ///   folder with the same content is used as it is; if there is none, the image is written once.
+    /// - A name that is taken by another image gets `-1`, `-2`, ... added.
+    pub fn store(&self, subfolder: &str, filename: &str, name: Option<&str>, bytes: &[u8]) -> Result<StoreResult, String> {
         if filename.contains(['/', '\\']) {
             return Err(format!("Not a file name: {filename}"));
         }
@@ -282,25 +405,41 @@ impl Gallery {
         if !is_image(&rel) {
             return Err(format!("Not an image file: {filename}"));
         }
-        let wanted = self.output_dir.join(&rel);
-        let stem = wanted.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let ext = wanted.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut target = wanted.clone();
-        let mut n = 1;
-        let written = loop {
-            if !target.exists() {
-                let dir = target.parent().ok_or("No folder")?;
-                std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
-                let tmp = dir.join(format!(".{}.tmp", target.file_name().unwrap().to_string_lossy()));
-                std::fs::write(&tmp, bytes).map_err(|e| format!("Cannot save {}: {e}", target.display()))?;
-                std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
-                break true;
+        let source = self.output_dir.join(&rel);
+        let dir = source.parent().ok_or("No folder")?.to_path_buf();
+        let ext = source.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let source_stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = name.map(sanitize_file_stem).filter(|s| !s.is_empty()).unwrap_or(source_stem.clone());
+
+        let (target, written) = if same_content(&source, bytes) {
+            if stem == source_stem {
+                (source, false)
+            } else {
+                match free_name(&dir, &stem, &ext, bytes, Some(&source)) {
+                    Slot::Same(existing) => {
+                        // The same image is already there under the wanted name
+                        let _ = std::fs::remove_file(&source);
+                        (existing, false)
+                    }
+                    Slot::Free(target) => {
+                        std::fs::rename(&source, &target).map_err(|e| format!("Cannot rename {}: {e}", source.display()))?;
+                        (target, false)
+                    }
+                }
             }
-            if same_content(&target, bytes) {
-                break false;
+        } else if let Some(existing) = same_content_in(&dir, bytes) {
+            (existing, false)
+        } else {
+            match free_name(&dir, &stem, &ext, bytes, None) {
+                Slot::Same(existing) => (existing, false),
+                Slot::Free(target) => {
+                    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+                    let tmp = dir.join(format!(".{}.tmp", target.file_name().unwrap().to_string_lossy()));
+                    std::fs::write(&tmp, bytes).map_err(|e| format!("Cannot save {}: {e}", target.display()))?;
+                    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+                    (target, true)
+                }
             }
-            target = wanted.with_file_name(format!("{stem}-{n}.{ext}"));
-            n += 1;
         };
         let rel = relative_name(target.strip_prefix(&self.output_dir).map_err(|e| e.to_string())?);
         let metadata = std::fs::metadata(&target).map_err(|e| e.to_string())?;
@@ -312,6 +451,24 @@ impl Gallery {
             image
         });
         Ok(StoreResult { image, written })
+    }
+
+    fn settings_file(&self) -> PathBuf {
+        self.cache_dir.join("settings.json")
+    }
+
+    pub fn settings(&self) -> GallerySettings {
+        std::fs::read_to_string(self.settings_file())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: &GallerySettings) -> Result<(), String> {
+        settings.validate()?;
+        std::fs::create_dir_all(&self.cache_dir).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+        std::fs::write(self.settings_file(), text).map_err(|e| e.to_string())
     }
 
     /// Moves images to the recycle bin. Returns the paths that were removed.
@@ -376,7 +533,8 @@ pub async fn gallery_read(gallery: State<'_, GalleryHandle>, path: String) -> Re
     blocking(&gallery, move |g| g.read(&path)).await?.map(tauri::ipc::Response::new)
 }
 
-/// The image bytes are the request body; `x-subfolder` and `x-filename` name the file
+/// The image bytes are the request body. Headers (percent-encoded): `x-subfolder` and `x-filename`
+/// name ComfyUI's file, `x-name` is the name to save it under (optional).
 #[tauri::command]
 pub async fn gallery_store(
     gallery: State<'_, GalleryHandle>,
@@ -386,11 +544,22 @@ pub async fn gallery_store(
         return Err("Expected the image bytes".into());
     };
     let header = |name: &str| {
-        request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string).unwrap_or_default()
+        request.headers().get(name).and_then(|v| v.to_str().ok()).map(percent_decode)
     };
-    let (subfolder, filename) = (header("x-subfolder"), header("x-filename"));
+    let (subfolder, filename) = (header("x-subfolder").unwrap_or_default(), header("x-filename").unwrap_or_default());
+    let name = header("x-name").filter(|n| !n.is_empty());
     let bytes = bytes.clone();
-    blocking(&gallery, move |g| g.store(&subfolder, &filename, &bytes)).await?
+    blocking(&gallery, move |g| g.store(&subfolder, &filename, name.as_deref(), &bytes)).await?
+}
+
+#[tauri::command]
+pub fn gallery_settings(gallery: State<'_, GalleryHandle>) -> GallerySettings {
+    gallery.0.settings()
+}
+
+#[tauri::command]
+pub fn gallery_save_settings(gallery: State<'_, GalleryHandle>, settings: GallerySettings) -> Result<(), String> {
+    gallery.0.save_settings(&settings)
 }
 
 #[tauri::command]
@@ -449,25 +618,25 @@ mod tests {
         let bytes = png_with_text(4, 4, &[("prompt", "{}")]);
 
         // Another ComfyUI: written once
-        let first = gallery.store("LatentStudio/day", "img_00001_.png", &bytes).unwrap();
+        let first = gallery.store("LatentStudio/day", "img_00001_.png", None, &bytes).unwrap();
         assert!(first.written);
         assert_eq!(first.image.path, "LatentStudio/day/img_00001_.png");
         assert!(first.image.meta.comfy_graph);
-        let again = gallery.store("LatentStudio/day", "img_00001_.png", &bytes).unwrap();
+        let again = gallery.store("LatentStudio/day", "img_00001_.png", None, &bytes).unwrap();
         assert!(!again.written);
 
         // The app's own ComfyUI already wrote the file: nothing is written
         std::fs::write(out.join("own_00001_.png"), &bytes).unwrap();
-        let own = gallery.store("", "own_00001_.png", &bytes).unwrap();
+        let own = gallery.store("", "own_00001_.png", None, &bytes).unwrap();
         assert!(!own.written);
         assert_eq!(own.image.path, "own_00001_.png");
 
         // A different image with a name that is taken gets a new name
         let other = png_with_text(2, 2, &[]);
-        let renamed = gallery.store("LatentStudio/day", "img_00001_.png", &other).unwrap();
+        let renamed = gallery.store("LatentStudio/day", "img_00001_.png", None, &other).unwrap();
         assert!(renamed.written);
         assert_eq!(renamed.image.path, "LatentStudio/day/img_00001_-1.png");
-        assert!(!gallery.store("LatentStudio/day", "img_00001_.png", &other).unwrap().written);
+        assert!(!gallery.store("LatentStudio/day", "img_00001_.png", None, &other).unwrap().written);
 
         let files: Vec<_> = std::fs::read_dir(out.join("LatentStudio/day")).unwrap().flatten().collect();
         assert_eq!(files.len(), 2);
@@ -475,14 +644,72 @@ mod tests {
     }
 
     #[test]
+    fn store_renames_to_the_format() {
+        let (dir, gallery) = setup();
+        let out = dir.path().join("output");
+        let day = out.join("LatentStudio/day");
+        std::fs::create_dir_all(&day).unwrap();
+        let a = png_with_text(4, 4, &[("prompt", "{}")]);
+        let b = png_with_text(2, 2, &[]);
+
+        // The app's own ComfyUI wrote both images of a batch: they are renamed, not copied
+        std::fs::write(day.join("img_00001_.png"), &a).unwrap();
+        std::fs::write(day.join("img_00002_.png"), &b).unwrap();
+        let first = gallery.store("LatentStudio/day", "img_00001_.png", Some("2026-12-11_10-00-00_42"), &a).unwrap();
+        let second = gallery.store("LatentStudio/day", "img_00002_.png", Some("2026-12-11_10-00-00_42"), &b).unwrap();
+        assert!(!first.written && !second.written);
+        assert_eq!(first.image.path, "LatentStudio/day/2026-12-11_10-00-00_42.png");
+        assert_eq!(second.image.path, "LatentStudio/day/2026-12-11_10-00-00_42-1.png");
+        let mut names: Vec<_> = std::fs::read_dir(&day).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["2026-12-11_10-00-00_42-1.png", "2026-12-11_10-00-00_42.png"]);
+
+        // ComfyUI returns a cached result whose file was renamed: the renamed file is used
+        let cached = gallery.store("LatentStudio/day", "img_00001_.png", Some("2026-12-11_10-05-00_42"), &a).unwrap();
+        assert!(!cached.written);
+        assert_eq!(cached.image.path, "LatentStudio/day/2026-12-11_10-00-00_42.png");
+
+        // Another ComfyUI: written once under the name; characters Windows refuses are replaced
+        let c = png_with_text(3, 3, &[]);
+        let ext = gallery.store("LatentStudio/day", "img_00001_.png", Some("a:b/c?"), &c).unwrap();
+        assert!(ext.written);
+        assert_eq!(ext.image.path, "LatentStudio/day/a_b_c_.png");
+        assert_eq!(std::fs::read_dir(&day).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn names_and_settings() {
+        assert_eq!(sanitize_file_stem("  .hidden name. "), "hidden name");
+        assert_eq!(sanitize_file_stem("con"), "con_");
+        assert_eq!(sanitize_file_stem("猫_42"), "猫_42");
+        assert_eq!(sanitize_file_stem(&"x".repeat(300)).len(), 120);
+        assert_eq!(percent_decode("%E7%8C%AB_%7Bseed%7D%"), "猫_{seed}%");
+
+        let ok = |f: &str| GallerySettings { file_name_format: f.into() }.validate();
+        assert!(ok("{date}_{time}_{seed}").is_ok());
+        assert!(ok("img-{model_hash}-{seed}").is_ok());
+        assert!(ok("plain").is_ok());
+        assert!(ok("").is_err());
+        assert!(ok("{prompt}").is_err());
+        assert!(ok("{seed").is_err());
+        assert!(ok("seed}").is_err());
+
+        let (_dir, gallery) = setup();
+        assert_eq!(gallery.settings().file_name_format, DEFAULT_NAME_FORMAT);
+        gallery.save_settings(&GallerySettings { file_name_format: "{seed}".into() }).unwrap();
+        assert_eq!(gallery.settings().file_name_format, "{seed}");
+        assert!(gallery.save_settings(&GallerySettings { file_name_format: "{x}".into() }).is_err());
+    }
+
+    #[test]
     fn rejects_paths_outside() {
         let (_dir, gallery) = setup();
         let bytes = png_with_text(2, 2, &[]);
-        assert!(gallery.store("../x", "a.png", &bytes).is_err());
-        assert!(gallery.store("", "../a.png", &bytes).is_err());
-        assert!(gallery.store("/abs", "a.png", &bytes).is_err());
-        assert!(gallery.store("", "a.exe", &bytes).is_err());
-        assert!(gallery.store("", ".a.png", &bytes).is_err());
+        assert!(gallery.store("../x", "a.png", None, &bytes).is_err());
+        assert!(gallery.store("", "../a.png", None, &bytes).is_err());
+        assert!(gallery.store("/abs", "a.png", None, &bytes).is_err());
+        assert!(gallery.store("", "a.exe", None, &bytes).is_err());
+        assert!(gallery.store("", ".a.png", None, &bytes).is_err());
         assert!(gallery.read("../cache/index.json").is_err());
         assert!(gallery.thumbnail("missing.png").is_err());
         assert!(gallery.delete(&["../x.png".into()]).is_err());
@@ -491,7 +718,7 @@ mod tests {
     #[test]
     fn thumbnails() {
         let (dir, gallery) = setup();
-        gallery.store("", "a.png", &png_with_text(600, 300, &[])).unwrap();
+        gallery.store("", "a.png", None, &png_with_text(600, 300, &[])).unwrap();
         let url = gallery.thumbnail("a.png").unwrap();
         assert!(url.starts_with("data:image/jpeg;base64,"));
         assert_eq!(std::fs::read_dir(dir.path().join("cache/thumbs")).unwrap().count(), 1);
@@ -509,7 +736,7 @@ mod tests {
             return;
         }
         std::env::set_var("XDG_DATA_HOME", dir.path().join("xdg"));
-        gallery.store("", "a.png", &png_with_text(2, 2, &[])).unwrap();
+        gallery.store("", "a.png", None, &png_with_text(2, 2, &[])).unwrap();
         gallery.list();
         let removed = gallery.delete(&["a.png".into()]).unwrap();
         assert_eq!(removed, vec!["a.png"]);

@@ -15,12 +15,14 @@ import { createProject, newId, randomSeed } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { generateSimulated, generateWithComfy } from "./lib/generation";
 import { useBackend } from "./lib/backend";
-import { generatedFromItem, inputImageFromItem, useGallery, type GalleryItem } from "./lib/gallery";
-import { useModels, type ModelEntry } from "./lib/models";
+import { formatFileName, generatedFromItem, inputImageFromItem, useGallery, type GalleryItem } from "./lib/gallery";
+import { useModels, type ModelEntry, type ModelList } from "./lib/models";
+import { invoke } from "@tauri-apps/api/core";
 import { loraTagName } from "./lib/prompt/completion";
 import { getOptionLists } from "./lib/optionLists";
 import { useComfy } from "./lib/useComfy";
 import type { GenerationParams, GenerationProgress, Project, ProjectKind } from "./types";
+import type { ImageRef } from "./lib/comfy/client";
 
 const TOAST_DURATION_MS = 8000;
 
@@ -145,6 +147,24 @@ export function App() {
     !!backendStatus.url &&
     comfy.state.url.replace(/\/+$/, "") === backendStatus.url.replace(/\/+$/, "");
 
+  /** First 10 characters of the checkpoint's SHA256, hashing the file the first time */
+  const modelHashes = useRef(new Map<string, string>());
+  const modelHash = async (model: string): Promise<string | null> => {
+    const known = modelHashes.current.get(model);
+    if (known) return known;
+    const find = (list: ModelList) => list.entries.find((e) => e.kind === "checkpoints" && e.comfyName === model);
+    let entry = find(await invoke<ModelList>("models_list"));
+    if (!entry) return null;
+    if (!entry.sha256) {
+      notify("info", "Computing the model's hash for the file name (once per model)");
+      await models.hash([entry.path]);
+      entry = find(await invoke<ModelList>("models_list"));
+    }
+    const hash = entry?.sha256?.slice(0, 10) ?? null;
+    if (hash) modelHashes.current.set(model, hash);
+    return hash;
+  };
+
   const generate = async () => {
     const project = active;
     const connection = comfy.state.connection;
@@ -162,12 +182,20 @@ export function App() {
           onWarning: (message: string) => notify("warning", message),
         };
         setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
+        const format = gallery.settings.fileNameFormat;
+        let hash: string | null = null;
+        if (connection && gallery.available && format.includes("{model_hash}")) {
+          hash = await modelHash(params.model).catch(() => null);
+          if (hash === null) notify("warning", "The model's hash is not known; the file name uses \"unknown\"");
+        }
+        const store = (ref: ImageRef, data: Uint8Array, seed: number) =>
+          gallery.store(ref, data, formatFileName(format, { seed, modelHash: hash, date: new Date() }));
         const produced = connection
           ? await generateWithComfy(
               connection,
               project.kind,
               params,
-              { ...callbacks, store: gallery.available ? gallery.store : undefined, outputIsGallery: ownComfy },
+              { ...callbacks, store: gallery.available ? store : undefined, outputIsGallery: ownComfy },
               comfy.state.options,
             )
           : await generateSimulated(project.kind, params, callbacks);

@@ -43,6 +43,8 @@ pub fn run() {
             gallery::gallery_read,
             gallery::gallery_store,
             gallery::gallery_delete,
+            gallery::gallery_settings,
+            gallery::gallery_save_settings,
             comfy::comfy_http,
             comfy::comfy_ws_open,
             comfy::comfy_ws_close,

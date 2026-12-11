@@ -346,9 +346,54 @@ export async function readGalleryImage(path: string): Promise<Uint8Array> {
   return data instanceof ArrayBuffer ? new Uint8Array(data) : Uint8Array.from(data);
 }
 
-/** Header values must be ASCII; ComfyUI names files from our ASCII prefix plus a counter */
-function headerSafe(value: string): string {
-  return value.replace(/[^\x20-\x7e]/g, "_");
+/** Variables of the file name format of saved images (the Rust side checks the same list) */
+export const NAME_VARIABLES = [
+  { name: "seed", description: "Seed", example: "124825529" },
+  { name: "model_hash", description: "Model hash (first 10 characters of the SHA256, as A1111's AutoV2)", example: "b899d188a1" },
+  { name: "date", description: "Date", example: "2026-12-11" },
+  { name: "time", description: "Time (hours-minutes-seconds)", example: "14-03-27" },
+] as const;
+
+export const DEFAULT_NAME_FORMAT = "{date}_{time}_{seed}";
+
+export interface NameValues {
+  seed: number;
+  /** Null when the model's hash is unknown */
+  modelHash: string | null;
+  date: Date;
+}
+
+/** Problem with a format, or null when it is fine */
+export function checkNameFormat(format: string): string | null {
+  if (!format.trim()) return "The format is empty";
+  const names: readonly string[] = NAME_VARIABLES.map((v) => v.name);
+  let rest = format.trim();
+  for (;;) {
+    const open = rest.indexOf("{");
+    const close = rest.indexOf("}");
+    if (open < 0 && close < 0) return null;
+    if (open < 0 || close < open) return "Braces must enclose a variable, like {seed}";
+    const name = rest.slice(open + 1, close);
+    if (!names.includes(name)) return `Unknown variable {${name}}`;
+    rest = rest.slice(close + 1);
+  }
+}
+
+/** Fills in a file name format. The Rust side replaces characters that file names cannot hold. */
+export function formatFileName(format: string, values: NameValues): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const d = values.date;
+  const vars: Record<string, string> = {
+    seed: String(values.seed),
+    model_hash: values.modelHash ?? "unknown",
+    date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+    time: `${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`,
+  };
+  return format.trim().replace(/\{(\w+)\}/g, (all, name: string) => vars[name] ?? all);
+}
+
+export interface GallerySettings {
+  fileNameFormat: string;
 }
 
 export interface Gallery {
@@ -359,7 +404,9 @@ export interface Gallery {
   error: string | null;
   refresh: () => Promise<void>;
   /** Saves an image ComfyUI returned; returns null outside the desktop app */
-  store: (ref: ImageRef, data: Uint8Array) => Promise<GalleryItem | null>;
+  store: (ref: ImageRef, data: Uint8Array, name?: string) => Promise<GalleryItem | null>;
+  settings: GallerySettings;
+  saveSettings: (settings: GallerySettings) => Promise<void>;
   /** Images of this session that are not saved */
   addSession: (images: GeneratedImage[]) => void;
   remove: (items: GalleryItem[]) => Promise<number>;
@@ -392,11 +439,28 @@ export function useGallery(): Gallery {
     void refresh();
   }, [refresh]);
 
+  const [settings, setSettings] = useState<GallerySettings>({ fileNameFormat: DEFAULT_NAME_FORMAT });
+  useEffect(() => {
+    if (available) void invoke<GallerySettings>("gallery_settings").then(setSettings).catch(() => undefined);
+  }, [available]);
+  const saveSettings = useCallback(
+    async (next: GallerySettings) => {
+      if (available) await invoke<void>("gallery_save_settings", { settings: next });
+      setSettings(next);
+    },
+    [available],
+  );
+
   const store = useCallback(
-    async (ref: ImageRef, data: Uint8Array) => {
+    async (ref: ImageRef, data: Uint8Array, name?: string) => {
       if (!available) return null;
+      // Header values must be ASCII
       const result = await invoke<StoreResult>("gallery_store", data, {
-        headers: { "x-subfolder": headerSafe(ref.subfolder), "x-filename": headerSafe(ref.filename) },
+        headers: {
+          "x-subfolder": encodeURIComponent(ref.subfolder),
+          "x-filename": encodeURIComponent(ref.filename),
+          ...(name ? { "x-name": encodeURIComponent(name) } : {}),
+        },
       });
       const item = itemFromFile(result.image, dir);
       setFiles((list) => [item, ...list.filter((i) => i.id !== item.id)]);
@@ -428,5 +492,5 @@ export function useGallery(): Gallery {
     [session, files],
   );
 
-  return { available, dir, items, loading, error, refresh, store, addSession, remove };
+  return { available, dir, items, loading, error, refresh, store, settings, saveSettings, addSession, remove };
 }

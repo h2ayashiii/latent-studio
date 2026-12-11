@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultParams } from "../../defaults";
 import {
+  checkNameFormat,
+  DEFAULT_NAME_FORMAT,
   filenamePrefix,
+  formatFileName,
   filterItems,
   itemFromFile,
   metadataFor,
@@ -113,5 +116,24 @@ describe("gallery items", () => {
 
   it("names the day folder in local time", () => {
     expect(filenamePrefix(new Date(2026, 0, 5, 23, 59))).toBe("LatentStudio/2026-01-05/img");
+  });
+});
+
+describe("file name format", () => {
+  it("fills in the variables", () => {
+    const date = new Date(2026, 11, 11, 9, 5, 7);
+    expect(formatFileName("{date}_{time}_{seed}", { seed: 42, modelHash: "b899d188a1", date })).toBe(
+      "2026-12-11_09-05-07_42",
+    );
+    expect(formatFileName(" {model_hash}-{seed} ", { seed: 1, modelHash: null, date })).toBe("unknown-1");
+  });
+
+  it("checks the format", () => {
+    expect(checkNameFormat(DEFAULT_NAME_FORMAT)).toBeNull();
+    expect(checkNameFormat("img_{model_hash}")).toBeNull();
+    expect(checkNameFormat("")).not.toBeNull();
+    expect(checkNameFormat("{prompt}")).toContain("Unknown");
+    expect(checkNameFormat("{seed")).not.toBeNull();
+    expect(checkNameFormat("seed}")).not.toBeNull();
   });
 });
