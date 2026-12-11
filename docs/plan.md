@@ -373,12 +373,14 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 - 単体テスト（Rust）：セットアップの環境変数に `CUSTOM_NODES` が入ること、コミットの固定、カスタムノードが変わったときにセットアップが必要と判定すること、モデルフォルダの YAML。
 - 実際の ComfyUI（CPU、ダミーのモデル）：本体のノード（FreeU、RescaleCFG、PAG、SAG、ControlNet と Canny、HiresFix）のグラフが `/prompt` の検証を通ること（`npm run test:integration`）。
 - セットアップのスクリプトのカスタムノードの部分：コミットを指定した取得と、2 回目は取得しないこと（pip は除いて実行）。
+- 実際の ComfyUI（CPU、ダミーのモデル）に 5 つのカスタムノード（上の表のコミット）と各 `requirements.txt` を入れて：すべて読み込みに失敗せず、`pip check` で依存関係の不整合がなく、torch が置き換わらないこと。カスタムノードのグラフ（AIO_Preprocessor の ControlNet、IPAdapter、FaceDetailer、LayerDiffuse）が `/prompt` の検証を通ること（`COMFY_CUSTOM_NODES=1 npm run test:integration`）。
 - 画面：ブラウザで Addons の追加・設定、Styles のメニュー。Windows 向けの型チェック。
 
 #### 未確認
 
-- カスタムノードを入れた ComfyUI での読み込みと、カスタムノードのグラフ（AIO_Preprocessor、IPAdapter、FaceDetailer、LayerDiffuse）の `/prompt` の検証。ノードの入力はソースで確認しただけ。
-- カスタムノードの `requirements.txt` を入れたときの依存関係の衝突（opencv の種類、onnxruntime-gpu など）。
+- 実際のモデルでの実行（検証はダミーのモデルで、グラフの形と入力の値まで）。
+- opencv が 3 種類（opencv-python、opencv-contrib-python、opencv-python-headless）同時に入る。Linux の CPU 版では `import cv2` は動いたが、GPU 版のコンテナでの動作は未確認。
+- onnxruntime-gpu（controlnet_aux の一部の前処理）が CUDA 13 の torch と合うか。
 - Windows 実機での実際の生成（各 Addon の効果、FaceDetailer、透過 PNG）。
 
 ## 7. 動作確認の分担

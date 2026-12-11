@@ -256,6 +256,46 @@ describe.skipIf(!url)("ComfyUI integration", () => {
     await client.deleteFromQueue(promptId);
   });
 
+  it.skipIf(process.env.COMFY_CUSTOM_NODES !== "1")(
+    "accepts the addons and FaceDetailer that use custom nodes",
+    async () => {
+      const image = await client.uploadImage(PNG, "integration-test.png", "latent-studio");
+      const controlNet = createAddon("controlNet");
+      controlNet.controlNet = {
+        ...controlNet.controlNet,
+        model: await firstOption("ControlNetLoader", "control_net_name"),
+        preprocessor: await firstOption("AIO_Preprocessor", "preprocessor", "DepthAnythingV2Preprocessor"),
+      };
+      const ipAdapter = createAddon("ipAdapter");
+      const layerDiffuse = createAddon("layerDiffuse");
+      const detailer = { ...createStepModule("faceDetailer"), enabled: true };
+      detailer.faceDetailer = { ...detailer.faceDetailer, prompt: "a face" };
+      const base = {
+        ...createDefaultParams("textToImage"),
+        model: await firstOption("CheckpointLoaderSimple", "ckpt_name", checkpoint),
+        width: 512,
+        height: 512,
+        steps: 2,
+      };
+      const graphs = [
+        { ...base, addons: [controlNet, ipAdapter].map((a) => ({ ...a, enabled: true })), modules: [detailer] },
+        { ...base, addons: [{ ...layerDiffuse, enabled: true }], modules: [] },
+      ];
+      for (const params of graphs) {
+        const workflow = buildWorkflow({
+          kind: "textToImage",
+          params,
+          seed: 1,
+          addonImages: { [controlNet.id]: image, [ipAdapter.id]: image },
+        });
+        const promptId = await client.queuePrompt(workflow.prompt);
+        expect(promptId).toBeTruthy();
+        await client.interrupt(promptId);
+        await client.deleteFromQueue(promptId);
+      }
+    },
+  );
+
   it("reports validation errors", async () => {
     const params = {
       ...createDefaultParams("textToImage"),
