@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
-import { createDefaultParams, SAMPLERS, SCHEDULERS } from "../defaults";
-import type { GeneratedImage, GenerationParams, InputImage, ProjectKind } from "../types";
+import {
+  ADDON_LABELS,
+  createDefaultParams,
+  normalizeAddon,
+  normalizeStepModule,
+  SAMPLERS,
+  SCHEDULERS,
+  STEP_MODULE_LABELS,
+} from "../defaults";
+import type { Addon, GeneratedImage, GenerationParams, InputImage, PromptStyle, ProjectKind, StepModule } from "../types";
 import type { ImageRef } from "./comfy/client";
 
 /**
@@ -64,16 +72,33 @@ export interface GalleryItem {
 }
 
 /** What is written into the PNG: the parameters without the input image's data */
-export function metadataFor(kind: ProjectKind, params: GenerationParams): Record<string, unknown> {
-  const inputImage = params.inputImage
+function imageWithoutData(image: InputImage | null) {
+  return image
     ? {
-        name: params.inputImage.name,
-        width: params.inputImage.width,
-        height: params.inputImage.height,
-        ...(params.inputImage.outputPath ? { outputPath: params.inputImage.outputPath } : {}),
+        name: image.name,
+        width: image.width,
+        height: image.height,
+        ...(image.outputPath ? { outputPath: image.outputPath } : {}),
       }
     : null;
-  return { version: METADATA_VERSION, app: "Latent Studio", kind, params: { ...params, inputImage } };
+}
+
+export function metadataFor(kind: ProjectKind, params: GenerationParams): Record<string, unknown> {
+  const addons = params.addons.map((a) => ({
+    ...a,
+    controlNet: { ...a.controlNet, image: imageWithoutData(a.controlNet.image) },
+    ipAdapter: { ...a.ipAdapter, image: imageWithoutData(a.ipAdapter.image) },
+  }));
+  return {
+    version: METADATA_VERSION,
+    app: "Latent Studio",
+    kind,
+    params: { ...params, inputImage: imageWithoutData(params.inputImage), addons },
+  };
+}
+
+function savedImage(value: unknown): InputImage | null {
+  return isRecord(value) && typeof value.name === "string" ? ({ ...value, url: "" } as InputImage) : null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -95,8 +120,23 @@ export function paramsFromMetadata(
       params[key] = value;
     }
   }
-  const input = meta.params.inputImage;
-  params.inputImage = isRecord(input) && typeof input.name === "string" ? { ...input, url: "" } : null;
+  params.inputImage = savedImage(meta.params.inputImage);
+  const addonTypes = Object.keys(ADDON_LABELS);
+  const stepTypes = Object.keys(STEP_MODULE_LABELS);
+  params.addons = (params.addons as unknown[])
+    .filter((a): a is Addon => isRecord(a) && addonTypes.includes(a.type as string))
+    .map((a) => {
+      const addon = normalizeAddon(a);
+      addon.controlNet.image = savedImage(addon.controlNet.image);
+      addon.ipAdapter.image = savedImage(addon.ipAdapter.image);
+      return addon;
+    });
+  params.modules = (params.modules as unknown[])
+    .filter((m): m is StepModule => isRecord(m) && stepTypes.includes(m.type as string))
+    .map(normalizeStepModule);
+  params.styles = (params.styles as unknown[]).filter(
+    (st): st is PromptStyle => isRecord(st) && typeof st.prompt === "string" && typeof st.negativePrompt === "string",
+  );
   return { kind, params: params as unknown as GenerationParams };
 }
 
@@ -225,11 +265,15 @@ export function itemFromFile(file: GalleryFile, dir: string | null = null): Gall
   const ours = file.latentStudio ? paramsFromMetadata(file.latentStudio) : null;
   if (ours) {
     const { kind, params } = ours;
-    // An input image that is in the output folder can be shown again
-    if (params.inputImage?.outputPath && dir && isTauri()) {
-      params.inputImage = { ...params.inputImage, url: convertFileSrc(absolutePath(dir, params.inputImage.outputPath)) };
-    } else if (params.inputImage) {
-      params.inputImage = null;
+    // Input images that are in the output folder can be used again; others are not stored
+    const reopen = (image: InputImage | null) =>
+      image?.outputPath && dir && isTauri()
+        ? { ...image, url: convertFileSrc(absolutePath(dir, image.outputPath)) }
+        : null;
+    params.inputImage = reopen(params.inputImage);
+    for (const addon of params.addons) {
+      addon.controlNet.image = reopen(addon.controlNet.image);
+      addon.ipAdapter.image = reopen(addon.ipAdapter.image);
     }
     return {
       ...base,

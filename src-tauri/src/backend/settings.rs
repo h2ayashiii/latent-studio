@@ -120,6 +120,9 @@ pub struct SetupState {
     pub venv_volume: String,
     pub comfyui_version: String,
     pub torch: TorchVariant,
+    /// `plan::custom_nodes_fingerprint()` at setup; empty for setups from before custom nodes
+    #[serde(default)]
+    pub custom_nodes: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -162,6 +165,8 @@ impl SavedBackend {
             Some("The ComfyUI version changed")
         } else if setup.torch != self.settings.torch {
             Some("The PyTorch build changed")
+        } else if setup.custom_nodes != super::plan::custom_nodes_fingerprint() {
+            Some("The extra nodes changed")
         } else {
             None
         }
@@ -191,8 +196,12 @@ mod tests {
             venv_volume: "v".into(),
             comfyui_version: DEFAULT_COMFYUI_VERSION.into(),
             torch: TorchVariant::Cu130,
+            custom_nodes: super::super::plan::custom_nodes_fingerprint(),
         });
         assert!(saved.setup_needed("t").is_none());
+        saved.setup.as_mut().unwrap().custom_nodes = String::new();
+        assert_eq!(saved.setup_needed("t"), Some("The extra nodes changed"));
+        saved.setup.as_mut().unwrap().custom_nodes = super::super::plan::custom_nodes_fingerprint();
         assert!(saved.setup_needed("other").is_some());
         saved.settings.torch = TorchVariant::Cpu;
         assert!(saved.setup_needed("t").is_some());

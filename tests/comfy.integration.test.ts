@@ -8,7 +8,7 @@
  * model to require that images are produced.
  */
 import { describe, expect, it } from "vitest";
-import { createDefaultParams, createStepModule } from "../src/defaults";
+import { createAddon, createDefaultParams, createStepModule } from "../src/defaults";
 import { ComfyClient, PromptValidationError } from "../src/lib/comfy/client";
 import { ComfyConnection, ExecutionError } from "../src/lib/comfy/connection";
 import { directTransport } from "../src/lib/comfy/transport";
@@ -218,6 +218,38 @@ describe.skipIf(!url)("ComfyUI integration", () => {
     expect(workflow.warnings).toEqual([]);
     const loader = Object.values(workflow.prompt).find((n) => n.class_type === "LoraLoader")!;
     expect(loras).toContain(loader.inputs.lora_name);
+    const promptId = await client.queuePrompt(workflow.prompt);
+    expect(promptId).toBeTruthy();
+    await client.interrupt(promptId);
+    await client.deleteFromQueue(promptId);
+  });
+
+  it("accepts the built-in addons and ControlNet with the Canny preprocessor", async () => {
+    const image = await client.uploadImage(PNG, "integration-test.png", "latent-studio");
+    const controlNet = createAddon("controlNet");
+    controlNet.controlNet = {
+      ...controlNet.controlNet,
+      model: await firstOption("ControlNetLoader", "control_net_name"),
+      preprocessor: "canny",
+    };
+    const addons = [createAddon("freeU"), createAddon("rescaleCfg"), createAddon("pag"), createAddon("sag"), controlNet].map(
+      (addon) => ({ ...addon, enabled: true }),
+    );
+    const params = {
+      ...createDefaultParams("textToImage"),
+      model: await firstOption("CheckpointLoaderSimple", "ckpt_name", checkpoint),
+      width: 512,
+      height: 512,
+      steps: 2,
+      addons,
+      modules: [{ ...createStepModule("hiresFix"), enabled: true }],
+    };
+    const workflow = buildWorkflow({
+      kind: "textToImage",
+      params,
+      seed: 1,
+      addonImages: { [controlNet.id]: image },
+    });
     const promptId = await client.queuePrompt(workflow.prompt);
     expect(promptId).toBeTruthy();
     await client.interrupt(promptId);

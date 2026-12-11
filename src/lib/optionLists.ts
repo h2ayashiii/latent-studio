@@ -17,7 +17,33 @@ export interface OptionLists {
   upscaleModels: Option[];
   samplers: Option[];
   schedulers: Option[];
+  controlNets: Option[];
+  preprocessors: Option[];
+  ipAdapterPresets: Option[];
+  ipAdapterWeightTypes: Option[];
+  detectors: Option[];
+  /** With "None" first */
+  sams: Option[];
+  layerDiffuseConfigs: Option[];
+  /** Custom nodes ComfyUI has; null when not connected */
+  nodes: ComfyOptions["nodes"] | null;
 }
+
+const plain = (values: string[]): Option[] => values.map((value) => ({ value, label: value }));
+
+const NONE_PREPROCESSOR: Option = { value: "none", label: "None (the image is already a hint)" };
+const CANNY_OPTION: Option = { value: "canny", label: "Canny (ComfyUI built-in)" };
+
+// Shown before connecting; the real lists come from ComfyUI
+const SAMPLE_EXTRAS = {
+  controlNets: [] as Option[],
+  preprocessors: [NONE_PREPROCESSOR, CANNY_OPTION],
+  ipAdapterPresets: plain(["PLUS (high strength)", "STANDARD (medium strength)", "PLUS FACE (portraits)"]),
+  ipAdapterWeightTypes: plain(["linear", "style transfer", "composition"]),
+  detectors: plain(["bbox/face_yolov8m.pt"]),
+  sams: [{ value: "", label: "None" }],
+  layerDiffuseConfigs: plain(["SDXL, Conv Injection", "SDXL, Attention Injection", "SD15, Attention Injection"]),
+};
 
 const stripExtension = (name: string) => name.replace(/\.(safetensors|ckpt|pt|pth|bin|sft|gguf)$/i, "");
 
@@ -39,6 +65,8 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
       upscaleModels: SAMPLE_UPSCALERS.filter((u) => u.value !== "latent"),
       samplers: SAMPLERS,
       schedulers: SCHEDULERS,
+      ...SAMPLE_EXTRAS,
+      nodes: null,
     };
   }
   const upscaleModels = files(options.upscaleModels);
@@ -49,6 +77,18 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
     upscaleModels,
     samplers: withLabels(options.samplers, SAMPLERS),
     schedulers: withLabels(options.schedulers, SCHEDULERS),
+    controlNets: files(options.controlNets),
+    preprocessors: [
+      NONE_PREPROCESSOR,
+      CANNY_OPTION,
+      ...plain(options.preprocessors.filter((p) => p !== "none")),
+    ],
+    ipAdapterPresets: plain(options.ipAdapterPresets),
+    ipAdapterWeightTypes: plain(options.ipAdapterWeightTypes),
+    detectors: files(options.detectors),
+    sams: [{ value: "", label: "None" }, ...files(options.sams)],
+    layerDiffuseConfigs: plain(options.layerDiffuseConfigs),
+    nodes: options.nodes,
   };
 }
 

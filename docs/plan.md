@@ -62,7 +62,7 @@ Latent Studio（Tauri）
 - [x] 段階 3：バックエンドのセットアップと起動（wslc）（Windows 実機での確認は未）
 - [x] 段階 4：モデル管理（Windows 実機での確認は未）
 - [x] 段階 5：生成画像の管理（Windows 実機での確認は未）
-- [ ] 段階 6：生成機能の追加
+- [x] 段階 6：生成機能の追加（Windows 実機での確認は未）
 
 ### 5.1 やり残し（終わった段階のうち、未対応・未確認のもの）
 
@@ -75,9 +75,6 @@ Latent Studio（Tauri）
 
 画面にあるが動かないもの：
 
-- [ ] Addons（FreeU、ControlNet、IPAdapter、LayerDiffuse、RescaleCfg）：追加はできるが設定項目がなく、生成に使われない → 段階 6
-- [ ] FaceDetailer：有効にすると警告を出して飛ばす → 段階 6
-- [ ] Styles：未実装
 - [ ] Workflow の推奨設定ボタン：無効（Model の検索ボタンは段階 4 でモデル画面を開くようにした）。何を推奨値とするか（Civitai の作者の推奨は API で取れない）が決まっていない
 - [ ] タイトルバーの Queue と Help のボタン：表示だけ
 
@@ -100,6 +97,16 @@ Latent Studio（Tauri）
 - [ ] お気に入り・タグ付け・画像の比較表示
 - [ ] ファイル名の変数の追加（プロンプト、モデル名など。いまはシード、モデルハッシュ、日付、時刻の 4 つ）と、日付のフォルダの書式の変更
 - [ ] すでに保存した画像の名前の一括変更（書式は新しい画像にだけ使う）
+
+段階 6 で対応しなかったもの：
+
+- [ ] SDXL の Refiner
+- [ ] Inpainting（マスクの描画）
+- [ ] FaceDetailer での ControlNet の利用、顔以外（手など）の検出モデルを使う複数の Detailer
+- [ ] IPAdapter の複数画像、FaceID、ControlNet の Union モデルの種類の指定
+- [ ] 既定のスタイルの同梱（ライセンスを確認できるものがない）
+- [ ] A1111 形式の `parameters` からの Addons の読み取り
+- [ ] カスタムノードの追加・更新の画面（一覧はアプリに固定）
 
 段階 4 で対応しなかったもの：
 
@@ -310,10 +317,69 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 - Windows 実機：asset プロトコルでの画像の表示、ごみ箱への移動、フォルダで表示。
 - 数千枚規模での一覧の速さ（初回はファイルごとに PNG のテキストを読む。2 回目からはキャッシュ）。
 
-### 段階 6：生成機能の追加
+### 段階 6：生成機能の追加（実装済み・Windows 実機での確認は未）
 
-- SM の Inference にあるモジュールのうち、必要なものを順に追加する（FaceDetailer、ControlNet、IPAdapter、FreeU など）。追加のカスタムノードが必要なものは、段階 3 のセットアップに含める。
-- 確認：グラフの検証、Windows 実機での生成。
+- SM の Inference にある Addons、FaceDetailer、Styles を、ComfyUI のノードで実装する。ノード名と入力は ComfyUI 本体と各カスタムノードのソース（下の表のコミット）で確認した。
+- 実装：`src/lib/comfy/workflow.ts`（グラフの組み立て）、`src/lib/comfy/nodes.ts`（カスタムノードの判定）、`src/components/ConfigPanel.tsx`（Addons と FaceDetailer の設定）、`src/components/PromptPanel.tsx` と `src/lib/styles.ts`（Styles）、`src-tauri/src/backend/plan.rs`（カスタムノードのインストール、モデルフォルダ）。
+
+#### 内容
+
+| 機能 | 使うノード | 設定 |
+|---|---|---|
+| FreeU | `FreeU_V2`（本体） | B1、B2、S1、S2 |
+| RescaleCFG | `RescaleCFG`（本体） | Multiplier |
+| PAG（Perturbed-Attention Guidance） | `PerturbedAttentionGuidance`（本体） | Scale |
+| SAG（Self-Attention Guidance） | `SelfAttentionGuidance`（本体） | Scale、Blur sigma |
+| ControlNet（複数可） | `ControlNetLoader`、`ControlNetApplyAdvanced`（本体）、前処理は `Canny`（本体）か `AIO_Preprocessor`（controlnet_aux） | モデル、画像、前処理（なし＝画像がそのままヒント）、解像度、強さ、開始・終了 |
+| IPAdapter（複数可） | `IPAdapterUnifiedLoader`、`IPAdapterAdvanced`（IPAdapter_plus） | プリセット、画像、強さ、Weight type、開始・終了 |
+| LayerDiffuse（透過画像） | `LayeredDiffusionApply`、`LayeredDiffusionDecodeRGBA`（layerdiffuse） | 設定（SD1.5 / SDXL、Attention / Conv Injection）、強さ |
+| FaceDetailer（ステップ） | `UltralyticsDetectorProvider`（Impact Subpack）、`SAMLoader`、`FaceDetailer`（Impact Pack） | 検出モデル、SAM（なしも可）、Guide / Max size、ステップ数、Denoise、しきい値、Dilation、Crop factor、Feather、Cycles、顔用のプロンプト（空ならメインのプロンプト） |
+| Styles | （プロンプトの文字列の置き換え） | 保存したスタイルを選んで適用。`{prompt}` があればそこにプロンプトを入れ、なければ末尾に `, ` で追加。否定プロンプトも同じ |
+
+- Addons は一覧の順にモデルへ適用する。ControlNet は条件付け（positive / negative）に順に連結し、HiresFix の再サンプリングにも同じ条件付けを使う。LayerDiffuse は最後に適用し、最後の VAEDecode の代わりに `LayeredDiffusionDecodeRGBA` で透過 PNG にする（最後の状態が画像のとき（Upscaler や FaceDetailer の後）は透過にならず、警告を出す）。
+- ControlNet と IPAdapter の画像は、生成のたびに ComfyUI へアップロードする（ギャラリーの画像はアプリの ComfyUI なら `[output]` で参照）。PNG に埋め込むパラメータには画像のデータを入れない。
+- カスタムノードがない ComfyUI（外部の ComfyUI など）では、設定欄に必要なノードを表示し、生成時にエラーにする（`/object_info` で判定）。
+- 保存したスタイルはアプリの localStorage（`latent-studio.styles`）に置く。SM の既定のスタイルはライセンスのため同梱しない（空から作る）。
+
+#### カスタムノード
+
+- 段階 3 のセットアップで、次のリポジトリをコミットを固定して `/app/custom_nodes/<名前>` に取得し（`git fetch --depth 1 <コミット>`）、`requirements.txt` があれば venv に入れる。すでにそのコミットなら取得しない。アプリにはコードを含めない（実行時にダウンロードする）。各ライセンスはそれぞれのリポジトリのもの。
+- 一覧（`CUSTOM_NODES`）が変わるとセットアップの記録（`customNodes`）と合わなくなり、「The extra nodes changed」としてセットアップをやり直す。段階 5 までにセットアップした環境も 1 回やり直しになる。
+
+| フォルダ | リポジトリ | コミット | ライセンス |
+|---|---|---|---|
+| comfyui_controlnet_aux | Fannovel16/comfyui_controlnet_aux | c2655d2 | Apache-2.0 |
+| ComfyUI_IPAdapter_plus | cubiq/ComfyUI_IPAdapter_plus | a0f451a | GPL-3.0 |
+| ComfyUI-Impact-Pack | ltdrdata/ComfyUI-Impact-Pack | 18ca64f | GPL-3.0 |
+| ComfyUI-Impact-Subpack | ltdrdata/ComfyUI-Impact-Subpack | b4bf952 | AGPL-3.0 |
+| ComfyUI-layerdiffuse | huchenlei/ComfyUI-layerdiffuse | b4f6a9e | Apache-2.0 |
+
+#### モデルフォルダ（`extra_model_paths.yaml` に追加）
+
+| ComfyUI のキー | SM の構成 | ComfyUI の構成 |
+|---|---|---|
+| ipadapter | IpAdapter、IpAdapters15、IpAdaptersXl | ipadapter |
+| clip_vision（IPAdapter が使う。既存） | ClipVision | clip_vision |
+| ultralytics / ultralytics_bbox / ultralytics_segm | Ultralytics、Ultralytics/bbox、Ultralytics/segm | ultralytics、ultralytics/bbox、ultralytics/segm |
+| sams | Sams | sams |
+| layer_model | （コンテナ内の `/app/models/layer_model`） | layer_model |
+
+- 利用者が置くもの：ControlNet のモデル、IPAdapter のモデルと CLIP Vision（ファイル名は IPAdapter_plus の README のとおり）、FaceDetailer の検出モデル（例：`Ultralytics/bbox/face_yolov8m.pt`。既定値はこの名前）、SAM（任意）。
+- 自動でダウンロードされるもの：LayerDiffuse のモデル（初回使用時に Hugging Face から）、controlnet_aux の前処理のモデル（初回使用時に Hugging Face から `custom_nodes/comfyui_controlnet_aux/ckpts` へ）。どちらもコンテナからのネットワーク接続が必要。
+
+#### 確認済み（エージェントの環境、Linux）
+
+- 単体テスト（TypeScript）：各 Addon のグラフ（順番、ControlNet 2 つの連結と前処理、HiresFix が ControlNet の条件付けを使うこと、IPAdapter、画像やノードがないときのエラー、LayerDiffuse の透過のデコードと警告、FaceDetailer、Styles の適用）。
+- 単体テスト（Rust）：セットアップの環境変数に `CUSTOM_NODES` が入ること、コミットの固定、カスタムノードが変わったときにセットアップが必要と判定すること、モデルフォルダの YAML。
+- 実際の ComfyUI（CPU、ダミーのモデル）：本体のノード（FreeU、RescaleCFG、PAG、SAG、ControlNet と Canny、HiresFix）のグラフが `/prompt` の検証を通ること（`npm run test:integration`）。
+- セットアップのスクリプトのカスタムノードの部分：コミットを指定した取得と、2 回目は取得しないこと（pip は除いて実行）。
+- 画面：ブラウザで Addons の追加・設定、Styles のメニュー。Windows 向けの型チェック。
+
+#### 未確認
+
+- カスタムノードを入れた ComfyUI での読み込みと、カスタムノードのグラフ（AIO_Preprocessor、IPAdapter、FaceDetailer、LayerDiffuse）の `/prompt` の検証。ノードの入力はソースで確認しただけ。
+- カスタムノードの `requirements.txt` を入れたときの依存関係の衝突（opencv の種類、onnxruntime-gpu など）。
+- Windows 実機での実際の生成（各 Addon の効果、FaceDetailer、透過 PNG）。
 
 ## 7. 動作確認の分担
 

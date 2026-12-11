@@ -1,10 +1,11 @@
 import { isTauri } from "@tauri-apps/api/core";
-import type { GeneratedImage, GenerationParams, ProjectKind } from "../types";
+import type { GeneratedImage, GenerationParams, InputImage, ProjectKind } from "../types";
 import { newId } from "../defaults";
 import type { ImageRef } from "./comfy/client";
 import type { ComfyConnection } from "./comfy/connection";
 import { filenamePrefix, METADATA_KEY, metadataFor, readGalleryImage, type GalleryItem } from "./gallery";
-import { buildWorkflow } from "./comfy/workflow";
+import { addonImage, buildWorkflow } from "./comfy/workflow";
+import type { ComfyOptions } from "./useComfy";
 import { renderPlaceholder } from "./mockGenerator";
 
 export interface GenerationCallbacks {
@@ -56,26 +57,34 @@ export async function generateWithComfy(
   kind: ProjectKind,
   params: GenerationParams,
   callbacks: GenerationCallbacks,
-  available: { loras: string[]; embeddings: string[] } | null,
+  available: Pick<ComfyOptions, "loras" | "embeddings"> & Partial<Pick<ComfyOptions, "nodes">> | null,
 ): Promise<GeneratedImage[]> {
   const client = connection.client;
 
-  let inputImageName: string | undefined;
-  if (kind === "imageToImage") {
-    const input = params.inputImage;
-    if (!input) throw new Error("Select an input image");
+  /** The name LoadImage takes for an input image */
+  const loadName = async (input: InputImage): Promise<string> => {
     if (input.outputPath && callbacks.outputIsGallery) {
       // LoadImage reads `<path> [output]` from ComfyUI's output folder: no second copy in input/
-      inputImageName = `${input.outputPath} [output]`;
-    } else {
-      const { bytes, mimeType } =
-        input.outputPath && isTauri()
-          ? { bytes: await readGalleryImage(input.outputPath), mimeType: mimeOf(input.outputPath) }
-          : await urlToBytes(input.url);
-      // Name by content so the same image is uploaded once
-      const filename = `${await shortHash(bytes)}.${EXTENSIONS[mimeType] ?? "png"}`;
-      inputImageName = await client.uploadImage(bytes, filename, INPUT_SUBFOLDER, mimeType);
+      return `${input.outputPath} [output]`;
     }
+    const { bytes, mimeType } =
+      input.outputPath && isTauri()
+        ? { bytes: await readGalleryImage(input.outputPath), mimeType: mimeOf(input.outputPath) }
+        : await urlToBytes(input.url);
+    // Name by content so the same image is uploaded once
+    const filename = `${await shortHash(bytes)}.${EXTENSIONS[mimeType] ?? "png"}`;
+    return client.uploadImage(bytes, filename, INPUT_SUBFOLDER, mimeType);
+  };
+
+  let inputImageName: string | undefined;
+  if (kind === "imageToImage") {
+    if (!params.inputImage) throw new Error("Select an input image");
+    inputImageName = await loadName(params.inputImage);
+  }
+  const addonImages: Record<string, string> = {};
+  for (const addon of params.addons) {
+    const image = addon.enabled ? addonImage(addon) : null;
+    if (image) addonImages[addon.id] = await loadName(image);
   }
   const prefix = filenamePrefix();
   let storeFailed = false;
@@ -93,6 +102,8 @@ export async function generateWithComfy(
         filenamePrefix: prefix,
         loras: available?.loras,
         embeddings: available?.embeddings,
+        nodes: available?.nodes,
+        addonImages,
       });
       if (batch === 0) {
         if (workflow.skippedSteps.length > 0) {

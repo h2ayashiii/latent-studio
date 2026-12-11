@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ComfyClient } from "./comfy/client";
 import { ComfyConnection } from "./comfy/connection";
 import { defaultTransport } from "./comfy/transport";
+import type { OptionalNode } from "./comfy/nodes";
+
+export { OPTIONAL_NODES, type OptionalNode } from "./comfy/nodes";
 
 export const DEFAULT_COMFY_URL = "http://127.0.0.1:8188";
 const URL_STORAGE_KEY = "latent-studio.comfyUrl";
@@ -14,7 +17,20 @@ export interface ComfyOptions {
   schedulers: string[];
   loras: string[];
   embeddings: string[];
+  controlNets: string[];
+  /** comfyui_controlnet_aux's preprocessors (empty without it) */
+  preprocessors: string[];
+  ipAdapterPresets: string[];
+  ipAdapterWeightTypes: string[];
+  /** Impact Subpack's Ultralytics models (bbox/..., segm/...) */
+  detectors: string[];
+  sams: string[];
+  layerDiffuseConfigs: string[];
+  /** Node classes of custom nodes that ComfyUI has */
+  nodes: Record<OptionalNode, boolean>;
 }
+
+
 
 export type ComfyStatus = "disconnected" | "connecting" | "connected" | "error";
 
@@ -37,7 +53,39 @@ async function loadOptions(client: ComfyClient): Promise<ComfyOptions> {
     client.comboOptions("LoraLoader", "lora_name"),
     client.embeddings(),
   ]);
-  return { checkpoints, vaes, upscaleModels, samplers, schedulers, loras, embeddings };
+  const [controlNets, aio, ipLoader, ipAdvanced, faceDetailer, detector, sam, layer] = await Promise.all([
+    client.comboOptions("ControlNetLoader", "control_net_name"),
+    client.nodeCombos("AIO_Preprocessor", ["preprocessor"]),
+    client.nodeCombos("IPAdapterUnifiedLoader", ["preset"]),
+    client.nodeCombos("IPAdapterAdvanced", ["weight_type"]),
+    client.nodeCombos("FaceDetailer", []),
+    client.nodeCombos("UltralyticsDetectorProvider", ["model_name"]),
+    client.nodeCombos("SAMLoader", ["model_name"]),
+    client.nodeCombos("LayeredDiffusionApply", ["config"]),
+  ]);
+  return {
+    checkpoints,
+    vaes,
+    upscaleModels,
+    samplers,
+    schedulers,
+    loras,
+    embeddings,
+    controlNets,
+    preprocessors: aio.combos.preprocessor,
+    ipAdapterPresets: ipLoader.combos.preset,
+    ipAdapterWeightTypes: ipAdvanced.combos.weight_type,
+    detectors: detector.combos.model_name,
+    sams: sam.combos.model_name,
+    layerDiffuseConfigs: layer.combos.config,
+    nodes: {
+      AIO_Preprocessor: aio.present,
+      IPAdapterAdvanced: ipAdvanced.present && ipLoader.present,
+      FaceDetailer: faceDetailer.present,
+      UltralyticsDetectorProvider: detector.present,
+      LayeredDiffusionApply: layer.present,
+    },
+  };
 }
 
 /** Connection to ComfyUI: connect, disconnect, and the model lists it offers */

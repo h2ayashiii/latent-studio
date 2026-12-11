@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { GenerationParams } from "../types";
+import type { GenerationParams, InputImage } from "../types";
 import { Card, IconButton } from "./Controls";
 import { Icon } from "./Icon";
 
@@ -8,7 +8,7 @@ interface Props {
   onChange: (patch: Partial<GenerationParams>) => void;
 }
 
-function loadImage(file: File): Promise<GenerationParams["inputImage"]> {
+function loadImage(file: File): Promise<InputImage> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);
@@ -23,33 +23,28 @@ function loadImage(file: File): Promise<GenerationParams["inputImage"]> {
   });
 }
 
-/** Source image for image to image */
-export function InputImageCard({ params, onChange }: Props) {
+/** An image chosen by drop or file dialog */
+export function ImageDrop({
+  image,
+  onChange,
+  compact,
+}: {
+  image: InputImage | null;
+  onChange: (image: InputImage | null) => void;
+  compact?: boolean;
+}) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
-  const image = params.inputImage;
 
   const accept = async (file: File | undefined) => {
     if (!file || !file.type.startsWith("image/")) return;
-    onChange({ inputImage: await loadImage(file) });
+    onChange(await loadImage(file));
   };
 
   return (
-    <Card>
-      <div className="section-header">
-        <span>Input Image</span>
-        <div className="section-actions">
-          <IconButton
-            icon="restore"
-            title="Use the input image size"
-            disabled={!image}
-            onClick={() => image && onChange({ width: image.width, height: image.height })}
-          />
-          <IconButton icon="trash" title="Clear" disabled={!image} onClick={() => onChange({ inputImage: null })} />
-        </div>
-      </div>
+    <>
       <div
-        className={`drop-zone ${dragOver ? "drag-over" : ""}`}
+        className={`drop-zone ${dragOver ? "drag-over" : ""} ${compact ? "compact" : ""}`}
         onClick={() => fileInput.current?.click()}
         onDragOver={(e) => {
           e.preventDefault();
@@ -86,6 +81,28 @@ export function InputImageCard({ params, onChange }: Props) {
           e.target.value = "";
         }}
       />
+    </>
+  );
+}
+
+/** Source image for image to image */
+export function InputImageCard({ params, onChange }: Props) {
+  const image = params.inputImage;
+  return (
+    <Card>
+      <div className="section-header">
+        <span>Input Image</span>
+        <div className="section-actions">
+          <IconButton
+            icon="restore"
+            title="Use the input image size"
+            disabled={!image}
+            onClick={() => image && onChange({ width: image.width, height: image.height })}
+          />
+          <IconButton icon="trash" title="Clear" disabled={!image} onClick={() => onChange({ inputImage: null })} />
+        </div>
+      </div>
+      <ImageDrop image={image} onChange={(inputImage) => onChange({ inputImage })} />
     </Card>
   );
 }
