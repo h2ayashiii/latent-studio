@@ -1945,3 +1945,176 @@ button.backend-pill {
 .style-edit-head .text-input {
   flex: 1;
 }
+
+/* Queue and help dialogs */
+.queue-dialog,
+.help-dialog {
+  width: min(620px, calc(100vw - 48px));
+}
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 50vh;
+  overflow-y: auto;
+  margin: 8px 0;
+}
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--card);
+}
+.queue-row.running {
+  outline: 1px solid var(--accent);
+}
+.queue-state {
+  width: 56px;
+  flex: none;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.queue-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.queue-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.queue-detail {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.queue-actions {
+  justify-content: flex-end;
+}
+.help-section {
+  margin-top: 10px;
+}
+.help-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.help-table td {
+  padding: 4px 6px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-soft);
+}
+.help-table td:first-child {
+  width: 34%;
+  white-space: nowrap;
+}
+.error-text {
+  color: var(--accent);
+}
+
+/* Prompt syntax highlighting: a copy of the text behind the transparent textarea */
+.code-input {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-width: 0;
+}
+.code-input textarea {
+  position: relative;
+  color: transparent;
+  caret-color: var(--text);
+  scrollbar-gutter: stable;
+}
+.code-input textarea::selection {
+  color: transparent;
+  background: rgba(122, 167, 255, 0.35);
+}
+.code-highlight {
+  position: absolute;
+  inset: 0;
+  padding: 10px 12px;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  scrollbar-color: transparent transparent;
+  pointer-events: none;
+  color: var(--text);
+  font: 13px/20px Consolas, "Cascadia Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.code-highlight::-webkit-scrollbar {
+  background: transparent;
+}
+.tok-comment {
+  color: #6a8a5a;
+}
+.tok-lora {
+  color: #e0a45a;
+}
+.tok-embedding {
+  color: #c79be0;
+}
+.tok-weight {
+  color: #7aa7ff;
+}
+.tok-paren {
+  color: #9a9a9a;
+}
+.tok-wildcard,
+.tok-choice {
+  color: #5ec4b6;
+}
+
+.favorite-star {
+  color: #f2c14e;
+}
+.secondary-button.active {
+  border-color: #f2c14e;
+  color: #f2c14e;
+}
+
+/* Model details: notes, the user's info editor, Civitai previews */
+.model-user-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.model-notes {
+  white-space: pre-wrap;
+  font-size: 12px;
+  color: var(--text-muted);
+  border-left: 2px solid var(--border);
+  padding-left: 8px;
+}
+.model-preview-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.model-preview-strip button {
+  flex: none;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+.model-preview-strip button.active {
+  border-color: var(--accent);
+}
+.model-preview-strip img {
+  display: block;
+  height: 72px;
+  border-radius: 3px;
+}
+.model-preview-large {
+  width: 100%;
+  margin-top: 6px;
+  border-radius: 4px;
+  cursor: zoom-out;
+}

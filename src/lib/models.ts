@@ -33,6 +33,21 @@ export interface ModelEntry {
   info: ModelInfo | null;
   civitai: "found" | "notFound" | null;
   hasThumbnail: boolean;
+  /** What the user wrote about the model in this app */
+  user: UserInfo | null;
+  /** Civitai's preview images, when the model was looked up (remote URLs) */
+  previewUrls?: string[];
+}
+
+export interface UserInfo {
+  title: string | null;
+  trainedWords: string[] | null;
+  notes: string | null;
+}
+
+/** Trigger words: the user's when set, else Civitai's */
+export function triggerWords(entry: ModelEntry): string[] {
+  return entry.user?.trainedWords ?? entry.info?.trainedWords ?? [];
 }
 
 export interface ModelList {
@@ -90,7 +105,7 @@ export function kindLabel(kind: string) {
 
 /** Title shown for a model: Civitai's name, else the file name without extension */
 export function modelTitle(entry: ModelEntry) {
-  return entry.info?.modelName || entry.fileName.replace(/\.[^.]+$/, "");
+  return entry.user?.title || entry.info?.modelName || entry.fileName.replace(/\.[^.]+$/, "");
 }
 
 export function formatSize(bytes: number) {
@@ -126,6 +141,9 @@ export function filterModels(entries: ModelEntry[], filter: ModelFilter): ModelE
       e.info?.author,
       ...(e.info?.trainedWords ?? []),
       ...(e.info?.tags ?? []),
+      e.user?.title,
+      ...(e.user?.trainedWords ?? []),
+      e.user?.notes,
       e.autoV2,
     ]
       .filter(Boolean)
@@ -184,6 +202,21 @@ export function useModels() {
     return () => void unlisten.then((f) => f());
   }, [available]);
 
+  // Files changed in the models folder: read the list again once it has been read
+  const loaded = list !== null;
+  useEffect(() => {
+    if (!available || !loaded) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unlisten = listen("models-changed", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void refresh(), 500);
+    });
+    return () => {
+      clearTimeout(timer);
+      void unlisten.then((f) => f());
+    };
+  }, [available, loaded, refresh]);
+
   const runJob = useCallback(
     async (command: "models_hash" | "models_fetch_civitai", args: Record<string, unknown>) => {
       setBusy(true);
@@ -209,6 +242,10 @@ export function useModels() {
     hash: (paths: string[]) => runJob("models_hash", { paths }),
     fetchCivitai: (paths: string[], refresh = false) => runJob("models_fetch_civitai", { paths, refresh }),
     cancel: () => invoke<void>("models_cancel"),
+    saveUserInfo: async (path: string, info: UserInfo) => {
+      await invoke<void>("models_save_user_info", { path, info });
+      await refresh();
+    },
     settings: () => invoke<ModelSettings>("models_settings"),
     saveSettings: (settings: ModelSettings) => invoke<void>("models_save_settings", { settings }),
   };

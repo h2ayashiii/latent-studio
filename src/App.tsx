@@ -9,15 +9,26 @@ import { ModelBrowser, type ModelUse } from "./components/ModelBrowser";
 import { ImageOutput } from "./components/ImageOutput";
 import { PromptPanel } from "./components/PromptPanel";
 import { ImageBrowser } from "./components/ImageBrowser";
+import { HelpDialog } from "./components/HelpDialog";
+import { QueueDialog } from "./components/QueueDialog";
 import { TitleBar, type View } from "./components/TitleBar";
 import { Toasts, type Toast } from "./components/Toasts";
 import { createProject, newId, randomSeed } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
-import { generateSimulated, generateWithComfy } from "./lib/generation";
+import { generateSimulated, generateWithComfy, type StoredImage } from "./lib/generation";
 import { useBackend } from "./lib/backend";
-import { formatFileName, generatedFromItem, inputImageFromItem, useGallery, type GalleryItem } from "./lib/gallery";
+import {
+  a1111Parameters,
+  filenamePrefix,
+  formatFileName,
+  generatedFromItem,
+  inputImageFromItem,
+  useGallery,
+  type GalleryItem,
+} from "./lib/gallery";
 import { useModels, type ModelEntry, type ModelList } from "./lib/models";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { loraTagName } from "./lib/prompt/completion";
 import { getOptionLists } from "./lib/optionLists";
 import { useComfy } from "./lib/useComfy";
@@ -36,6 +47,8 @@ export function App() {
   const [gridView, setGridView] = useState(false);
   const [showConnection, setShowConnection] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
+  const [showQueue, setShowQueue] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
   const [view, setView] = useState<View>("generate");
   const [kindRequest, setKindRequest] = useState<{ kind: string | null; at: number }>({ kind: null, at: 0 });
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -69,6 +82,23 @@ export function App() {
     backend.stop().catch((e) => notify("error", String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend.stop, disconnectComfy, notify]);
+
+  // Models added or removed: ComfyUI lists them again (it checks its folders on each request)
+  const refreshOptionsRef = useRef(comfy.refreshOptions);
+  refreshOptionsRef.current = comfy.refreshOptions;
+  const comfyConnected = comfy.state.status === "connected";
+  useEffect(() => {
+    if (!isTauri() || !comfyConnected) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unlisten = listen("models-changed", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void refreshOptionsRef.current().catch(() => undefined), 1500);
+    });
+    return () => {
+      clearTimeout(timer);
+      void unlisten.then((f) => f());
+    };
+  }, [comfyConnected]);
 
   // On launch: open setup the first time, otherwise start ComfyUI if the settings say so
   const launched = useRef(false);
@@ -147,14 +177,15 @@ export function App() {
     !!backendStatus.url &&
     comfy.state.url.replace(/\/+$/, "") === backendStatus.url.replace(/\/+$/, "");
 
-  /** First 10 characters of the checkpoint's SHA256, hashing the file the first time */
+  /** First 10 characters of the checkpoint's SHA256; with `compute`, hashing the file the first time */
   const modelHashes = useRef(new Map<string, string>());
-  const modelHash = async (model: string): Promise<string | null> => {
+  const modelHash = async (model: string, compute = true): Promise<string | null> => {
     const known = modelHashes.current.get(model);
     if (known) return known;
     const find = (list: ModelList) => list.entries.find((e) => e.kind === "checkpoints" && e.comfyName === model);
     let entry = find(await invoke<ModelList>("models_list"));
     if (!entry) return null;
+    if (!entry.sha256 && !compute) return null;
     if (!entry.sha256) {
       notify("info", "Computing the model's hash for the file name (once per model)");
       await models.hash([entry.path]);
@@ -171,6 +202,8 @@ export function App() {
     const controller = new AbortController();
     abortRef.current = controller;
     let params = project.params;
+    // While repeating, show each warning once
+    const shownWarnings = new Set<string>();
 
     try {
       do {
@@ -179,23 +212,47 @@ export function App() {
           onProgress: (current: number, total: number, label: string) =>
             setProgress({ projectId: project.id, current, total, label }),
           onPreview: setPreviewUrl,
-          onWarning: (message: string) => notify("warning", message),
+          onWarning: (message: string) => {
+            if (shownWarnings.has(message)) return;
+            shownWarnings.add(message);
+            notify("warning", message);
+          },
         };
         setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
         const format = gallery.settings.fileNameFormat;
         let hash: string | null = null;
-        if (connection && gallery.available && format.includes("{model_hash}")) {
-          hash = await modelHash(params.model).catch(() => null);
-          if (hash === null) notify("warning", "The model's hash is not known; the file name uses \"unknown\"");
+        if (connection && gallery.available) {
+          // The file name may need the hash; the A1111 parameters use it only when it is known
+          const needed = format.includes("{model_hash}");
+          hash = await modelHash(params.model, needed).catch(() => null);
+          if (hash === null && needed) notify("warning", "The model's hash is not known; the file name uses \"unknown\"");
         }
-        const store = (ref: ImageRef, data: Uint8Array, seed: number) =>
-          gallery.store(ref, data, formatFileName(format, { seed, modelHash: hash, date: new Date() }));
+        const store = (ref: ImageRef, data: Uint8Array, image: StoredImage) =>
+          gallery.store(
+            ref,
+            data,
+            formatFileName(format, {
+              seed: image.seed,
+              modelHash: hash,
+              date: new Date(),
+              prompt: image.prompts.prompt,
+              model: image.params.model,
+              width: image.width,
+              height: image.height,
+            }),
+            a1111Parameters(project.kind, image.params, image.prompts, hash),
+          );
         const produced = connection
           ? await generateWithComfy(
               connection,
               project.kind,
               params,
-              { ...callbacks, store: gallery.available ? store : undefined, outputIsGallery: ownComfy },
+              {
+                ...callbacks,
+                store: gallery.available ? store : undefined,
+                outputIsGallery: ownComfy,
+                filenamePrefix: filenamePrefix(new Date(), gallery.settings.folderFormat),
+              },
               comfy.state.options,
             )
           : await generateSimulated(project.kind, params, callbacks);
@@ -284,6 +341,55 @@ export function App() {
       .catch((e) => notify("error", String(e)));
   };
 
+  // Ctrl+Enter generates from anywhere on the Generate view
+  const generateRef = useRef(generate);
+  generateRef.current = generate;
+  const canGenerate = view === "generate" && !progress;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canGenerate) {
+        e.preventDefault();
+        void generateRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canGenerate]);
+
+  /** Renames saved images with the current file name format (date and time of the file) */
+  const renameImages = async (items: GalleryItem[]) => {
+    const format = gallery.settings.fileNameFormat;
+    const known = items.filter((i) => i.path && (i.params || i.recalled));
+    const skipped = items.filter((i) => i.path).length - known.length;
+    try {
+      const renames = [];
+      for (const item of known) {
+        const params = item.params ?? item.recalled ?? {};
+        const hash = format.includes("{model_hash}") && params.model ? await modelHash(params.model, false).catch(() => null) : null;
+        renames.push({
+          item,
+          name: formatFileName(format, {
+            seed: item.seed ?? 0,
+            modelHash: hash,
+            date: new Date(item.createdAt),
+            prompt: item.prompt,
+            model: item.model,
+            width: item.width,
+            height: item.height,
+          }),
+        });
+      }
+      const count = await gallery.rename(renames);
+      notify(
+        "info",
+        `Renamed ${count} image${count === 1 ? "" : "s"}` +
+          (skipped ? `; ${skipped} without parameters were left as they are` : ""),
+      );
+    } catch (e) {
+      notify("error", String(e));
+    }
+  };
+
   const activeProgress = progress?.projectId === active.id ? progress : null;
   const connected = comfy.state.status === "connected";
 
@@ -303,6 +409,8 @@ export function App() {
         onOpenConnection={() => setShowConnection(true)}
         onConnectToggle={() => (connected ? comfy.disconnect() : void comfy.connect(comfy.state.url))}
         onRefreshModels={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
+        onOpenQueue={() => setShowQueue(true)}
+        onOpenHelp={() => setShowHelp(true)}
       />
       {view === "models" && (
         <main className="workspace models-workspace">
@@ -323,6 +431,7 @@ export function App() {
             onUseParameters={useParameters}
             onSendToImageToImage={sendToImageToImage}
             onDelete={deleteImages}
+            onRename={(items) => void renameImages(items)}
             notify={notify}
           />
         </main>
@@ -393,6 +502,10 @@ export function App() {
           notify={notify}
         />
       )}
+      {showQueue && (
+        <QueueDialog client={comfy.state.connection?.client ?? null} onClose={() => setShowQueue(false)} notify={notify} />
+      )}
+      {showHelp && <HelpDialog onClose={() => setShowHelp(false)} />}
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
     </div>
   );

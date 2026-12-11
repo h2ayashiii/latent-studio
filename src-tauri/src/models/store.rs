@@ -36,6 +36,36 @@ pub struct CivitaiRecord {
     pub thumbnail: Option<String>,
 }
 
+/// What the user wrote about a model, `models/user.json` (by model file path)
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserInfo {
+    /// Shown instead of the file or Civitai name
+    pub title: Option<String>,
+    /// Trigger words, used in place of Civitai's when set
+    pub trained_words: Option<Vec<String>>,
+    pub notes: Option<String>,
+}
+
+impl UserInfo {
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none() && self.trained_words.is_none() && self.notes.is_none()
+    }
+
+    /// Blank values count as not set
+    pub fn cleaned(self) -> Self {
+        let text = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        Self {
+            title: text(self.title),
+            trained_words: self
+                .trained_words
+                .map(|w| w.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+                .filter(|w| !w.is_empty()),
+            notes: text(self.notes),
+        }
+    }
+}
+
 /// Settings of the model manager, `models/settings.json`
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -99,6 +129,22 @@ impl Store {
         write_json(&self.dir.join("civitai").join(format!("{sha256}.json")), record)
     }
 
+    pub fn user_infos(&self) -> HashMap<String, UserInfo> {
+        read_json(&self.dir.join("user.json")).unwrap_or_default()
+    }
+
+    /// Sets (or with an empty value, removes) what the user wrote about a model file
+    pub fn save_user_info(&self, path: &str, info: UserInfo) -> Result<(), String> {
+        let mut all = self.user_infos();
+        let info = info.cleaned();
+        if info.is_empty() {
+            all.remove(path);
+        } else {
+            all.insert(path.to_string(), info);
+        }
+        write_json(&self.dir.join("user.json"), &all)
+    }
+
     pub fn thumbs_dir(&self) -> PathBuf {
         self.dir.join("thumbs")
     }
@@ -134,6 +180,24 @@ mod tests {
         index.hashes.insert("p".into(), HashRecord { size: 1, modified: 2, sha256: sha.clone() });
         store.save_index(&index).unwrap();
         assert_eq!(store.index().hashes["p"].sha256, sha);
+    }
+
+    #[test]
+    fn user_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let info = UserInfo {
+            title: Some("  My model ".into()),
+            trained_words: Some(vec!["a".into(), " ".into()]),
+            notes: Some("".into()),
+        };
+        store.save_user_info("/m/a.safetensors", info).unwrap();
+        let saved = &store.user_infos()["/m/a.safetensors"];
+        assert_eq!(saved.title.as_deref(), Some("My model"));
+        assert_eq!(saved.trained_words.as_deref(), Some(&["a".to_string()][..]));
+        assert_eq!(saved.notes, None);
+        store.save_user_info("/m/a.safetensors", UserInfo::default()).unwrap();
+        assert!(store.user_infos().is_empty());
     }
 
     #[test]

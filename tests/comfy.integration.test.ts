@@ -256,6 +256,46 @@ describe.skipIf(!url)("ComfyUI integration", () => {
     await client.deleteFromQueue(promptId);
   });
 
+  it("accepts the refiner, a latent upscale method and wildcard choices", async () => {
+    const ckpt = await firstOption("CheckpointLoaderSimple", "ckpt_name", checkpoint);
+    const refiner = { ...createStepModule("refiner"), enabled: true };
+    refiner.refiner = { model: ckpt, switchAt: 0.8 };
+    const hires = { ...createStepModule("hiresFix"), enabled: true };
+    hires.hiresFix = { ...hires.hiresFix, latentMethod: "bislerp" };
+    const late = { ...createStepModule("refiner"), enabled: true };
+    late.refiner = { model: ckpt, switchAt: 0.7 };
+    for (const [kind, modules] of [
+      ["textToImage", [refiner, hires, late]],
+      ["imageToImage", [refiner]],
+    ] as const) {
+      const params = {
+        ...createDefaultParams(kind),
+        model: ckpt,
+        width: 512,
+        height: 512,
+        steps: 4,
+        denoise: 0.6,
+        prompt: "a {red|blue} square, __color__",
+        modules: [...modules],
+      };
+      const inputImageName =
+        kind === "imageToImage" ? await client.uploadImage(PNG, "integration-test.png", "latent-studio") : undefined;
+      const workflow = buildWorkflow({ kind, params, seed: 3, inputImageName, wildcards: { color: ["green"] } });
+      expect(workflow.expanded?.prompt).toMatch(/^a (red|blue) square, green$/);
+      const promptId = await client.queuePrompt(workflow.prompt);
+      expect(promptId).toBeTruthy();
+      await client.interrupt(promptId);
+      await client.deleteFromQueue(promptId);
+    }
+  });
+
+  it("lists the queue", async () => {
+    const queue = await client.queue();
+    expect(Array.isArray(queue.running)).toBe(true);
+    expect(Array.isArray(queue.pending)).toBe(true);
+    await client.clearQueue();
+  });
+
   it.skipIf(process.env.COMFY_CUSTOM_NODES !== "1")(
     "accepts the addons and FaceDetailer that use custom nodes",
     async () => {

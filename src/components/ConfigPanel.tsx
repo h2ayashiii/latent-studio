@@ -3,6 +3,7 @@ import {
   ADDON_LABELS,
   createAddon,
   createStepModule,
+  LATENT_UPSCALE_METHODS,
   randomSeed,
   REPEATABLE_ADDONS,
   SIZE_PRESETS,
@@ -15,6 +16,7 @@ import type {
   Addon,
   AddonType,
   GenerationParams,
+  LatentUpscaleMethod,
   ProjectKind,
   StepModule,
   StepModuleType,
@@ -310,6 +312,15 @@ function ModuleSettings({
             onChange={(upscaler) => set({ upscaler })}
           />
         </FieldRow>
+        {s.upscaler === "latent" && (
+          <FieldRow label="Method">
+            <Select
+              value={s.latentMethod}
+              options={LATENT_UPSCALE_METHODS}
+              onChange={(latentMethod) => set({ latentMethod: latentMethod as LatentUpscaleMethod })}
+            />
+          </FieldRow>
+        )}
         <FieldRow label="Scale">
           <NumberBox value={s.scale} min={1} max={4} step={0.25} decimals={2} onChange={(scale) => set({ scale })} />
         </FieldRow>
@@ -319,6 +330,25 @@ function ModuleSettings({
         <FieldRow label="Denoise">
           <Slider value={s.denoise} min={0} max={1} step={0.01} onChange={(denoise) => set({ denoise })} />
         </FieldRow>
+      </div>
+    );
+  }
+  if (module.type === "refiner") {
+    const s = module.refiner;
+    const set = (patch: Partial<typeof s>) => update({ refiner: { ...s, ...patch } });
+    return (
+      <div className="form-grid module-body">
+        <FieldRow label="Model">
+          <Select value={s.model} options={ensureOption(lists.models, s.model)} onChange={(model) => set({ model })} />
+        </FieldRow>
+        <FieldRow label="Switch at">
+          <Slider value={s.switchAt} min={0.05} max={0.95} step={0.05} onChange={(switchAt) => set({ switchAt })} />
+        </FieldRow>
+        <div className="addon-note">
+          The main model does the first part of the steps and the refiner the rest. As the first step it shares the
+          sampler; after other steps it refines the result with denoise 1 − Switch at. LoRAs and addons apply to the main
+          model only.
+        </div>
       </div>
     );
   }

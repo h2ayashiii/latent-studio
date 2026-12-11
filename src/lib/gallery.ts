@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   ADDON_LABELS,
   createDefaultParams,
@@ -33,6 +34,9 @@ export interface GalleryFile {
   parameters: string | null;
   comfyGraph: boolean;
   comfyTexts: string[];
+  /** Settings found in a ComfyUI graph (keys as in GenerationParams) */
+  comfyParams?: Record<string, unknown> | null;
+  favorite?: boolean;
 }
 
 interface GalleryList {
@@ -62,6 +66,8 @@ export interface GalleryItem {
   kind: ProjectKind | null;
   /** Full parameters, from images made by this app */
   params: GenerationParams | null;
+  /** The prompts as sent, when wildcards or choices changed them (this app's images) */
+  expanded: { prompt: string; negativePrompt: string } | null;
   /** Parameters read from another tool's text (A1111 style), only what it states */
   recalled: Partial<GenerationParams> | null;
   source: GallerySource;
@@ -69,6 +75,7 @@ export interface GalleryItem {
   negativePrompt: string;
   model: string;
   seed: number | null;
+  favorite: boolean;
 }
 
 /** What is written into the PNG: the parameters without the input image's data */
@@ -83,7 +90,12 @@ function imageWithoutData(image: InputImage | null) {
     : null;
 }
 
-export function metadataFor(kind: ProjectKind, params: GenerationParams): Record<string, unknown> {
+export function metadataFor(
+  kind: ProjectKind,
+  params: GenerationParams,
+  /** The prompts as sent, when wildcards or choices changed them */
+  expanded: { prompt: string; negativePrompt: string } | null = null,
+): Record<string, unknown> {
   const addons = params.addons.map((a) => ({
     ...a,
     controlNet: { ...a.controlNet, image: imageWithoutData(a.controlNet.image) },
@@ -94,6 +106,7 @@ export function metadataFor(kind: ProjectKind, params: GenerationParams): Record
     app: "Latent Studio",
     kind,
     params: { ...params, inputImage: imageWithoutData(params.inputImage), addons },
+    ...(expanded ? { expanded } : {}),
   };
 }
 
@@ -255,12 +268,14 @@ export function itemFromFile(file: GalleryFile, dir: string | null = null): Gall
     createdAt: file.modified,
     kind: null,
     params: null,
+    expanded: null,
     recalled: null,
     source: "none",
     prompt: file.comfyTexts[0] ?? "",
     negativePrompt: file.comfyTexts[1] ?? "",
     model: "",
     seed: null,
+    favorite: !!file.favorite,
   };
   const ours = file.latentStudio ? paramsFromMetadata(file.latentStudio) : null;
   if (ours) {
@@ -275,13 +290,19 @@ export function itemFromFile(file: GalleryFile, dir: string | null = null): Gall
       addon.controlNet.image = reopen(addon.controlNet.image);
       addon.ipAdapter.image = reopen(addon.ipAdapter.image);
     }
+    const meta = file.latentStudio!;
+    const expanded =
+      isRecord(meta.expanded) && typeof meta.expanded.prompt === "string" && typeof meta.expanded.negativePrompt === "string"
+        ? { prompt: meta.expanded.prompt, negativePrompt: meta.expanded.negativePrompt }
+        : null;
     return {
       ...base,
       kind,
       params,
+      expanded,
       source: "latentStudio",
-      prompt: params.prompt,
-      negativePrompt: params.negativePrompt,
+      prompt: expanded?.prompt ?? params.prompt,
+      negativePrompt: expanded?.negativePrompt ?? params.negativePrompt,
       model: params.model,
       seed: params.seed,
     };
@@ -298,7 +319,35 @@ export function itemFromFile(file: GalleryFile, dir: string | null = null): Gall
       seed: recalled.seed ?? null,
     };
   }
-  return { ...base, source: file.comfyGraph ? "comfyui" : "none" };
+  if (file.comfyGraph) {
+    const recalled = file.comfyParams ? paramsFromGraph(file.comfyParams) : null;
+    return {
+      ...base,
+      recalled: recalled && Object.keys(recalled).length > 0 ? recalled : null,
+      source: "comfyui",
+      prompt: recalled?.prompt ?? base.prompt,
+      negativePrompt: recalled?.negativePrompt ?? base.negativePrompt,
+      model: recalled?.model ?? "",
+      seed: recalled?.seed ?? null,
+    };
+  }
+  return { ...base, source: "none" };
+}
+
+/** What a ComfyUI graph states, as the Rust side found it; values of the wrong type are dropped */
+export function paramsFromGraph(found: Record<string, unknown>): Partial<GenerationParams> {
+  const out: Record<string, unknown> = {};
+  for (const key of ["prompt", "negativePrompt", "model"] as const) {
+    if (typeof found[key] === "string") out[key] = found[key];
+  }
+  for (const key of ["steps", "cfg", "seed", "denoise", "width", "height"] as const) {
+    if (typeof found[key] === "number" && Number.isFinite(found[key])) out[key] = found[key];
+  }
+  if (typeof found.sampler === "string" && SAMPLERS.some((s) => s.value === found.sampler)) out.sampler = found.sampler;
+  if (typeof found.scheduler === "string" && SCHEDULERS.some((s) => s.value === found.scheduler)) {
+    out.scheduler = found.scheduler;
+  }
+  return out as Partial<GenerationParams>;
 }
 
 /** An image of this session that is not in the output folder (simulated, or saving failed) */
@@ -314,12 +363,14 @@ export function itemFromGenerated(image: GeneratedImage): GalleryItem {
     createdAt: image.createdAt,
     kind: image.kind,
     params: image.params,
+    expanded: image.expanded ?? null,
     recalled: null,
     source: "latentStudio",
-    prompt: image.params.prompt,
-    negativePrompt: image.params.negativePrompt,
+    prompt: image.expanded?.prompt ?? image.params.prompt,
+    negativePrompt: image.expanded?.negativePrompt ?? image.params.negativePrompt,
     model: image.params.model,
     seed: image.seed,
+    favorite: false,
   };
 }
 
@@ -353,22 +404,65 @@ export function inputImageFromItem(item: GalleryItem): InputImage {
 }
 
 /** All words must appear in the prompt, negative prompt, model, seed or file path */
-export function filterItems(items: GalleryItem[], query: string, source: GallerySource | "all" = "all") {
+export function filterItems(
+  items: GalleryItem[],
+  query: string,
+  source: GallerySource | "all" = "all",
+  favoritesOnly = false,
+) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return items.filter((item) => {
     if (source !== "all" && item.source !== source) return false;
+    if (favoritesOnly && !item.favorite) return false;
     if (words.length === 0) return true;
-    const text = [item.prompt, item.negativePrompt, item.model, item.seed ?? "", item.path ?? ""]
+    const text = [item.prompt, item.negativePrompt, item.params?.prompt ?? "", item.model, item.seed ?? "", item.path ?? ""]
       .join("\n")
       .toLowerCase();
     return words.every((w) => text.includes(w));
   });
 }
 
-/** Today's folder for new images, in local time: `LatentStudio/2026-12-10/img` */
-export function filenamePrefix(date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `LatentStudio/${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}/img`;
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const dateText = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+/** Variables of the folder format (the Rust side checks the same list) */
+export const FOLDER_VARIABLES = [
+  { name: "date", description: "Date", example: "2026-12-11" },
+  { name: "year", description: "Year", example: "2026" },
+  { name: "month", description: "Month", example: "12" },
+  { name: "day", description: "Day", example: "11" },
+] as const;
+
+export const DEFAULT_FOLDER_FORMAT = "{date}";
+
+/** Folder for new images below LatentStudio/, in local time: `{date}` → `2026-12-10` */
+export function formatFolder(format: string, date: Date): string {
+  const vars: Record<string, string> = {
+    date: dateText(date),
+    year: String(date.getFullYear()),
+    month: pad2(date.getMonth() + 1),
+    day: pad2(date.getDate()),
+  };
+  return format
+    .trim()
+    .replace(/\{(\w+)\}/g, (all, name: string) => vars[name] ?? all)
+    .split("/")
+    .map((part) => part.trim().replace(/[<>:"\\|?*\u0000-\u001f]/g, "_"))
+    .join("/");
+}
+
+/** ComfyUI's filename_prefix for new images: `LatentStudio/2026-12-10/img` */
+export function filenamePrefix(date = new Date(), folderFormat = DEFAULT_FOLDER_FORMAT): string {
+  return `LatentStudio/${formatFolder(folderFormat, date)}/img`;
+}
+
+export function checkFolderFormat(format: string): string | null {
+  const parts = format.trim().split("/");
+  if (parts.some((p) => !p.trim() || p.trim() === "." || p.trim() === "..")) {
+    return "Each folder of the folder format needs a name";
+  }
+  if (format.includes("\\")) return "Separate folders with /";
+  return checkBraces(format, FOLDER_VARIABLES.map((v) => v.name), "{date}");
 }
 
 const thumbnails = new Map<string, Promise<string | null>>();
@@ -396,6 +490,10 @@ export const NAME_VARIABLES = [
   { name: "model_hash", description: "Model hash (first 10 characters of the SHA256, as A1111's AutoV2)", example: "b899d188a1" },
   { name: "date", description: "Date", example: "2026-12-11" },
   { name: "time", description: "Time (hours-minutes-seconds)", example: "14-03-27" },
+  { name: "prompt", description: "Start of the prompt (40 characters, without LoRA tags)", example: "a cat in a garden" },
+  { name: "model", description: "Checkpoint file name without the folder and extension", example: "juggernautXL_v9" },
+  { name: "width", description: "Width of the image", example: "832" },
+  { name: "height", description: "Height of the image", example: "1216" },
 ] as const;
 
 export const DEFAULT_NAME_FORMAT = "{date}_{time}_{seed}";
@@ -405,39 +503,122 @@ export interface NameValues {
   /** Null when the model's hash is unknown */
   modelHash: string | null;
   date: Date;
+  prompt?: string;
+  model?: string;
+  width?: number;
+  height?: number;
 }
 
-/** Problem with a format, or null when it is fine */
-export function checkNameFormat(format: string): string | null {
-  if (!format.trim()) return "The format is empty";
-  const names: readonly string[] = NAME_VARIABLES.map((v) => v.name);
+function checkBraces(format: string, names: readonly string[], example: string): string | null {
   let rest = format.trim();
   for (;;) {
     const open = rest.indexOf("{");
     const close = rest.indexOf("}");
     if (open < 0 && close < 0) return null;
-    if (open < 0 || close < open) return "Braces must enclose a variable, like {seed}";
+    if (open < 0 || close < open) return `Braces must enclose a variable, like ${example}`;
     const name = rest.slice(open + 1, close);
     if (!names.includes(name)) return `Unknown variable {${name}}`;
     rest = rest.slice(close + 1);
   }
 }
 
+/** Problem with a format, or null when it is fine */
+export function checkNameFormat(format: string): string | null {
+  if (!format.trim()) return "The format is empty";
+  return checkBraces(format, NAME_VARIABLES.map((v) => v.name), "{seed}");
+}
+
+const PROMPT_NAME_CHARS = 40;
+
+/** The start of a prompt for a file name: no comments, LoRA tags, weights or line breaks */
+export function promptForName(prompt: string): string {
+  const text = prompt
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*(#|\/\/)/.test(l))
+    .join(" ")
+    .replace(/<[^<>]*>/g, " ")
+    .replace(/:\s*-?\d+(\.\d+)?\s*\)/g, ")")
+    .replace(/[()[\]{}]/g, "")
+    .replace(/[\s,]+/g, " ")
+    .trim();
+  return Array.from(text).slice(0, PROMPT_NAME_CHARS).join("").trim();
+}
+
 /** Fills in a file name format. The Rust side replaces characters that file names cannot hold. */
 export function formatFileName(format: string, values: NameValues): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
   const d = values.date;
   const vars: Record<string, string> = {
     seed: String(values.seed),
     model_hash: values.modelHash ?? "unknown",
-    date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
-    time: `${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`,
+    date: dateText(d),
+    time: `${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`,
+    prompt: promptForName(values.prompt ?? "") || "no-prompt",
+    model: (values.model ?? "").replace(/\\/g, "/").split("/").pop()!.replace(/\.[^.]+$/, "") || "unknown",
+    width: values.width !== undefined ? String(values.width) : "0",
+    height: values.height !== undefined ? String(values.height) : "0",
   };
   return format.trim().replace(/\{(\w+)\}/g, (all, name: string) => vars[name] ?? all);
 }
 
+/**
+ * A1111 style parameters text, which this app also writes into its PNGs so other tools (and
+ * Civitai) can read the settings. LoRA tags stay in the prompt, as A1111 writes them.
+ */
+export function a1111Parameters(
+  kind: ProjectKind,
+  params: GenerationParams,
+  prompts: { prompt: string; negativePrompt: string },
+  modelHash: string | null,
+): string {
+  const noComments = (text: string) =>
+    text
+      .split(/\r?\n/)
+      .filter((l) => !/^\s*(#|\/\/)/.test(l))
+      .join("\n")
+      .trim();
+  const quote = (value: string) => (/[,:"\n]/.test(value) ? JSON.stringify(value) : value);
+  const sampler = SAMPLERS.find((s) => s.value === params.sampler)?.label ?? params.sampler;
+  const scheduler = SCHEDULERS.find((s) => s.value === params.scheduler)?.label ?? params.scheduler;
+  const model = params.model.replace(/\\/g, "/").split("/").pop()!.replace(/\.[^.]+$/, "");
+  const settings: [string, string | number][] = [
+    ["Steps", params.steps],
+    ["Sampler", sampler],
+    ["Schedule type", scheduler],
+    ["CFG scale", params.cfg],
+    ["Seed", params.seed],
+    ["Size", `${params.width}x${params.height}`],
+  ];
+  if (modelHash) settings.push(["Model hash", modelHash]);
+  if (model) settings.push(["Model", model]);
+  if (kind === "imageToImage") settings.push(["Denoising strength", params.denoise]);
+  if (params.clipSkip > 1) settings.push(["Clip skip", params.clipSkip]);
+  const hires = params.modules.find((m) => m.enabled && m.type === "hiresFix");
+  if (hires) {
+    if (kind !== "imageToImage") settings.push(["Denoising strength", hires.hiresFix.denoise]);
+    settings.push(["Hires upscale", hires.hiresFix.scale]);
+    settings.push(["Hires steps", hires.hiresFix.steps]);
+    settings.push([
+      "Hires upscaler",
+      hires.hiresFix.upscaler === "latent" ? `Latent (${hires.hiresFix.latentMethod})` : hires.hiresFix.upscaler,
+    ]);
+  }
+  const refiner = params.modules.find((m) => m.enabled && m.type === "refiner");
+  if (refiner?.refiner.model) {
+    settings.push(["Refiner", refiner.refiner.model.replace(/\\/g, "/").split("/").pop()!.replace(/\.[^.]+$/, "")]);
+    settings.push(["Refiner switch at", refiner.refiner.switchAt]);
+  }
+  settings.push(["Version", "Latent Studio"]);
+  const negative = noComments(prompts.negativePrompt);
+  return [
+    noComments(prompts.prompt),
+    ...(negative ? [`Negative prompt: ${negative}`] : []),
+    settings.map(([k, v]) => `${k}: ${quote(String(v))}`).join(", "),
+  ].join("\n");
+}
+
 export interface GallerySettings {
   fileNameFormat: string;
+  folderFormat: string;
 }
 
 export interface Gallery {
@@ -448,7 +629,10 @@ export interface Gallery {
   error: string | null;
   refresh: () => Promise<void>;
   /** Saves an image ComfyUI returned; returns null outside the desktop app */
-  store: (ref: ImageRef, data: Uint8Array, name?: string) => Promise<GalleryItem | null>;
+  store: (ref: ImageRef, data: Uint8Array, name?: string, parameters?: string) => Promise<GalleryItem | null>;
+  setFavorite: (items: GalleryItem[], favorite: boolean) => Promise<void>;
+  /** Renames saved images; returns how many were renamed */
+  rename: (renames: { item: GalleryItem; name: string }[]) => Promise<number>;
   settings: GallerySettings;
   saveSettings: (settings: GallerySettings) => Promise<void>;
   /** Images of this session that are not saved */
@@ -483,9 +667,30 @@ export function useGallery(): Gallery {
     void refresh();
   }, [refresh]);
 
-  const [settings, setSettings] = useState<GallerySettings>({ fileNameFormat: DEFAULT_NAME_FORMAT });
+  // Files changed in the output folder (another program, a file manager): read the list again
   useEffect(() => {
-    if (available) void invoke<GallerySettings>("gallery_settings").then(setSettings).catch(() => undefined);
+    if (!available) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = listen("gallery-changed", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void refresh(), 500);
+    });
+    return () => {
+      clearTimeout(timer);
+      void stop.then((f) => f());
+    };
+  }, [available, refresh]);
+
+  const [settings, setSettings] = useState<GallerySettings>({
+    fileNameFormat: DEFAULT_NAME_FORMAT,
+    folderFormat: DEFAULT_FOLDER_FORMAT,
+  });
+  useEffect(() => {
+    if (available) {
+      void invoke<GallerySettings>("gallery_settings")
+        .then((s) => setSettings({ fileNameFormat: s.fileNameFormat, folderFormat: s.folderFormat || DEFAULT_FOLDER_FORMAT }))
+        .catch(() => undefined);
+    }
   }, [available]);
   const saveSettings = useCallback(
     async (next: GallerySettings) => {
@@ -496,14 +701,19 @@ export function useGallery(): Gallery {
   );
 
   const store = useCallback(
-    async (ref: ImageRef, data: Uint8Array, name?: string) => {
+    async (ref: ImageRef, data: Uint8Array, name?: string, parameters?: string) => {
       if (!available) return null;
-      // Header values must be ASCII
-      const result = await invoke<StoreResult>("gallery_store", data, {
+      // The parameters text goes first in the body (it can be long); header values must be ASCII
+      const text = parameters ? new TextEncoder().encode(parameters) : new Uint8Array();
+      const body = new Uint8Array(text.length + data.length);
+      body.set(text, 0);
+      body.set(data, text.length);
+      const result = await invoke<StoreResult>("gallery_store", body, {
         headers: {
           "x-subfolder": encodeURIComponent(ref.subfolder),
           "x-filename": encodeURIComponent(ref.filename),
           ...(name ? { "x-name": encodeURIComponent(name) } : {}),
+          ...(text.length ? { "x-parameters-length": String(text.length) } : {}),
         },
       });
       const item = itemFromFile(result.image, dir);
@@ -511,6 +721,28 @@ export function useGallery(): Gallery {
       return item;
     },
     [available, dir],
+  );
+
+  const setFavorite = useCallback(async (list: GalleryItem[], favorite: boolean) => {
+    const paths = new Set(list.flatMap((i) => (i.path ? [i.path] : [])));
+    if (paths.size === 0) return;
+    await invoke<void>("gallery_set_favorite", { paths: [...paths], favorite });
+    setFiles((all) => all.map((i) => (i.path && paths.has(i.path) ? { ...i, favorite } : i)));
+  }, []);
+
+  const rename = useCallback(
+    async (renames: { item: GalleryItem; name: string }[]) => {
+      let count = 0;
+      for (const { item, name } of renames) {
+        if (!item.path) continue;
+        const image = await invoke<GalleryFile>("gallery_rename", { path: item.path, name });
+        const next = itemFromFile(image, dir);
+        setFiles((all) => all.map((i) => (i.path === item.path ? next : i)));
+        if (image.path !== item.path) count++;
+      }
+      return count;
+    },
+    [dir],
   );
 
   const addSession = useCallback((images: GeneratedImage[]) => {
@@ -536,5 +768,19 @@ export function useGallery(): Gallery {
     [session, files],
   );
 
-  return { available, dir, items, loading, error, refresh, store, settings, saveSettings, addSession, remove };
+  return {
+    available,
+    dir,
+    items,
+    loading,
+    error,
+    refresh,
+    store,
+    setFavorite,
+    rename,
+    settings,
+    saveSettings,
+    addSession,
+    remove,
+  };
 }

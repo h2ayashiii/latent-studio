@@ -20,6 +20,8 @@ interface Props {
   onOpenConnection: () => void;
   onConnectToggle: () => void;
   onRefreshModels: () => void;
+  onOpenQueue: () => void;
+  onOpenHelp: () => void;
 }
 
 export type View = "generate" | "images" | "models";
@@ -119,8 +121,8 @@ export function TitleBar(props: Props) {
           <Icon name={connected ? "stop" : "rocket"} size={15} />
           {connected ? "Disconnect" : "Connect"}
         </button>
-        <IconButton icon="list" title="Queue (planned)" disabled />
-        <IconButton icon="help" title="Help (planned)" disabled />
+        <IconButton icon="list" title="Queue" onClick={props.onOpenQueue} />
+        <IconButton icon="help" title="Help" onClick={props.onOpenHelp} />
         <Menu
           align="right"
           trigger={(open) => <IconButton icon="more" title="Menu" onClick={open} />}

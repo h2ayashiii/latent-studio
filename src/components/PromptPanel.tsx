@@ -1,5 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getCompletions, type CompletionContext, type CompletionSources } from "../lib/prompt/completion";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { highlightPrompt } from "../lib/prompt/highlight";
 import { parsePrompt, resolveModelName } from "../lib/prompt/parse";
 import { useStyleLibrary } from "../lib/styles";
 import type { GenerationParams, PromptStyle } from "../types";
@@ -19,6 +21,8 @@ const HELP_TEXT = [
   "embedding:name  textual inversion",
   "(word:1.2)  emphasis",
   "# comment  ignored line (also //)",
+  "__name__  random line of wildcards/name.txt (from the seed)",
+  "{a|b|c}  one of the choices (from the seed)",
   "",
   "Type <lora: or embedding: for suggestions (Tab / Enter to insert).",
 ].join("\n");
@@ -242,6 +246,8 @@ function PromptEditor({
   const [collapsed, setCollapsed] = useState(false);
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const gutter = useRef<HTMLDivElement>(null);
+  const highlight = useRef<HTMLDivElement>(null);
+  const tokens = useMemo(() => highlightPrompt(value), [value]);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const { heights, mirrorElement, lineCount } = useLineHeights(value, textarea);
 
@@ -317,6 +323,10 @@ function PromptEditor({
             items={[
               { label: "Insert LoRA", onSelect: () => insertAtCaret("<lora:"), disabled: isNegative },
               { label: "Insert embedding", onSelect: () => insertAtCaret(" embedding:") },
+              { label: "Insert wildcard", onSelect: () => insertAtCaret("__name__") },
+              ...(isTauri()
+                ? [{ label: "Open wildcards folder", onSelect: () => void invoke("wildcards_open_folder").catch(() => undefined) }]
+                : []),
               { label: "Copy", onSelect: () => void navigator.clipboard?.writeText(value) },
               { label: "Clear", onSelect: () => onChange("") },
             ]}
@@ -333,6 +343,17 @@ function PromptEditor({
                 </div>
               ))}
             </div>
+            <div className="code-input">
+            <div className="code-highlight" ref={highlight} aria-hidden="true">
+              {tokens.map((t, i) =>
+                t.kind === "text" ? t.text : (
+                  <span key={i} className={`tok-${t.kind}`}>
+                    {t.text}
+                  </span>
+                ),
+              )}
+              {"\u200b"}
+            </div>
             <textarea
               ref={textarea}
               spellCheck={false}
@@ -346,9 +367,11 @@ function PromptEditor({
               onBlur={() => setTimeout(() => setSuggestion(null), 150)}
               onScroll={(e) => {
                 if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop;
+                if (highlight.current) highlight.current.scrollTop = e.currentTarget.scrollTop;
                 setSuggestion(null);
               }}
             />
+            </div>
             {mirrorElement}
             {suggestion && (
               <div className="completion-list" style={{ left: 34 + suggestion.x, top: suggestion.y }} role="listbox">

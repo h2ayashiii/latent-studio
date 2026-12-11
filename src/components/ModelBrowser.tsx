@@ -8,6 +8,7 @@ import {
   kindLabel,
   loadThumbnail,
   modelTitle,
+  triggerWords,
   type InfoFilter,
   type JobSummary,
   type ModelEntry,
@@ -127,18 +128,108 @@ function SettingsPanel({ models, onClose }: { models: Models; onClose: () => voi
   );
 }
 
+/** Name, trigger words and notes the user keeps for a model */
+function UserInfoEditor({
+  entry,
+  models,
+  onClose,
+  notify,
+}: {
+  entry: ModelEntry;
+  models: Models;
+  onClose: () => void;
+  notify: Props["notify"];
+}) {
+  const [title, setTitle] = useState(entry.user?.title ?? "");
+  const [words, setWords] = useState((entry.user?.trainedWords ?? entry.info?.trainedWords ?? []).join(", "));
+  const [notes, setNotes] = useState(entry.user?.notes ?? "");
+  const save = (clear = false) =>
+    void models
+      .saveUserInfo(
+        entry.path,
+        clear
+          ? { title: null, trainedWords: null, notes: null }
+          : {
+              title: title.trim() || null,
+              trainedWords: (() => {
+                const list = words.split(",").map((w) => w.trim()).filter(Boolean);
+                // Same as Civitai's: keep following Civitai
+                const civitai = entry.info?.trainedWords ?? [];
+                return list.length === 0 || list.join("\n") === civitai.join("\n") ? null : list;
+              })(),
+              notes: notes.trim() || null,
+            },
+      )
+      .then(() => {
+        notify("info", clear ? "Cleared your notes on the model" : "Saved");
+        onClose();
+      })
+      .catch((e) => notify("error", String(e)));
+
+  return (
+    <div className="name-settings model-user-editor">
+      <label className="field-label">Name (shown instead of the file or Civitai name)</label>
+      <input className="text-input" value={title} placeholder={entry.info?.modelName ?? entry.fileName} onChange={(e) => setTitle(e.target.value)} />
+      <label className="field-label">Trigger words (comma separated)</label>
+      <input className="text-input" value={words} onChange={(e) => setWords(e.target.value)} />
+      <label className="field-label">Notes</label>
+      <textarea className="text-input small-textarea" rows={4} value={notes} onChange={(e) => setNotes(e.target.value)} />
+      <div className="muted small">Kept in the app's data folder; the model folder is not changed.</div>
+      <div className="model-actions">
+        <button type="button" className="primary-button" onClick={() => save()}>
+          Save
+        </button>
+        {entry.user && (
+          <button type="button" className="secondary-button" onClick={() => save(true)}>
+            Clear
+          </button>
+        )}
+        <button type="button" className="secondary-button" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Civitai's preview images; the large view shows one at a time */
+function Previews({ urls }: { urls: string[] }) {
+  const [open, setOpen] = useState<number | null>(null);
+  if (urls.length < 2) return null;
+  return (
+    <div className="model-previews">
+      <div className="model-section-label">Previews from Civitai ({urls.length})</div>
+      <div className="model-preview-strip">
+        {urls.map((url, i) => (
+          <button key={url} type="button" className={open === i ? "active" : ""} onClick={() => setOpen(open === i ? null : i)}>
+            <img src={url} alt="" loading="lazy" referrerPolicy="no-referrer" draggable={false} />
+          </button>
+        ))}
+      </div>
+      {open !== null && (
+        <img className="model-preview-large" src={urls[open]} alt="" referrerPolicy="no-referrer" onClick={() => setOpen(null)} />
+      )}
+    </div>
+  );
+}
+
 function Details({
   entry,
   models,
   onUse,
   run,
+  notify,
 }: {
   entry: ModelEntry;
   models: Models;
   onUse: Props["onUse"];
   run: (job: () => Promise<JobSummary>) => void;
+  notify: Props["notify"];
 }) {
   const info = entry.info;
+  const [editing, setEditing] = useState(false);
+  useEffect(() => setEditing(false), [entry.path]);
+  const words = triggerWords(entry);
   const description = useMemo(() => (info?.description ? plainText(info.description) : ""), [info?.description]);
   const [showDescription, setShowDescription] = useState(false);
   const uses: [ModelUse, string][] =
@@ -196,7 +287,12 @@ function Details({
             Compute hash
           </button>
         )}
+        <button type="button" className="secondary-button" onClick={() => setEditing((v) => !v)}>
+          Edit info
+        </button>
       </div>
+      {editing && <UserInfoEditor entry={entry} models={models} onClose={() => setEditing(false)} notify={notify} />}
+      {entry.user?.notes && !editing && <div className="model-notes">{entry.user.notes}</div>}
       <dl className="model-fields">
         {rows
           .filter(([, value]) => value)
@@ -215,10 +311,12 @@ function Details({
           </div>
         )}
       </dl>
-      {!!info?.trainedWords.length && (
+      {words.length > 0 && (
         <div className="model-words">
-          <div className="model-section-label">Trigger words (click to copy)</div>
-          {info.trainedWords.map((word) => (
+          <div className="model-section-label">
+            Trigger words (click to copy){entry.user?.trainedWords ? " · yours" : ""}
+          </div>
+          {words.map((word) => (
             <button key={word} type="button" className="word-chip" onClick={() => void navigator.clipboard.writeText(word)}>
               {word}
             </button>
@@ -235,6 +333,7 @@ function Details({
           ))}
         </div>
       )}
+      <Previews urls={entry.previewUrls ?? []} />
       {description && (
         <div className="model-description">
           <button type="button" className="link-button small" onClick={() => setShowDescription((v) => !v)}>
@@ -435,7 +534,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenBackend, notify
 
       <aside className="models-detail-panel">
         {selected ? (
-          <Details entry={selected} models={models} onUse={onUse} run={run} />
+          <Details entry={selected} models={models} onUse={onUse} run={run} notify={notify} />
         ) : (
           <div className="models-empty small">Select a model to see its details</div>
         )}

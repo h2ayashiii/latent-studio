@@ -8,6 +8,7 @@
 //! The frontend calls the commands below and listens to `backend-status` and `backend-log`.
 
 mod core;
+mod versions;
 pub mod plan;
 mod process;
 pub mod settings;
@@ -80,17 +81,16 @@ pub async fn backend_remove(backend: State<'_, BackendHandle>) -> Result<(), Str
     backend.remove().await
 }
 
+/// ComfyUI's release tags on GitHub, newest first
+#[tauri::command]
+pub async fn backend_comfyui_versions() -> Result<Vec<String>, String> {
+    versions::fetch().await
+}
+
 /// Opens the output folder in the system's file manager
 #[tauri::command]
 pub fn backend_open_output(backend: State<'_, BackendHandle>) -> Result<(), String> {
     let dir = backend.0.output_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(program).arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    crate::open_in_file_manager(&dir)
 }

@@ -96,7 +96,7 @@ describe("buildWorkflow", () => {
 
   it("applies latent HiresFix then a model upscaler in order", () => {
     const hires = { ...createStepModule("hiresFix"), enabled: true };
-    hires.hiresFix = { scale: 1.5, steps: 12, denoise: 0.45, upscaler: "latent" };
+    hires.hiresFix = { scale: 1.5, steps: 12, denoise: 0.45, upscaler: "latent", latentMethod: "bislerp" };
     const upscaler = { ...createStepModule("upscaler"), enabled: true };
     upscaler.upscaler = { model: "4x.pth", scale: 2 };
 
@@ -111,7 +111,7 @@ describe("buildWorkflow", () => {
     expect(samplers).toHaveLength(2);
     const [latentUpscaleId, latentUpscale] = single(prompt, "LatentUpscale");
     // 1000 is rounded to 1000, 600 → 600; times 1.5 → 1504 x 904 (multiples of 8)
-    expect(latentUpscale.inputs).toMatchObject({ width: 1504, height: 904, samples: [samplers[0][0], 0] });
+    expect(latentUpscale.inputs).toMatchObject({ upscale_method: "bislerp", width: 1504, height: 904, samples: [samplers[0][0], 0] });
     expect(samplers[1][1].inputs).toMatchObject({ steps: 12, denoise: 0.45, latent_image: [latentUpscaleId, 0] });
 
     const [upscaleId, upscale] = single(prompt, "ImageUpscaleWithModel");
@@ -125,7 +125,7 @@ describe("buildWorkflow", () => {
 
   it("decodes and re-encodes for a model-based HiresFix", () => {
     const hires = { ...createStepModule("hiresFix"), enabled: true };
-    hires.hiresFix = { scale: 2, steps: 10, denoise: 0.5, upscaler: "RealESRGAN_x4plus.pth" };
+    hires.hiresFix = { ...hires.hiresFix, scale: 2, steps: 10, denoise: 0.5, upscaler: "RealESRGAN_x4plus.pth" };
     const { prompt } = buildWorkflow({ kind: "textToImage", params: params({ width: 512, height: 512, modules: [hires] }), seed: 1 });
     expectLinksValid(prompt);
     expect(byClass(prompt, "VAEDecode")).toHaveLength(2);
@@ -358,5 +358,90 @@ describe("styles", () => {
     });
     expect(single(prompt, "LoraLoader")[1].inputs.strength_model).toBe(0.5);
     expect(byClass(prompt, "CLIPTextEncode").map(([, n]) => n.inputs.text)).toContain("a cat");
+  });
+});
+
+describe("wildcards and choices", () => {
+  const wildcards = { color: ["red", "blue"] };
+  const texts = (prompt: ReturnType<typeof buildWorkflow>["prompt"]) =>
+    byClass(prompt, "CLIPTextEncode").map(([, n]) => n.inputs.text as string);
+
+  it("expands them from the seed and reports the expanded prompts", () => {
+    const request = {
+      kind: "textToImage" as const,
+      params: params({ prompt: "a __color__ {cat|dog}", negativePrompt: "blurry" }),
+      seed: 7,
+      wildcards,
+    };
+    const a = buildWorkflow(request);
+    expect(texts(a.prompt)[0]).toMatch(/^a (red|blue) (cat|dog)$/);
+    expect(a.expanded?.prompt).toBe(texts(a.prompt)[0]);
+    expect(a.expanded?.negativePrompt).toBe("blurry");
+    expect(buildWorkflow(request).expanded).toEqual(a.expanded);
+    expect(buildWorkflow({ ...request, params: params({ prompt: "a cat" }) }).expanded).toBeNull();
+  });
+
+  it("stops on a missing wildcard file", () => {
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: params({ prompt: "__nope__" }), seed: 1, wildcards }),
+    ).toThrow(WorkflowError);
+  });
+});
+
+describe("refiner", () => {
+  const refiner = (switchAt = 0.8) => {
+    const step = { ...createStepModule("refiner"), enabled: true };
+    step.refiner = { model: "SDXL/refiner.safetensors", switchAt };
+    return step;
+  };
+
+  it("splits the steps between the main model and the refiner", () => {
+    const { prompt, nodeLabels } = buildWorkflow({
+      kind: "textToImage",
+      params: params({ steps: 30, modules: [refiner()] }),
+      seed: 9,
+    });
+    expectLinksValid(prompt);
+    expect(byClass(prompt, "KSampler")).toHaveLength(0);
+    const [base, ref] = byClass(prompt, "KSamplerAdvanced").map(([, n]) => n.inputs);
+    expect(base).toMatchObject({ add_noise: "enable", steps: 30, start_at_step: 0, end_at_step: 24, return_with_leftover_noise: "enable", noise_seed: 9 });
+    expect(ref).toMatchObject({ add_noise: "disable", steps: 30, start_at_step: 24, end_at_step: 10000 });
+    const loaders = byClass(prompt, "CheckpointLoaderSimple").map(([id, n]) => [id, n.inputs.ckpt_name]);
+    const refinerLoader = loaders.find(([, name]) => name === "SDXL/refiner.safetensors")![0];
+    expect((ref.model as unknown[])[0]).toBe(refinerLoader);
+    expect(Object.values(nodeLabels)).toEqual(["Sampler", "Refiner"]);
+  });
+
+  it("keeps the image to image denoise", () => {
+    const { prompt } = buildWorkflow({
+      kind: "imageToImage",
+      params: params({ steps: 20, denoise: 0.5, modules: [refiner(0.5)] }),
+      seed: 1,
+      inputImageName: "in.png",
+    });
+    const [base, ref] = byClass(prompt, "KSamplerAdvanced").map(([, n]) => n.inputs);
+    expect(base).toMatchObject({ steps: 40, start_at_step: 20, end_at_step: 30 });
+    expect(ref).toMatchObject({ start_at_step: 30 });
+  });
+
+  it("refines the result when it comes after other steps", () => {
+    const hires = { ...createStepModule("hiresFix"), enabled: true };
+    const { prompt } = buildWorkflow({
+      kind: "textToImage",
+      params: params({ modules: [hires, refiner(0.75)] }),
+      seed: 1,
+    });
+    expectLinksValid(prompt);
+    const samplers = byClass(prompt, "KSampler");
+    expect(samplers).toHaveLength(3);
+    expect(samplers[2][1].inputs.denoise).toBe(0.25);
+  });
+
+  it("needs a model", () => {
+    const step = refiner();
+    step.refiner.model = "";
+    expect(() => buildWorkflow({ kind: "textToImage", params: params({ modules: [step] }), seed: 1 })).toThrow(
+      WorkflowError,
+    );
   });
 });

@@ -95,6 +95,16 @@ export function describeNodeErrors(nodeErrors: Record<string, NodeError>): strin
   );
 }
 
+export interface QueueEntry {
+  number: number;
+  promptId: string;
+  nodeCount: number;
+  /** The client that queued it; this app's own client id for its prompts */
+  clientId: string | null;
+  /** extra_data.extra_pnginfo: holds this app's parameters for its prompts */
+  pngInfo: Record<string, unknown> | null;
+}
+
 export class ComfyClient {
   readonly baseUrl: string;
 
@@ -189,6 +199,28 @@ export class ComfyClient {
   /** Interrupts the given prompt, or whatever is running when no id is given */
   async interrupt(promptId?: string): Promise<void> {
     await this.postJson("/interrupt", promptId ? { prompt_id: promptId } : {});
+  }
+
+  /** Running and waiting prompts. Each entry: [number, prompt_id, prompt, extra_data, outputs, ...] */
+  async queue(): Promise<{ running: QueueEntry[]; pending: QueueEntry[] }> {
+    const data = await this.getJson<{ queue_running?: unknown[][]; queue_pending?: unknown[][] }>("/queue");
+    const entry = (raw: unknown[]): QueueEntry => {
+      const extra = (raw[3] ?? {}) as { client_id?: string; extra_pnginfo?: Record<string, unknown> };
+      return {
+        number: Number(raw[0]),
+        promptId: String(raw[1]),
+        nodeCount: Object.keys((raw[2] ?? {}) as object).length,
+        clientId: extra.client_id ?? null,
+        pngInfo: extra.extra_pnginfo ?? null,
+      };
+    };
+    const sorted = (list: unknown[][] | undefined) => (list ?? []).map(entry).sort((a, b) => a.number - b.number);
+    return { running: sorted(data.queue_running), pending: sorted(data.queue_pending) };
+  }
+
+  /** Removes every waiting prompt (not the running one) */
+  async clearQueue(): Promise<void> {
+    await this.postJson("/queue", { clear: true });
   }
 
   /** Removes a prompt that is still waiting in the queue */

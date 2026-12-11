@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { baseModels, filterModels, formatSize, kindCounts, modelTitle, type ModelEntry, type ModelInfo } from "../models";
+import { baseModels, filterModels, formatSize, kindCounts, modelTitle, triggerWords, type ModelEntry, type ModelInfo } from "../models";
 
 function entry(kind: string, comfyName: string, info: Partial<ModelInfo> | null = null): ModelEntry {
   return {
@@ -13,6 +13,7 @@ function entry(kind: string, comfyName: string, info: Partial<ModelInfo> | null 
     autoV2: null,
     civitai: null,
     hasThumbnail: false,
+    user: null,
     info: info && {
       source: "civitai",
       modelId: 1,
@@ -62,5 +63,17 @@ describe("model filters", () => {
     expect(modelTitle(entries[0])).toBe("Juggernaut XL");
     expect(formatSize(6_938_041_000)).toBe("6.46 GB");
     expect(formatSize(151_000_000)).toBe("144.0 MB");
+  });
+});
+
+describe("the user's info", () => {
+  it("names the model, replaces the trigger words and is searched", () => {
+    const e = { ...entry("loras", "a/b.safetensors", { modelName: "Civitai name", trainedWords: ["cw"] }) };
+    expect(triggerWords(e)).toEqual(["cw"]);
+    e.user = { title: "Mine", trainedWords: ["uw"], notes: "for faces" };
+    expect(modelTitle(e)).toBe("Mine");
+    expect(triggerWords(e)).toEqual(["uw"]);
+    const filter = { kind: null, query: "faces", baseModel: null, info: "all" as const };
+    expect(filterModels([e], filter)).toHaveLength(1);
   });
 });

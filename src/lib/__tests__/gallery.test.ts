@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultParams } from "../../defaults";
 import {
+  a1111Parameters,
+  checkFolderFormat,
   checkNameFormat,
   DEFAULT_NAME_FORMAT,
   filenamePrefix,
   formatFileName,
   filterItems,
+  formatFolder,
   itemFromFile,
   metadataFor,
   paramsFromMetadata,
@@ -126,13 +129,91 @@ describe("file name format", () => {
       "2026-12-11_09-05-07_42",
     );
     expect(formatFileName(" {model_hash}-{seed} ", { seed: 1, modelHash: null, date })).toBe("unknown-1");
+    expect(
+      formatFileName("{model}_{prompt}_{width}x{height}", {
+        seed: 1,
+        modelHash: null,
+        date,
+        prompt: "# note\n(masterpiece:1.2), a cat <lora:detail:0.5>,\nin a garden, at night, with a very long tail",
+        model: "SDXL\\juggernaut.safetensors",
+        width: 832,
+        height: 1216,
+      }),
+    ).toBe("juggernaut_masterpiece a cat in a garden at night w_832x1216");
+    expect(formatFileName("{prompt}", { seed: 1, modelHash: null, date })).toBe("no-prompt");
+  });
+
+  it("names folders with the folder format", () => {
+    const date = new Date(2026, 0, 5);
+    expect(filenamePrefix(date, "{year}/{month}")).toBe("LatentStudio/2026/01/img");
+    expect(formatFolder("{date} a:b", date)).toBe("2026-01-05 a_b");
+    expect(checkFolderFormat("{year}/{month}/{day}")).toBeNull();
+    expect(checkFolderFormat("{year}//x")).not.toBeNull();
+    expect(checkFolderFormat("../x")).not.toBeNull();
+    expect(checkFolderFormat("{seed}")).toContain("Unknown");
+  });
+
+  it("writes A1111 style parameters", () => {
+    const params = {
+      ...createDefaultParams("textToImage"),
+      model: "SDXL/juggernaut.safetensors",
+      sampler: "dpmpp_2m",
+      scheduler: "karras",
+      steps: 30,
+      cfg: 6,
+      seed: 42,
+      width: 832,
+      height: 1216,
+      clipSkip: 2,
+    };
+    params.modules = params.modules.map((m) => (m.type === "hiresFix" ? { ...m, enabled: true } : m));
+    const text = a1111Parameters(
+      "textToImage",
+      params,
+      { prompt: "# c\na cat, <lora:x:0.5>", negativePrompt: "blurry" },
+      "b899d188a1",
+    );
+    expect(text.split("\n")[0]).toBe("a cat, <lora:x:0.5>");
+    expect(text).toContain("Negative prompt: blurry");
+    // Reads back with the app's own A1111 reader
+    const back = parseParametersText(text);
+    expect(back).toMatchObject({
+      prompt: "a cat, <lora:x:0.5>",
+      negativePrompt: "blurry",
+      steps: 30,
+      cfg: 6,
+      seed: 42,
+      width: 832,
+      height: 1216,
+      clipSkip: 2,
+      model: "juggernaut",
+      sampler: "dpmpp_2m",
+      scheduler: "karras",
+    });
+    expect(text).toContain("Model hash: b899d188a1");
+    expect(text).toContain("Hires upscale: 1.5");
+  });
+
+  it("reads settings from a ComfyUI graph", () => {
+    const item = itemFromFile(
+      file({
+        path: "c.png",
+        comfyGraph: true,
+        comfyTexts: ["x"],
+        comfyParams: { prompt: "a cat", negativePrompt: "blurry", seed: 5, steps: "bad", sampler: "euler", scheduler: "nope" },
+      }),
+    );
+    expect(item.source).toBe("comfyui");
+    expect(item.recalled).toEqual({ prompt: "a cat", negativePrompt: "blurry", seed: 5, sampler: "euler" });
+    expect(item.prompt).toBe("a cat");
   });
 
   it("checks the format", () => {
     expect(checkNameFormat(DEFAULT_NAME_FORMAT)).toBeNull();
     expect(checkNameFormat("img_{model_hash}")).toBeNull();
     expect(checkNameFormat("")).not.toBeNull();
-    expect(checkNameFormat("{prompt}")).toContain("Unknown");
+    expect(checkNameFormat("{model}_{prompt}_{width}x{height}")).toBeNull();
+    expect(checkNameFormat("{nope}")).toContain("Unknown");
     expect(checkNameFormat("{seed")).not.toBeNull();
     expect(checkNameFormat("seed}")).not.toBeNull();
   });

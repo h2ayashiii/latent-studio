@@ -2,10 +2,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { KIND_LABELS, SAMPLERS, SCHEDULERS, STEP_MODULE_LABELS } from "../defaults";
 import {
+  checkFolderFormat,
   checkNameFormat,
+  DEFAULT_FOLDER_FORMAT,
   DEFAULT_NAME_FORMAT,
   filterItems,
+  FOLDER_VARIABLES,
   formatFileName,
+  formatFolder,
   NAME_VARIABLES,
   type Gallery,
   type GalleryItem,
@@ -31,6 +35,8 @@ interface Props {
   onUseParameters: (item: GalleryItem) => void;
   onSendToImageToImage: (item: GalleryItem) => void;
   onDelete: (items: GalleryItem[]) => void;
+  /** Renames saved images with the file name format */
+  onRename: (items: GalleryItem[]) => void;
   notify: (kind: "info" | "warning" | "error", message: string) => void;
 }
 
@@ -51,12 +57,21 @@ function copy(text: string, notify: Props["notify"]) {
   );
 }
 
-function Details({ item, ...props }: Omit<Props, "gallery" | "onDelete"> & { item: GalleryItem; onDelete: () => void }) {
+function Details({
+  item,
+  onFavorite,
+  ...props
+}: Omit<Props, "gallery" | "onDelete" | "onRename"> & {
+  item: GalleryItem;
+  onDelete: () => void;
+  onFavorite: (favorite: boolean) => void;
+}) {
   const p = item.params;
   const r = item.recalled;
   const steps = p?.modules.filter((m) => m.enabled).map((m) => {
     if (m.type === "hiresFix") return `HiresFix ×${m.hiresFix.scale} (${m.hiresFix.steps} steps, denoise ${m.hiresFix.denoise})`;
     if (m.type === "upscaler") return `Upscaler ${m.upscaler.model} ×${m.upscaler.scale}`;
+    if (m.type === "refiner") return `Refiner ${m.refiner.model} (switch at ${m.refiner.switchAt})`;
     return STEP_MODULE_LABELS[m.type];
   });
   const fields: [string, string | number | null | undefined][] = [
@@ -100,6 +115,16 @@ function Details({ item, ...props }: Omit<Props, "gallery" | "onDelete"> & { ite
         <button type="button" className="secondary-button" onClick={() => props.onOpen(item)}>
           Open in Generate
         </button>
+        {item.path && (
+          <button
+            type="button"
+            className={`secondary-button ${item.favorite ? "active" : ""}`}
+            title={item.favorite ? "Remove from favorites" : "Add to favorites"}
+            onClick={() => onFavorite(!item.favorite)}
+          >
+            {item.favorite ? "★ Favorite" : "☆ Favorite"}
+          </button>
+        )}
       </div>
       <dl className="model-fields">
         {fields
@@ -119,7 +144,7 @@ function Details({ item, ...props }: Omit<Props, "gallery" | "onDelete"> & { ite
           text && (
             <div key={title} className="image-prompt">
               <div className="model-section-label">
-                {item.source === "comfyui" ? `${title} (guessed from the graph)` : title}
+                {item.source === "comfyui" ? `${title} (from the graph)` : title}
                 <button type="button" className="link-button small" onClick={() => copy(text, props.notify)}>
                   Copy
                 </button>
@@ -145,9 +170,18 @@ function Details({ item, ...props }: Omit<Props, "gallery" | "onDelete"> & { ite
 /** The file name format of saved images */
 function NameSettings({ gallery, onClose, notify }: { gallery: Gallery; onClose: () => void; notify: Props["notify"] }) {
   const [format, setFormat] = useState(gallery.settings.fileNameFormat);
+  const [folder, setFolder] = useState(gallery.settings.folderFormat);
   const input = useRef<HTMLInputElement>(null);
-  const problem = checkNameFormat(format);
-  const example = formatFileName(format, { seed: 124825529, modelHash: "b899d188a1", date: new Date() });
+  const problem = checkNameFormat(format) ?? checkFolderFormat(folder);
+  const example = formatFileName(format, {
+    seed: 124825529,
+    modelHash: "b899d188a1",
+    date: new Date(),
+    prompt: "a cat in a garden, <lora:detail:0.5>",
+    model: "SDXL/juggernautXL_v9.safetensors",
+    width: 832,
+    height: 1216,
+  });
 
   // Where a clicked variable goes: the caret, remembered while the input is not focused
   const caret = useRef<number | null>(null);
@@ -170,7 +204,7 @@ function NameSettings({ gallery, onClose, notify }: { gallery: Gallery; onClose:
 
   const save = () =>
     void gallery
-      .saveSettings({ fileNameFormat: format.trim() })
+      .saveSettings({ fileNameFormat: format.trim(), folderFormat: folder.trim() })
       .then(() => {
         notify("info", "Saved the file name format");
         onClose();
@@ -218,14 +252,36 @@ function NameSettings({ gallery, onClose, notify }: { gallery: Gallery; onClose:
           ))}
         </tbody>
       </table>
+      <div className="model-section-label">Folder</div>
+      <div className="name-format-row">
+        <span className="muted small">LatentStudio/</span>
+        <input
+          className="text-input"
+          value={folder}
+          spellCheck={false}
+          onChange={(e) => setFolder(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && !problem && save()}
+        />
+      </div>
       <div className="muted small">
-        Images are saved in a folder per day: LatentStudio/&lt;date&gt;/. The format applies to new images only.
+        Variables: {FOLDER_VARIABLES.map((v) => `{${v.name}}`).join(" ")}; separate folders with /. Example: LatentStudio/
+        {formatFolder(folder, new Date())}/
+      </div>
+      <div className="muted small">
+        The formats apply to new images. To rename saved images, select them and use Rename.
       </div>
       <div className="model-actions">
         <button type="button" className="primary-button" disabled={!!problem} onClick={save}>
           Save
         </button>
-        <button type="button" className="secondary-button" onClick={() => setFormat(DEFAULT_NAME_FORMAT)}>
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => {
+            setFormat(DEFAULT_NAME_FORMAT);
+            setFolder(DEFAULT_FOLDER_FORMAT);
+          }}
+        >
           Default
         </button>
         <button type="button" className="secondary-button" onClick={onClose}>
@@ -237,10 +293,11 @@ function NameSettings({ gallery, onClose, notify }: { gallery: Gallery; onClose:
 }
 
 /** All generated images: the output folder, grouped by day */
-export function ImageBrowser({ gallery, onDelete, notify, ...actions }: Props) {
+export function ImageBrowser({ gallery, onDelete, onRename, notify, ...actions }: Props) {
   const [query, setQuery] = useState("");
   const [source, setSource] = useState<GallerySource | "all">("all");
   const [day, setDay] = useState<string | null>(null);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [sort, setSort] = useState<Sort>("newest");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -259,9 +316,12 @@ export function ImageBrowser({ gallery, onDelete, notify, ...actions }: Props) {
   }, [items]);
 
   const shown = useMemo(() => {
-    const list = filterItems(items, query, source).filter((i) => day === null || dayOf(i.createdAt) === day);
+    const list = filterItems(items, query, source, favoritesOnly).filter((i) => day === null || dayOf(i.createdAt) === day);
     return sort === "oldest" ? list.slice().reverse() : list;
-  }, [items, query, source, day, sort]);
+  }, [items, query, source, day, sort, favoritesOnly]);
+  const favoriteCount = useMemo(() => items.filter((i) => i.favorite).length, [items]);
+  const favorite = (list: GalleryItem[], value: boolean) =>
+    void gallery.setFavorite(list, value).catch((e) => notify("error", String(e)));
 
   // Drop selections that are no longer there
   useEffect(() => {
@@ -314,12 +374,40 @@ export function ImageBrowser({ gallery, onDelete, notify, ...actions }: Props) {
       }}
     >
       <aside className="models-sidebar">
-        <button type="button" className={`kind-item ${day === null ? "active" : ""}`} onClick={() => setDay(null)}>
+        <button
+          type="button"
+          className={`kind-item ${day === null && !favoritesOnly ? "active" : ""}`}
+          onClick={() => {
+            setDay(null);
+            setFavoritesOnly(false);
+          }}
+        >
           <span>All images</span>
           <span className="count">{items.length}</span>
         </button>
+        {gallery.available && (
+          <button
+            type="button"
+            className={`kind-item ${favoritesOnly ? "active" : ""}`}
+            onClick={() => {
+              setDay(null);
+              setFavoritesOnly(true);
+            }}
+          >
+            <span>★ Favorites</span>
+            <span className="count">{favoriteCount}</span>
+          </button>
+        )}
         {days.map(([d, count]) => (
-          <button key={d} type="button" className={`kind-item ${day === d ? "active" : ""}`} onClick={() => setDay(d)}>
+          <button
+            key={d}
+            type="button"
+            className={`kind-item ${day === d ? "active" : ""}`}
+            onClick={() => {
+              setDay(d);
+              setFavoritesOnly(false);
+            }}
+          >
             <span>{d}</span>
             <span className="count">{count}</span>
           </button>
@@ -360,6 +448,28 @@ export function ImageBrowser({ gallery, onDelete, notify, ...actions }: Props) {
           </select>
           <span className="spacer" />
           {selected.size > 1 && <span className="muted small">{selected.size} selected</span>}
+          {gallery.available && (
+            <>
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={!selectedItems.some((i) => i.path)}
+                title="Add the selected images to the favorites, or remove them when all are"
+                onClick={() => favorite(selectedItems, !selectedItems.every((i) => i.favorite))}
+              >
+                {selectedItems.length > 0 && selectedItems.every((i) => i.favorite) ? "Unfavorite" : "Favorite"}
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={!selectedItems.some((i) => i.path)}
+                title="Rename the selected images with the file name format (in their folders)"
+                onClick={() => onRename(selectedItems)}
+              >
+                Rename
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="secondary-button"
@@ -404,6 +514,7 @@ export function ImageBrowser({ gallery, onDelete, notify, ...actions }: Props) {
               >
                 <GalleryThumb item={item} className="fixed" />
                 <div className="model-card-sub">
+                  {item.favorite && <span className="favorite-star" title="Favorite">★</span>}
                   <span>{new Date(item.createdAt).toLocaleTimeString()}</span>
                   {item.seed !== null && <span>Seed {item.seed}</span>}
                   {!item.path && <span className="muted">not saved</span>}
@@ -416,7 +527,13 @@ export function ImageBrowser({ gallery, onDelete, notify, ...actions }: Props) {
 
       <aside className="models-detail-panel">
         {focus ? (
-          <Details item={focus} notify={notify} {...actions} onDelete={() => remove([focus])} />
+          <Details
+            item={focus}
+            notify={notify}
+            {...actions}
+            onDelete={() => remove([focus])}
+            onFavorite={(value) => favorite([focus], value)}
+          />
         ) : (
           <div className="models-empty small">Select an image to see its parameters</div>
         )}

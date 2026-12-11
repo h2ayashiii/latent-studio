@@ -2,10 +2,24 @@ mod backend;
 mod comfy;
 mod gallery;
 mod models;
+mod watch;
+mod wildcards;
 
 use std::sync::Arc;
 
 use tauri::{Manager, RunEvent};
+
+/// Opens a folder in the system's file manager
+pub(crate) fn open_in_file_manager(dir: &std::path::Path) -> Result<(), String> {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -17,6 +31,7 @@ pub fn run() {
             let backend = backend::create(app.handle())?;
             app.manage(backend::BackendHandle(Arc::new(backend)));
             let models = models::create(app.handle())?;
+            models.watch(app.handle());
             app.manage(models::ModelHandle(Arc::new(models)));
             let gallery = gallery::create(app.handle())?;
             app.manage(gallery::GalleryHandle(Arc::new(gallery)));
@@ -31,6 +46,7 @@ pub fn run() {
             backend::backend_stop,
             backend::backend_remove,
             backend::backend_open_output,
+            backend::backend_comfyui_versions,
             models::models_list,
             models::models_hash,
             models::models_fetch_civitai,
@@ -38,16 +54,21 @@ pub fn run() {
             models::models_thumbnail,
             models::models_settings,
             models::models_save_settings,
+            models::models_save_user_info,
             gallery::gallery_list,
             gallery::gallery_thumbnail,
             gallery::gallery_read,
             gallery::gallery_store,
             gallery::gallery_delete,
+            gallery::gallery_set_favorite,
+            gallery::gallery_rename,
             gallery::gallery_settings,
             gallery::gallery_save_settings,
             comfy::comfy_http,
             comfy::comfy_ws_open,
             comfy::comfy_ws_close,
+            wildcards::wildcards_list,
+            wildcards::wildcards_open_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Latent Studio");

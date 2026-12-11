@@ -1,7 +1,7 @@
 export type ProjectKind = "textToImage" | "imageToImage";
 
 /** A processing step run after sampling (the "Steps" list) */
-export type StepModuleType = "hiresFix" | "upscaler" | "faceDetailer" | "saveIntermediate";
+export type StepModuleType = "refiner" | "hiresFix" | "upscaler" | "faceDetailer" | "saveIntermediate";
 
 /** An option added to the sampler (the "Addons" list) */
 export type AddonType =
@@ -18,7 +18,11 @@ export interface HiresFixSettings {
   steps: number;
   denoise: number;
   upscaler: string;
+  /** LatentUpscale's upscale_method, used when upscaler is "latent" */
+  latentMethod: LatentUpscaleMethod;
 }
+
+export type LatentUpscaleMethod = "nearest-exact" | "bilinear" | "area" | "bicubic" | "bislerp";
 
 export interface UpscalerSettings {
   model: string;
@@ -55,6 +59,14 @@ export interface StepModule {
   hiresFix: HiresFixSettings;
   upscaler: UpscalerSettings;
   faceDetailer: FaceDetailerSettings;
+  refiner: RefinerSettings;
+}
+
+export interface RefinerSettings {
+  /** Checkpoint used for the last part of the steps (e.g. the SDXL refiner) */
+  model: string;
+  /** Fraction of the steps done by the main model before the refiner takes over */
+  switchAt: number;
 }
 
 export interface FreeUSettings {
@@ -164,6 +176,8 @@ export interface GeneratedImage {
   source?: { filename: string; subfolder: string };
   /** Path in the output folder once the image is in the gallery */
   galleryPath?: string;
+  /** The prompts as sent, when wildcards or choices changed them */
+  expanded?: { prompt: string; negativePrompt: string } | null;
 }
 
 export interface Project {
