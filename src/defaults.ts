@@ -1,4 +1,5 @@
 import type {
+  Addon,
   AddonType,
   GenerationParams,
   Project,
@@ -87,12 +88,17 @@ export const STEP_MODULE_LABELS: Record<StepModuleType, string> = {
 };
 
 export const ADDON_LABELS: Record<AddonType, string> = {
-  freeU: "FreeU",
   controlNet: "ControlNet",
   ipAdapter: "IPAdapter",
-  layerDiffuse: "Layer Diffuse",
+  freeU: "FreeU",
   rescaleCfg: "Rescale CFG",
+  pag: "Perturbed Attention Guidance",
+  sag: "Self-Attention Guidance",
+  layerDiffuse: "Layer Diffuse (transparent background)",
 };
+
+/** Addons that can be added more than once */
+export const REPEATABLE_ADDONS: AddonType[] = ["controlNet", "ipAdapter"];
 
 export const KIND_LABELS: Record<ProjectKind, string> = {
   textToImage: "Text to Image",
@@ -117,6 +123,59 @@ export function createStepModule(type: StepModuleType): StepModule {
     expanded: false,
     hiresFix: { scale: 1.5, steps: 10, denoise: 0.5, upscaler: "latent" },
     upscaler: { model: "RealESRGAN_x4plus.pth", scale: 2 },
+    // Impact Pack's defaults, with a lower denoise as usual for faces
+    faceDetailer: {
+      detector: "bbox/face_yolov8m.pt",
+      sam: "",
+      guideSize: 512,
+      maxSize: 1024,
+      steps: 20,
+      denoise: 0.4,
+      threshold: 0.5,
+      dilation: 10,
+      cropFactor: 3,
+      feather: 5,
+      cycles: 1,
+      prompt: "",
+    },
+  };
+}
+
+/** Defaults are those of the ComfyUI nodes */
+export function createAddon(type: AddonType): Addon {
+  return {
+    id: newId("addon"),
+    type,
+    enabled: true,
+    expanded: true,
+    freeU: { b1: 1.3, b2: 1.4, s1: 0.9, s2: 0.2 },
+    rescaleCfg: { multiplier: 0.7 },
+    pag: { scale: 3 },
+    sag: { scale: 0.5, blurSigma: 2 },
+    controlNet: { model: "", image: null, preprocessor: "none", resolution: 512, strength: 1, start: 0, end: 1 },
+    ipAdapter: { preset: "PLUS (high strength)", image: null, weight: 1, weightType: "linear", start: 0, end: 1 },
+    layerDiffuse: { config: "SDXL, Conv Injection", weight: 1 },
+  };
+}
+
+/** Fills settings missing from an older saved addon or step (e.g. an image's metadata) */
+export function normalizeAddon(saved: Partial<Addon> & { type: AddonType }): Addon {
+  const base = createAddon(saved.type);
+  const merged = { ...base, ...saved } as Addon;
+  for (const key of ["freeU", "rescaleCfg", "pag", "sag", "controlNet", "ipAdapter", "layerDiffuse"] as const) {
+    merged[key] = { ...base[key], ...(saved[key] ?? {}) } as never;
+  }
+  return merged;
+}
+
+export function normalizeStepModule(saved: Partial<StepModule> & { type: StepModuleType }): StepModule {
+  const base = createStepModule(saved.type);
+  return {
+    ...base,
+    ...saved,
+    hiresFix: { ...base.hiresFix, ...saved.hiresFix },
+    upscaler: { ...base.upscaler, ...saved.upscaler },
+    faceDetailer: { ...base.faceDetailer, ...saved.faceDetailer },
   };
 }
 
@@ -141,6 +200,7 @@ export function createDefaultParams(kind: ProjectKind): GenerationParams {
     negativePrompt: "",
     addons: [],
     modules: [createStepModule("hiresFix"), createStepModule("upscaler")],
+    styles: [],
     inputImage: null,
   };
 }

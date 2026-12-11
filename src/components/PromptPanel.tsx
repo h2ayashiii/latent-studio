@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getCompletions, type CompletionContext, type CompletionSources } from "../lib/prompt/completion";
 import { parsePrompt, resolveModelName } from "../lib/prompt/parse";
-import type { GenerationParams } from "../types";
+import { useStyleLibrary } from "../lib/styles";
+import type { GenerationParams, PromptStyle } from "../types";
 import { IconButton, Menu } from "./Controls";
 import { Icon } from "./Icon";
 
@@ -39,13 +40,106 @@ export function PromptPanel({ params, onChange, sources }: Props) {
         sources={sources}
         isNegative
       />
+      <StylesSection params={params} onChange={onChange} />
+    </div>
+  );
+}
+
+const STYLE_HELP = "{prompt} in a style is replaced by your prompt; without it the style is added after the prompt.";
+
+/** Styles applied to this project, and the saved styles to pick from */
+function StylesSection({ params, onChange }: Pick<Props, "params" | "onChange">) {
+  const library = useStyleLibrary();
+  const [editing, setEditing] = useState(false);
+  const applied = params.styles ?? [];
+
+  const setLibrary = (index: number, patch: Partial<PromptStyle>) =>
+    library.save(library.styles.map((st, i) => (i === index ? { ...st, ...patch } : st)));
+
+  return (
+    <div className="styles-section">
       <div className="section-header styles-row">
         <span>Styles</span>
         <div className="section-actions">
-          <IconButton icon="pencil" title="Edit styles (planned)" disabled />
-          <IconButton icon="plus" title="Add style (planned)" disabled />
+          <IconButton icon="pencil" title="Edit saved styles" active={editing} onClick={() => setEditing((v) => !v)} />
+          <Menu
+            align="right"
+            trigger={(open) => <IconButton icon="plus" title="Apply a style" onClick={open} />}
+            items={[
+              ...library.styles.map((st) => ({
+                label: st.name || "(unnamed)",
+                disabled: applied.some((a) => a.name === st.name),
+                onSelect: () => onChange({ styles: [...applied, { ...st }] }),
+              })),
+              {
+                label: "New style...",
+                onSelect: () => {
+                  library.save([...library.styles, { name: `Style ${library.styles.length + 1}`, prompt: "{prompt}", negativePrompt: "" }]);
+                  setEditing(true);
+                },
+              },
+            ]}
+          />
         </div>
       </div>
+      {applied.length > 0 && (
+        <div className="style-chips">
+          {applied.map((st, i) => (
+            <span key={`${st.name}-${i}`} className="style-chip" title={[st.prompt, st.negativePrompt].filter(Boolean).join("\n---\n")}>
+              {st.name || "(unnamed)"}
+              <button type="button" title="Remove" onClick={() => onChange({ styles: applied.filter((_, j) => j !== i) })}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      {editing && (
+        <div className="style-editor">
+          <div className="muted small">{STYLE_HELP} Saved on this PC; changes apply when a style is applied again.</div>
+          {library.styles.length === 0 && <div className="muted small">No saved styles yet.</div>}
+          {library.styles.map((st, i) => (
+            <div key={i} className="style-edit-row">
+              <div className="style-edit-head">
+                <input
+                  className="text-input"
+                  value={st.name}
+                  placeholder="Name"
+                  onChange={(e) => setLibrary(i, { name: e.target.value })}
+                />
+                <IconButton
+                  icon="trash"
+                  title="Delete this saved style"
+                  onClick={() => library.save(library.styles.filter((_, j) => j !== i))}
+                />
+              </div>
+              <textarea
+                className="text-input small-textarea"
+                rows={2}
+                value={st.prompt}
+                placeholder="Prompt, e.g. {prompt}, cinematic lighting"
+                spellCheck={false}
+                onChange={(e) => setLibrary(i, { prompt: e.target.value })}
+              />
+              <textarea
+                className="text-input small-textarea"
+                rows={1}
+                value={st.negativePrompt}
+                placeholder="Negative prompt"
+                spellCheck={false}
+                onChange={(e) => setLibrary(i, { negativePrompt: e.target.value })}
+              />
+            </div>
+          ))}
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => library.save([...library.styles, { name: `Style ${library.styles.length + 1}`, prompt: "{prompt}", negativePrompt: "" }])}
+          >
+            Add style
+          </button>
+        </div>
+      )}
     </div>
   );
 }

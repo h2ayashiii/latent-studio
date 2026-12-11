@@ -4,7 +4,14 @@ export type ProjectKind = "textToImage" | "imageToImage";
 export type StepModuleType = "hiresFix" | "upscaler" | "faceDetailer" | "saveIntermediate";
 
 /** An option added to the sampler (the "Addons" list) */
-export type AddonType = "freeU" | "controlNet" | "ipAdapter" | "layerDiffuse" | "rescaleCfg";
+export type AddonType =
+  | "freeU"
+  | "controlNet"
+  | "ipAdapter"
+  | "layerDiffuse"
+  | "rescaleCfg"
+  | "pag"
+  | "sag";
 
 export interface HiresFixSettings {
   scale: number;
@@ -18,6 +25,28 @@ export interface UpscalerSettings {
   scale: number;
 }
 
+/** FaceDetailer (ComfyUI-Impact-Pack): finds faces and samples them again at a larger size */
+export interface FaceDetailerSettings {
+  /** UltralyticsDetectorProvider model, e.g. bbox/face_yolov8m.pt */
+  detector: string;
+  /** SAM model for a finer mask; empty: none */
+  sam: string;
+  guideSize: number;
+  maxSize: number;
+  steps: number;
+  denoise: number;
+  /** Detection confidence */
+  threshold: number;
+  /** Pixels added around each detected box */
+  dilation: number;
+  /** Context around the face that is sampled with it */
+  cropFactor: number;
+  feather: number;
+  cycles: number;
+  /** Prompt for the faces; empty: the main prompt */
+  prompt: string;
+}
+
 export interface StepModule {
   id: string;
   type: StepModuleType;
@@ -25,12 +54,63 @@ export interface StepModule {
   expanded: boolean;
   hiresFix: HiresFixSettings;
   upscaler: UpscalerSettings;
+  faceDetailer: FaceDetailerSettings;
+}
+
+export interface FreeUSettings {
+  b1: number;
+  b2: number;
+  s1: number;
+  s2: number;
+}
+
+/** ControlNet: an image (optionally preprocessed) that guides the composition */
+export interface ControlNetSettings {
+  model: string;
+  image: InputImage | null;
+  /** comfyui_controlnet_aux's AIO_Preprocessor name, "none", or "canny" (ComfyUI's own node) */
+  preprocessor: string;
+  resolution: number;
+  strength: number;
+  start: number;
+  end: number;
+}
+
+/** IPAdapter (ComfyUI_IPAdapter_plus): an image used like a prompt */
+export interface IpAdapterSettings {
+  preset: string;
+  image: InputImage | null;
+  weight: number;
+  weightType: string;
+  start: number;
+  end: number;
+}
+
+/** LayerDiffuse (ComfyUI-layerdiffuse): a transparent background */
+export interface LayerDiffuseSettings {
+  config: string;
+  weight: number;
 }
 
 export interface Addon {
   id: string;
   type: AddonType;
   enabled: boolean;
+  expanded: boolean;
+  freeU: FreeUSettings;
+  rescaleCfg: { multiplier: number };
+  pag: { scale: number };
+  sag: { scale: number; blurSigma: number };
+  controlNet: ControlNetSettings;
+  ipAdapter: IpAdapterSettings;
+  layerDiffuse: LayerDiffuseSettings;
+}
+
+/** A prompt template: `{prompt}` is replaced by the prompt, otherwise the text is appended */
+export interface PromptStyle {
+  name: string;
+  prompt: string;
+  negativePrompt: string;
 }
 
 export interface InputImage {
@@ -63,6 +143,8 @@ export interface GenerationParams {
   negativePrompt: string;
   addons: Addon[];
   modules: StepModule[];
+  /** Styles applied to the prompts (copies, so an image's metadata holds them) */
+  styles: PromptStyle[];
   inputImage: InputImage | null;
 }
 

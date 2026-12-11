@@ -1,15 +1,18 @@
 import { useState } from "react";
 import {
   ADDON_LABELS,
+  createAddon,
   createStepModule,
-  newId,
   randomSeed,
+  REPEATABLE_ADDONS,
   SIZE_PRESETS,
   STEP_MODULE_LABELS,
   WORKFLOWS,
 } from "../defaults";
 import { ensureOption, type OptionLists } from "../lib/optionLists";
+import { OPTIONAL_NODES, type OptionalNode } from "../lib/comfy/nodes";
 import type {
+  Addon,
   AddonType,
   GenerationParams,
   ProjectKind,
@@ -18,7 +21,7 @@ import type {
 } from "../types";
 import { Card, FieldRow, IconButton, Menu, NumberBox, Panel, Select, Slider, Toggle } from "./Controls";
 import { Icon } from "./Icon";
-import { InputImageCard } from "./InputImageCard";
+import { ImageDrop, InputImageCard } from "./InputImageCard";
 
 interface Props {
   kind: ProjectKind;
@@ -91,8 +94,9 @@ function SamplerCard({ kind, params, lists, onChange }: Props) {
   const usedAddons = new Set(params.addons.map((a) => a.type));
   const [editAddons, setEditAddons] = useState(false);
 
-  const addAddon = (type: AddonType) =>
-    onChange({ addons: [...params.addons, { id: newId("addon"), type, enabled: true }] });
+  const addAddon = (type: AddonType) => onChange({ addons: [...params.addons, createAddon(type)] });
+  const updateAddon = (id: string, patch: Partial<Addon>) =>
+    onChange({ addons: params.addons.map((a) => (a.id === id ? { ...a, ...patch } : a)) });
 
   return (
     <Card>
@@ -183,28 +187,34 @@ function SamplerCard({ kind, params, lists, onChange }: Props) {
             trigger={(open) => <IconButton icon="plus" title="Add addon" onClick={open} />}
             items={(Object.keys(ADDON_LABELS) as AddonType[]).map((type) => ({
               label: ADDON_LABELS[type],
-              disabled: usedAddons.has(type),
+              disabled: usedAddons.has(type) && !REPEATABLE_ADDONS.includes(type),
               onSelect: () => addAddon(type),
             }))}
           />
         </div>
       </div>
       {params.addons.map((addon) => (
-        <div key={addon.id} className="addon-row">
-          <Toggle
-            checked={addon.enabled}
-            onChange={(enabled) =>
-              onChange({ addons: params.addons.map((a) => (a.id === addon.id ? { ...a, enabled } : a)) })
-            }
-          />
-          <span>{ADDON_LABELS[addon.type]}</span>
-          <span className="muted small">settings: planned</span>
-          {editAddons && (
-            <IconButton
-              icon="trash"
-              title="Remove"
-              onClick={() => onChange({ addons: params.addons.filter((a) => a.id !== addon.id) })}
-            />
+        <div key={addon.id} className="addon-block">
+          <div className="addon-row">
+            <Toggle checked={addon.enabled} onChange={(enabled) => updateAddon(addon.id, { enabled })} />
+            <span>{ADDON_LABELS[addon.type]}</span>
+            <span className="spacer" />
+            {editAddons ? (
+              <IconButton
+                icon="trash"
+                title="Remove"
+                onClick={() => onChange({ addons: params.addons.filter((a) => a.id !== addon.id) })}
+              />
+            ) : (
+              <IconButton
+                icon={addon.expanded ? "chevronUp" : "chevronDown"}
+                title={addon.expanded ? "Collapse" : "Expand"}
+                onClick={() => updateAddon(addon.id, { expanded: !addon.expanded })}
+              />
+            )}
+          </div>
+          {addon.expanded && !editAddons && (
+            <AddonSettings addon={addon} lists={lists} update={(patch) => updateAddon(addon.id, patch)} />
           )}
         </div>
       ))}
@@ -330,7 +340,202 @@ function ModuleSettings({
       </div>
     );
   }
-  return <div className="module-body muted small">Settings for this step are planned.</div>;
+  if (module.type === "faceDetailer") {
+    const s = module.faceDetailer;
+    const set = (patch: Partial<typeof s>) => update({ faceDetailer: { ...s, ...patch } });
+    return (
+      <div className="form-grid module-body">
+        <MissingNodes lists={lists} nodes={["FaceDetailer", "UltralyticsDetectorProvider"]} />
+        <FieldRow label="Detector">
+          <Select value={s.detector} options={ensureOption(lists.detectors, s.detector)} onChange={(detector) => set({ detector })} />
+        </FieldRow>
+        <FieldRow label="SAM">
+          <Select value={s.sam} options={ensureOption(lists.sams, s.sam)} onChange={(sam) => set({ sam })} />
+        </FieldRow>
+        <FieldRow label="Denoise">
+          <Slider value={s.denoise} min={0.01} max={1} step={0.01} onChange={(denoise) => set({ denoise })} />
+        </FieldRow>
+        <FieldRow label="Steps">
+          <NumberBox value={s.steps} min={1} max={150} onChange={(steps) => set({ steps })} />
+        </FieldRow>
+        <FieldRow label="Guide size">
+          <NumberBox value={s.guideSize} min={64} max={4096} step={8} onChange={(guideSize) => set({ guideSize })} />
+        </FieldRow>
+        <FieldRow label="Max size">
+          <NumberBox value={s.maxSize} min={64} max={4096} step={8} onChange={(maxSize) => set({ maxSize })} />
+        </FieldRow>
+        <FieldRow label="Threshold">
+          <Slider value={s.threshold} min={0} max={1} step={0.01} onChange={(threshold) => set({ threshold })} />
+        </FieldRow>
+        <FieldRow label="Dilation">
+          <NumberBox value={s.dilation} min={-512} max={512} onChange={(dilation) => set({ dilation })} />
+        </FieldRow>
+        <FieldRow label="Crop factor">
+          <NumberBox value={s.cropFactor} min={1} max={10} step={0.1} decimals={1} onChange={(cropFactor) => set({ cropFactor })} />
+        </FieldRow>
+        <FieldRow label="Feather">
+          <NumberBox value={s.feather} min={0} max={100} onChange={(feather) => set({ feather })} />
+        </FieldRow>
+        <FieldRow label="Cycles">
+          <NumberBox value={s.cycles} min={1} max={10} onChange={(cycles) => set({ cycles })} />
+        </FieldRow>
+        <label className="field-label">Face prompt (empty: the main prompt)</label>
+        <textarea
+          className="text-input small-textarea"
+          rows={2}
+          value={s.prompt}
+          spellCheck={false}
+          onChange={(e) => set({ prompt: e.target.value })}
+        />
+      </div>
+    );
+  }
+  return <div className="module-body muted small">Saves the image at this point as a separate file.</div>;
+}
+
+/** A note when ComfyUI lacks the custom nodes a setting needs */
+function MissingNodes({ lists, nodes }: { lists: OptionLists; nodes: OptionalNode[] }) {
+  const missing = lists.nodes ? nodes.filter((n) => !lists.nodes![n]) : [];
+  if (missing.length === 0) return null;
+  return (
+    <div className="addon-note warning">
+      This ComfyUI lacks {missing.map((n) => OPTIONAL_NODES[n]).join(", ")}. Run the backend setup again.
+    </div>
+  );
+}
+
+function AddonSettings({
+  addon,
+  lists,
+  update,
+}: {
+  addon: Addon;
+  lists: OptionLists;
+  update: (patch: Partial<Addon>) => void;
+}) {
+  switch (addon.type) {
+    case "freeU": {
+      const s = addon.freeU;
+      const set = (patch: Partial<typeof s>) => update({ freeU: { ...s, ...patch } });
+      return (
+        <div className="form-grid addon-body">
+          {(["b1", "b2", "s1", "s2"] as const).map((k) => (
+            <FieldRow key={k} label={k.toUpperCase()}>
+              <NumberBox value={s[k]} min={0} max={10} step={0.01} decimals={2} onChange={(v) => set({ [k]: v })} />
+            </FieldRow>
+          ))}
+          <div className="addon-note">SD 1.5: B1 1.5, B2 1.6, S1 0.9, S2 0.2. SDXL: B1 1.3, B2 1.4, S1 0.9, S2 0.2.</div>
+        </div>
+      );
+    }
+    case "rescaleCfg":
+      return (
+        <div className="form-grid addon-body">
+          <FieldRow label="Multiplier">
+            <Slider
+              value={addon.rescaleCfg.multiplier}
+              min={0}
+              max={1}
+              step={0.01}
+              onChange={(multiplier) => update({ rescaleCfg: { multiplier } })}
+            />
+          </FieldRow>
+          <div className="addon-note">For v-prediction models; lowers the over-saturation of a high CFG.</div>
+        </div>
+      );
+    case "pag":
+      return (
+        <div className="form-grid addon-body">
+          <FieldRow label="Scale">
+            <NumberBox value={addon.pag.scale} min={0} max={100} step={0.1} decimals={2} onChange={(scale) => update({ pag: { scale } })} />
+          </FieldRow>
+        </div>
+      );
+    case "sag":
+      return (
+        <div className="form-grid addon-body">
+          <FieldRow label="Scale">
+            <NumberBox value={addon.sag.scale} min={-2} max={5} step={0.05} decimals={2} onChange={(scale) => update({ sag: { ...addon.sag, scale } })} />
+          </FieldRow>
+          <FieldRow label="Blur sigma">
+            <NumberBox value={addon.sag.blurSigma} min={0} max={10} step={0.1} decimals={1} onChange={(blurSigma) => update({ sag: { ...addon.sag, blurSigma } })} />
+          </FieldRow>
+        </div>
+      );
+    case "controlNet": {
+      const s = addon.controlNet;
+      const set = (patch: Partial<typeof s>) => update({ controlNet: { ...s, ...patch } });
+      const needsAux = s.preprocessor !== "none" && s.preprocessor !== "canny";
+      return (
+        <div className="form-grid addon-body">
+          <FieldRow label="Model">
+            <Select value={s.model} options={ensureOption(lists.controlNets, s.model)} placeholder="" onChange={(model) => set({ model })} />
+          </FieldRow>
+          <ImageDrop compact image={s.image} onChange={(image) => set({ image })} />
+          <FieldRow label="Preprocess">
+            <Select value={s.preprocessor} options={ensureOption(lists.preprocessors, s.preprocessor)} onChange={(preprocessor) => set({ preprocessor })} />
+          </FieldRow>
+          {needsAux && <MissingNodes lists={lists} nodes={["AIO_Preprocessor"]} />}
+          {needsAux && (
+            <FieldRow label="Resolution">
+              <NumberBox value={s.resolution} min={64} max={2048} step={64} onChange={(resolution) => set({ resolution })} />
+            </FieldRow>
+          )}
+          <FieldRow label="Strength">
+            <Slider value={s.strength} min={0} max={2} step={0.01} onChange={(strength) => set({ strength })} />
+          </FieldRow>
+          <FieldRow label="Start">
+            <Slider value={s.start} min={0} max={1} step={0.01} onChange={(start) => set({ start })} />
+          </FieldRow>
+          <FieldRow label="End">
+            <Slider value={s.end} min={0} max={1} step={0.01} onChange={(end) => set({ end })} />
+          </FieldRow>
+        </div>
+      );
+    }
+    case "ipAdapter": {
+      const s = addon.ipAdapter;
+      const set = (patch: Partial<typeof s>) => update({ ipAdapter: { ...s, ...patch } });
+      return (
+        <div className="form-grid addon-body">
+          <MissingNodes lists={lists} nodes={["IPAdapterAdvanced"]} />
+          <ImageDrop compact image={s.image} onChange={(image) => set({ image })} />
+          <FieldRow label="Preset">
+            <Select value={s.preset} options={ensureOption(lists.ipAdapterPresets, s.preset)} onChange={(preset) => set({ preset })} />
+          </FieldRow>
+          <FieldRow label="Weight">
+            <Slider value={s.weight} min={-1} max={3} step={0.05} onChange={(weight) => set({ weight })} />
+          </FieldRow>
+          <FieldRow label="Weight type">
+            <Select value={s.weightType} options={ensureOption(lists.ipAdapterWeightTypes, s.weightType)} onChange={(weightType) => set({ weightType })} />
+          </FieldRow>
+          <FieldRow label="Start">
+            <Slider value={s.start} min={0} max={1} step={0.01} onChange={(start) => set({ start })} />
+          </FieldRow>
+          <FieldRow label="End">
+            <Slider value={s.end} min={0} max={1} step={0.01} onChange={(end) => set({ end })} />
+          </FieldRow>
+          <div className="addon-note">The preset picks the IPAdapter and CLIP Vision files by name (ipadapter and clip_vision folders).</div>
+        </div>
+      );
+    }
+    case "layerDiffuse": {
+      const s = addon.layerDiffuse;
+      const set = (patch: Partial<typeof s>) => update({ layerDiffuse: { ...s, ...patch } });
+      return (
+        <div className="form-grid addon-body">
+          <MissingNodes lists={lists} nodes={["LayeredDiffusionApply"]} />
+          <FieldRow label="Model">
+            <Select value={s.config} options={ensureOption(lists.layerDiffuseConfigs, s.config)} onChange={(config) => set({ config })} />
+          </FieldRow>
+          <FieldRow label="Weight">
+            <Slider value={s.weight} min={-1} max={3} step={0.05} onChange={(weight) => set({ weight })} />
+          </FieldRow>
+          <div className="addon-note">Its model is downloaded from Hugging Face the first time it is used.</div>
+        </div>
+      );
+    }
+  }
 }
 
 function SeedCard({ params, onChange }: Pick<Props, "params" | "onChange">) {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultParams, createStepModule } from "../../../defaults";
-import type { GenerationParams } from "../../../types";
+import { createAddon, createDefaultParams, createStepModule } from "../../../defaults";
+import type { Addon, AddonType, GenerationParams } from "../../../types";
 import type { ComfyPrompt } from "../client";
-import { buildWorkflow, WorkflowError } from "../workflow";
+import { applyStyle, applyStyles, buildWorkflow, WorkflowError } from "../workflow";
 
 function params(patch: Partial<GenerationParams> = {}): GenerationParams {
   return { ...createDefaultParams("textToImage"), model: "sdxl.safetensors", prompt: "a cat", ...patch };
@@ -135,15 +135,15 @@ describe("buildWorkflow", () => {
     expect(single(prompt, "ImageScale")[1].inputs).toMatchObject({ width: 1024, height: 1024 });
   });
 
-  it("skips disabled steps and reports unsupported ones", () => {
-    const face = { ...createStepModule("faceDetailer"), enabled: true };
+  it("skips disabled steps", () => {
     const { prompt, skippedSteps } = buildWorkflow({
       kind: "textToImage",
-      params: params({ modules: [createStepModule("hiresFix"), face] }),
+      params: params({ modules: [createStepModule("hiresFix"), createStepModule("faceDetailer")] }),
       seed: 1,
     });
     expect(byClass(prompt, "KSampler")).toHaveLength(1);
-    expect(skippedSteps).toEqual(["faceDetailer"]);
+    expect(byClass(prompt, "FaceDetailer")).toHaveLength(0);
+    expect(skippedSteps).toEqual([]);
   });
 
   it("requires a model and, for image to image, an input image", () => {
@@ -200,5 +200,163 @@ describe("buildWorkflow with prompt syntax", () => {
   it("uses names as written when the LoRA list is not known", () => {
     const { prompt } = buildWorkflow({ kind: "textToImage", params: params({ modules: [], prompt: "<lora:x>" }), seed: 1 });
     expect(single(prompt, "LoraLoader")[1].inputs.lora_name).toBe("x");
+  });
+});
+
+const image = { name: "hint.png", url: "data:", width: 8, height: 8 };
+
+function addon(type: AddonType, patch: Partial<Addon> = {}): Addon {
+  return { ...createAddon(type), ...patch };
+}
+
+const linkTo = (value: unknown) => (value as [string, number])[0];
+
+describe("addons", () => {
+  it("chains model patches in the list order and uses the patched model everywhere", () => {
+    const { prompt } = buildWorkflow({
+      kind: "textToImage",
+      params: params({
+        addons: [addon("freeU"), addon("rescaleCfg"), addon("pag"), addon("sag"), addon("freeU", { enabled: false })],
+      }),
+      seed: 1,
+    });
+    expectLinksValid(prompt);
+    const [freeUId, freeU] = single(prompt, "FreeU_V2");
+    expect(freeU.inputs).toMatchObject({ b1: 1.3, b2: 1.4, s1: 0.9, s2: 0.2 });
+    const [rescaleId, rescale] = single(prompt, "RescaleCFG");
+    expect(linkTo(rescale.inputs.model)).toBe(freeUId);
+    const [pagId, pag] = single(prompt, "PerturbedAttentionGuidance");
+    expect(linkTo(pag.inputs.model)).toBe(rescaleId);
+    const [sagId, sag] = single(prompt, "SelfAttentionGuidance");
+    expect(linkTo(sag.inputs.model)).toBe(pagId);
+    expect(sag.inputs).toMatchObject({ scale: 0.5, blur_sigma: 2 });
+    expect(linkTo(single(prompt, "KSampler")[1].inputs.model)).toBe(sagId);
+  });
+
+  it("applies ControlNets to the conditioning, with a preprocessor when asked", () => {
+    const cn1 = addon("controlNet", { controlNet: { ...createAddon("controlNet").controlNet, model: "depth.safetensors", image, preprocessor: "DepthAnythingPreprocessor" } });
+    const cn2 = addon("controlNet", { controlNet: { ...createAddon("controlNet").controlNet, model: "canny.safetensors", image, preprocessor: "canny", strength: 0.6 } });
+    const { prompt } = buildWorkflow({
+      kind: "textToImage",
+      params: params({ addons: [cn1, cn2], modules: [{ ...createStepModule("hiresFix"), enabled: true }] }),
+      seed: 1,
+      addonImages: { [cn1.id]: "latent-studio/a.png", [cn2.id]: "b.png [output]" },
+    });
+    expectLinksValid(prompt);
+    const applies = byClass(prompt, "ControlNetApplyAdvanced");
+    expect(applies).toHaveLength(2);
+    const [firstId] = applies[0];
+    const [secondId, second] = applies[1];
+    expect(linkTo(second.inputs.positive)).toBe(firstId);
+    expect(second.inputs.strength).toBe(0.6);
+    expect(single(prompt, "AIO_Preprocessor")[1].inputs).toMatchObject({ preprocessor: "DepthAnythingPreprocessor", resolution: 512 });
+    single(prompt, "Canny");
+    expect(byClass(prompt, "LoadImage").map(([, n]) => n.inputs.image)).toEqual(["latent-studio/a.png", "b.png [output]"]);
+    // Both samplers (base and HiresFix) use the ControlNet conditioning
+    for (const [, sampler] of byClass(prompt, "KSampler")) {
+      expect(sampler.inputs.positive).toEqual([secondId, 0]);
+      expect(sampler.inputs.negative).toEqual([secondId, 1]);
+    }
+  });
+
+  it("adds IPAdapter after the loader preset", () => {
+    const ip = addon("ipAdapter", { ipAdapter: { ...createAddon("ipAdapter").ipAdapter, image, weight: 0.8 } });
+    const { prompt } = buildWorkflow({ kind: "textToImage", params: params({ addons: [ip] }), seed: 1, addonImages: { [ip.id]: "x.png" } });
+    expectLinksValid(prompt);
+    const [loaderId, loader] = single(prompt, "IPAdapterUnifiedLoader");
+    expect(loader.inputs.preset).toBe("PLUS (high strength)");
+    const [ipId, adv] = single(prompt, "IPAdapterAdvanced");
+    expect(adv.inputs).toMatchObject({ ipadapter: [loaderId, 1], model: [loaderId, 0], weight: 0.8, weight_type: "linear" });
+    expect(linkTo(single(prompt, "KSampler")[1].inputs.model)).toBe(ipId);
+  });
+
+  it("asks for images and for custom nodes that ComfyUI lacks", () => {
+    const ip = addon("ipAdapter");
+    expect(() => buildWorkflow({ kind: "textToImage", params: params({ addons: [ip] }), seed: 1 })).toThrow(/select an image/);
+    const nodes = { AIO_Preprocessor: true, IPAdapterAdvanced: false, FaceDetailer: true, UltralyticsDetectorProvider: true, LayeredDiffusionApply: true };
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: params({ addons: [ip] }), seed: 1, nodes, addonImages: { [ip.id]: "x.png" } }),
+    ).toThrow(/ComfyUI_IPAdapter_plus/);
+    const cn = addon("controlNet", { controlNet: { ...createAddon("controlNet").controlNet, image } });
+    expect(() => buildWorkflow({ kind: "textToImage", params: params({ addons: [cn] }), seed: 1, addonImages: { [cn.id]: "x" } })).toThrow(
+      /ControlNet model/,
+    );
+  });
+
+  it("decodes Layer Diffuse transparency at the end, or warns when an image step comes last", () => {
+    const ld = addon("layerDiffuse");
+    const built = buildWorkflow({ kind: "textToImage", params: params({ addons: [ld, addon("freeU")] }), seed: 1 });
+    expectLinksValid(built.prompt);
+    const [applyId, apply] = single(built.prompt, "LayeredDiffusionApply");
+    expect(linkTo(apply.inputs.model)).toBe(single(built.prompt, "FreeU_V2")[0]);
+    expect(linkTo(single(built.prompt, "KSampler")[1].inputs.model)).toBe(applyId);
+    const [decodeId, decode] = single(built.prompt, "LayeredDiffusionDecodeRGBA");
+    expect(decode.inputs.sd_version).toBe("SDXL");
+    expect(linkTo(built.prompt[built.outputNodeId].inputs.images)).toBe(decodeId);
+
+    const upscaled = buildWorkflow({
+      kind: "textToImage",
+      params: params({ addons: [ld], modules: [{ ...createStepModule("upscaler"), enabled: true }] }),
+      seed: 1,
+    });
+    expect(byClass(upscaled.prompt, "LayeredDiffusionDecodeRGBA")).toHaveLength(0);
+    expect(upscaled.warnings.join()).toMatch(/not transparent/);
+  });
+});
+
+describe("FaceDetailer", () => {
+  it("details the image with the detector, the model and the prompt without ControlNet", () => {
+    const face = { ...createStepModule("faceDetailer"), enabled: true };
+    face.faceDetailer = { ...face.faceDetailer, sam: "sam_vit_b.pth", prompt: "smiling face" };
+    const cn = addon("controlNet", { controlNet: { ...createAddon("controlNet").controlNet, model: "c.safetensors", image } });
+    const { prompt, nodeLabels } = buildWorkflow({
+      kind: "textToImage",
+      params: params({ modules: [face, { ...createStepModule("upscaler"), enabled: true }], addons: [cn] }),
+      seed: 7,
+      addonImages: { [cn.id]: "x.png" },
+    });
+    expectLinksValid(prompt);
+    const [detectorId] = single(prompt, "UltralyticsDetectorProvider");
+    const [samId] = single(prompt, "SAMLoader");
+    const [faceId, node] = single(prompt, "FaceDetailer");
+    expect(node.inputs).toMatchObject({ bbox_detector: [detectorId, 0], sam_model_opt: [samId, 0], seed: 7, denoise: 0.4, guide_size: 512 });
+    const facePrompt = byClass(prompt, "CLIPTextEncode").find(([, n]) => n.inputs.text === "smiling face");
+    expect(facePrompt).toBeDefined();
+    expect(linkTo(node.inputs.positive)).toBe(facePrompt![0]);
+    expect(prompt[linkTo(node.inputs.negative)].class_type).toBe("CLIPTextEncode");
+    expect(linkTo(node.inputs.image)).toBe(single(prompt, "VAEDecode")[0]);
+    // The upscaler after it works on its image
+    expect(linkTo(single(prompt, "ImageUpscaleWithModel")[1].inputs.image)).toBe(faceId);
+    expect(nodeLabels[faceId]).toBe("FaceDetailer");
+  });
+});
+
+describe("styles", () => {
+  it("replaces {prompt} or appends", () => {
+    expect(applyStyle("{prompt}, cinematic", "a cat")).toBe("a cat, cinematic");
+    expect(applyStyle("watercolor", "a cat")).toBe("a cat, watercolor");
+    expect(applyStyle("watercolor", "")).toBe("watercolor");
+    expect(applyStyle("", "a cat")).toBe("a cat");
+    expect(
+      applyStyles(
+        [
+          { name: "a", prompt: "photo of {prompt}", negativePrompt: "cartoon" },
+          { name: "b", prompt: "{prompt}, 35mm", negativePrompt: "{prompt}, blurry" },
+        ],
+        "a cat",
+        "lowres",
+      ),
+    ).toEqual({ prompt: "photo of a cat, 35mm", negativePrompt: "lowres, cartoon, blurry" });
+  });
+
+  it("are applied before LoRA tags are read", () => {
+    const { prompt } = buildWorkflow({
+      kind: "textToImage",
+      params: params({ prompt: "a cat", styles: [{ name: "s", prompt: "{prompt} <lora:detail:0.5>", negativePrompt: "" }] }),
+      seed: 1,
+      loras: ["detail.safetensors"],
+    });
+    expect(single(prompt, "LoraLoader")[1].inputs.strength_model).toBe(0.5);
+    expect(byClass(prompt, "CLIPTextEncode").map(([, n]) => n.inputs.text)).toContain("a cat");
   });
 });

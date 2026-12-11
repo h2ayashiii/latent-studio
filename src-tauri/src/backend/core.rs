@@ -267,6 +267,7 @@ impl Backend {
             venv_volume: venv,
             comfyui_version: saved.settings.comfyui_version.clone(),
             torch: saved.settings.torch,
+            custom_nodes: plan::custom_nodes_fingerprint(),
         });
         saved.save(&self.data_dir)?;
 

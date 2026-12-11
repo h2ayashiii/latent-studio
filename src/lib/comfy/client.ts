@@ -50,6 +50,15 @@ export class ComfyHttpError extends Error {
   }
 }
 
+function comboOf(info: NodeInfo | undefined, inputName: string): string[] {
+  const spec = info?.input.required?.[inputName] ?? info?.input.optional?.[inputName];
+  if (!spec) return [];
+  // Old format: [["a", "b"], {...}]. New format: ["COMBO", { options: ["a", "b"] }]
+  if (Array.isArray(spec[0])) return spec[0] as string[];
+  const options = (spec[1] as { options?: unknown } | undefined)?.options;
+  return Array.isArray(options) ? (options as string[]) : [];
+}
+
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
 
@@ -136,13 +145,16 @@ export class ComfyClient {
 
   /** The options of a combo input, e.g. ("CheckpointLoaderSimple", "ckpt_name") → checkpoint file names */
   async comboOptions(nodeClass: string, inputName: string): Promise<string[]> {
-    const info = (await this.objectInfo(nodeClass))[nodeClass];
-    const spec = info?.input.required?.[inputName] ?? info?.input.optional?.[inputName];
-    if (!spec) return [];
-    // Old format: [["a", "b"], {...}]. New format: ["COMBO", { options: ["a", "b"] }]
-    if (Array.isArray(spec[0])) return spec[0] as string[];
-    const options = (spec[1] as { options?: unknown } | undefined)?.options;
-    return Array.isArray(options) ? (options as string[]) : [];
+    return comboOf((await this.objectInfo(nodeClass))[nodeClass], inputName);
+  }
+
+  /** Whether ComfyUI has a node (custom nodes may be missing), with the options of some of its inputs */
+  async nodeCombos(nodeClass: string, inputNames: string[]): Promise<{ present: boolean; combos: Record<string, string[]> }> {
+    const info = (await this.objectInfo(nodeClass).catch(() => ({}) as Record<string, NodeInfo>))[nodeClass];
+    return {
+      present: !!info,
+      combos: Object.fromEntries(inputNames.map((name) => [name, comboOf(info, name)])),
+    };
   }
 
   /** Embedding names (without extension), as `embedding:NAME` takes them */

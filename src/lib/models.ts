@@ -79,6 +79,9 @@ export const KIND_LABELS: Record<string, string> = {
   latent_upscale_models: "Latent upscalers",
   photomaker: "PhotoMaker",
   model_patches: "Model patches",
+  ipadapter: "IP-Adapter",
+  ultralytics: "Detectors (Ultralytics)",
+  sams: "SAM",
 };
 
 export function kindLabel(kind: string) {

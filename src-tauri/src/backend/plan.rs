@@ -97,6 +97,22 @@ echo "== PyTorch ($TORCH_INDEX)"
 /venv/bin/python -m pip install torch torchvision torchaudio --index-url "$TORCH_INDEX"
 echo "== ComfyUI requirements"
 /venv/bin/python -m pip install -r /app/requirements.txt
+mkdir -p /app/custom_nodes
+echo "$CUSTOM_NODES" | while read -r name url commit; do
+  [ -n "$name" ] || continue
+  dir="/app/custom_nodes/$name"
+  echo "== Custom node $name ($commit)"
+  if [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" != "$commit" ]; then
+    rm -rf "$dir"
+    git init -q "$dir"
+    git -C "$dir" remote add origin "$url"
+    git -C "$dir" fetch -q --depth 1 origin "$commit"
+    git -C "$dir" checkout -q FETCH_HEAD
+  fi
+  if [ -f "$dir/requirements.txt" ]; then
+    /venv/bin/python -m pip install -r "$dir/requirements.txt"
+  fi
+done
 echo "== Done"
 "#;
 
@@ -135,6 +151,7 @@ pub fn setup_args(settings: &BackendSettings, tag: &str) -> Vec<String> {
         ("COMFYUI_VERSION", settings.comfyui_version.as_str()),
         ("COMFYUI_REPOSITORY", COMFYUI_REPOSITORY),
         ("TORCH_INDEX", settings.torch.index_url()),
+        ("CUSTOM_NODES", custom_nodes_spec().as_str()),
     ] {
         args.push("-e".into());
         args.push(format!("{key}={value}"));
@@ -241,6 +258,9 @@ pub fn model_folders(layout: ModelLayout) -> &'static [(&'static str, &'static [
             ("hypernetworks", &["Hypernetwork"]),
             ("diffusion_models", &["DiffusionModels"]),
             ("style_models", &["StyleModels"]),
+            ("ipadapter", &["IpAdapter", "IpAdapters15", "IpAdaptersXl"]),
+            ("ultralytics", &["Ultralytics"]),
+            ("sams", &["Sams"]),
         ],
         // ComfyUI's own models folder
         ModelLayout::Comfyui => &[
@@ -262,8 +282,64 @@ pub fn model_folders(layout: ModelLayout) -> &'static [(&'static str, &'static [
             ("style_models", &["style_models"]),
             ("photomaker", &["photomaker"]),
             ("model_patches", &["model_patches"]),
+            ("ipadapter", &["ipadapter"]),
+            ("ultralytics", &["ultralytics"]),
+            ("sams", &["sams"]),
         ],
     }
+}
+
+/// Folders that only ComfyUI needs to be told about: Impact Subpack lists `bbox/` and `segm/` models
+/// from these keys. The model browser does not scan them, as they are inside `ultralytics`.
+fn config_only_folders(layout: ModelLayout) -> &'static [(&'static str, &'static str)] {
+    match layout {
+        ModelLayout::StabilityMatrix => &[("ultralytics_bbox", "Ultralytics/bbox"), ("ultralytics_segm", "Ultralytics/segm")],
+        ModelLayout::Comfyui => &[
+            ("ultralytics_bbox", "ultralytics/bbox"),
+            ("ultralytics_segm", "ultralytics/segm"),
+            ("layer_model", "layer_model"),
+        ],
+    }
+}
+
+/// Custom nodes the setup installs: folder name, repository, commit. Pinned, so a setup gets the
+/// versions the app was checked with. Their own licenses apply; the app only uses their nodes.
+pub const CUSTOM_NODES: &[(&str, &str, &str)] = &[
+    (
+        "comfyui_controlnet_aux",
+        "https://github.com/Fannovel16/comfyui_controlnet_aux",
+        "c2655d2970d810d8a3d71deed204cdf416b66132",
+    ),
+    (
+        "ComfyUI_IPAdapter_plus",
+        "https://github.com/cubiq/ComfyUI_IPAdapter_plus",
+        "a0f451a5113cf9becb0847b92884cb10cbdec0ef",
+    ),
+    (
+        "ComfyUI-Impact-Pack",
+        "https://github.com/ltdrdata/ComfyUI-Impact-Pack",
+        "18ca64f861968d805aadb918fb6fc46c4ea653c5",
+    ),
+    (
+        "ComfyUI-Impact-Subpack",
+        "https://github.com/ltdrdata/ComfyUI-Impact-Subpack",
+        "b4bf952cde06df01eb3deff27d6dc6a9fc9d464a",
+    ),
+    (
+        "ComfyUI-layerdiffuse",
+        "https://github.com/huchenlei/ComfyUI-layerdiffuse",
+        "b4f6a9e024064a4489f774a8b91049ce0b606ea3",
+    ),
+];
+
+/// `name url commit` per line, for the setup script
+pub fn custom_nodes_spec() -> String {
+    CUSTOM_NODES.iter().map(|(name, url, commit)| format!("{name} {url} {commit}\n")).collect()
+}
+
+/// Changes when the list of custom nodes changes, so the setup runs again
+pub fn custom_nodes_fingerprint() -> String {
+    format!("{:016x}", fnv1a64(custom_nodes_spec().as_bytes()))
 }
 
 /// `extra_model_paths.yaml` for the models folder mounted at /models
@@ -278,6 +354,9 @@ pub fn extra_model_paths(layout: ModelLayout) -> String {
                 yaml.push_str(&format!("        {folder}\n"));
             }
         }
+    }
+    for (name, folder) in config_only_folders(layout) {
+        yaml.push_str(&format!("    {name}: {folder}\n"));
     }
     yaml
 }
@@ -383,6 +462,7 @@ mod tests {
         assert!(line.contains("-e COMFYUI_VERSION=v0.48.1"));
         assert!(line.contains("-e TORCH_INDEX=https://download.pytorch.org/whl/cu130"));
         assert!(line.contains("-v latent-studio-pipcache:/pipcache"));
+        assert!(line.contains("-e CUSTOM_NODES=comfyui_controlnet_aux https://github.com/Fannovel16/comfyui_controlnet_aux c2655d2"));
         assert_eq!(args[args.len() - 3..args.len() - 1], ["bash".to_string(), "-c".to_string()]);
         assert_eq!(args.last().unwrap(), SETUP_SCRIPT);
     }
@@ -402,6 +482,20 @@ mod tests {
         let yaml = extra_model_paths(ModelLayout::Comfyui);
         assert!(yaml.contains("    checkpoints: checkpoints\n"));
         assert!(yaml.contains("    diffusion_models: |\n        diffusion_models\n        unet\n"));
+        assert!(yaml.contains("    ultralytics_bbox: ultralytics/bbox\n"));
+        let yaml = extra_model_paths(ModelLayout::StabilityMatrix);
+        assert!(yaml.contains("    ipadapter: |\n        IpAdapter\n        IpAdapters15\n        IpAdaptersXl\n"));
+        assert!(yaml.contains("    ultralytics_segm: Ultralytics/segm\n"));
+    }
+
+    #[test]
+    fn custom_nodes_are_pinned() {
+        for (name, url, commit) in CUSTOM_NODES {
+            assert!(!name.contains(' ') && url.starts_with("https://github.com/"));
+            assert_eq!(commit.len(), 40);
+        }
+        assert_eq!(custom_nodes_spec().lines().count(), CUSTOM_NODES.len());
+        assert_eq!(custom_nodes_fingerprint().len(), 16);
     }
 
     #[test]

@@ -1,4 +1,6 @@
-import type { GenerationParams, ProjectKind, StepModule } from "../../types";
+import type { Addon, GenerationParams, PromptStyle, ProjectKind, StepModule } from "../../types";
+import { ADDON_LABELS } from "../../defaults";
+import { OPTIONAL_NODES, type OptionalNode } from "./nodes";
 import { embeddingExists, parsePrompt, resolveModelName } from "../prompt/parse";
 import type { ComfyPrompt } from "./client";
 
@@ -35,6 +37,10 @@ export interface WorkflowRequest {
   loras?: string[];
   /** Embedding names ComfyUI has, to warn about missing ones */
   embeddings?: string[];
+  /** Uploaded images of addons (ControlNet, IPAdapter) as LoadImage takes them, by addon id */
+  addonImages?: Record<string, string>;
+  /** Custom nodes ComfyUI has. Without it all are assumed to be there. */
+  nodes?: Record<OptionalNode, boolean>;
 }
 
 export interface BuiltWorkflow {
@@ -60,6 +66,31 @@ export class WorkflowError extends Error {
 }
 
 const LATENT_UPSCALER = "latent";
+/** ControlNet preprocessor that uses ComfyUI's own Canny node */
+export const CANNY_PREPROCESSOR = "canny";
+
+/** A style's prompt: `{prompt}` is replaced, otherwise the style is appended */
+export function applyStyle(template: string, prompt: string): string {
+  const t = template.trim();
+  if (!t) return prompt;
+  if (t.includes("{prompt}")) return t.split("{prompt}").join(prompt);
+  return prompt.trim() ? `${prompt.trimEnd()}, ${t}` : t;
+}
+
+export function applyStyles(styles: PromptStyle[], prompt: string, negativePrompt: string) {
+  let positive = prompt;
+  let negative = negativePrompt;
+  for (const style of styles) {
+    positive = applyStyle(style.prompt, positive);
+    negative = applyStyle(style.negativePrompt, negative);
+  }
+  return { prompt: positive, negativePrompt: negative };
+}
+
+/** Addons that need an image */
+export function addonImage(addon: Addon) {
+  return addon.type === "controlNet" ? addon.controlNet.image : addon.type === "ipAdapter" ? addon.ipAdapter.image : null;
+}
 const IMAGE_SCALE_METHOD = "lanczos";
 const LATENT_SCALE_METHOD = "bilinear";
 
@@ -82,9 +113,19 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
   const skippedSteps: StepModule["type"][] = [];
   const warnings: string[] = [];
 
-  // Prompt syntax: LoRA tags and comments
-  const positivePrompt = parsePrompt(params.prompt);
-  const negativePrompt = parsePrompt(params.negativePrompt);
+  const requireNode = (node: OptionalNode, feature: string) => {
+    if (request.nodes && !request.nodes[node]) {
+      throw new WorkflowError(
+        `${feature} needs the custom node ${OPTIONAL_NODES[node]}, which this ComfyUI does not have. Run the backend setup again, or install it in your ComfyUI.`,
+      );
+    }
+  };
+  const addons = (params.addons ?? []).filter((a) => a.enabled);
+
+  // Styles, then the prompt syntax: LoRA tags and comments
+  const styled = applyStyles(params.styles ?? [], params.prompt, params.negativePrompt);
+  const positivePrompt = parsePrompt(styled.prompt);
+  const negativePrompt = parsePrompt(styled.negativePrompt);
   const errors = [...positivePrompt.issues, ...negativePrompt.issues].filter((i) => i.severity === "error");
   if (errors.length > 0) throw new WorkflowError(errors.map((e) => e.message).join("\n"));
   warnings.push(...[...positivePrompt.issues, ...negativePrompt.issues].map((i) => i.message));
@@ -124,8 +165,108 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     clip = out(g.add("CLIPSetLastLayer", { clip, stop_at_clip_layer: -params.clipSkip }, "CLIP Skip"));
   }
 
-  const positive = out(g.add("CLIPTextEncode", { text: positivePrompt.text, clip }, "Prompt"));
-  const negative = out(g.add("CLIPTextEncode", { text: negativePrompt.text, clip }, "Negative Prompt"));
+  const basePositive = out(g.add("CLIPTextEncode", { text: positivePrompt.text, clip }, "Prompt"));
+  const baseNegative = out(g.add("CLIPTextEncode", { text: negativePrompt.text, clip }, "Negative Prompt"));
+  let positive = basePositive;
+  let negative = baseNegative;
+
+  const addonImageNode = (addon: Addon, label: string): Link => {
+    const name = request.addonImages?.[addon.id];
+    if (!name) throw new WorkflowError(`${label}: select an image`);
+    return out(g.add("LoadImage", { image: name }, `${label} Image`));
+  };
+
+  // Addons, in the order of the list: model patches and conditioning
+  let layerDiffuse: Addon["layerDiffuse"] | null = null;
+  for (const addon of addons) {
+    const label = ADDON_LABELS[addon.type];
+    switch (addon.type) {
+      case "freeU": {
+        const { b1, b2, s1, s2 } = addon.freeU;
+        model = out(g.add("FreeU_V2", { model, b1, b2, s1, s2 }, label));
+        break;
+      }
+      case "rescaleCfg":
+        model = out(g.add("RescaleCFG", { model, multiplier: addon.rescaleCfg.multiplier }, label));
+        break;
+      case "pag":
+        model = out(g.add("PerturbedAttentionGuidance", { model, scale: addon.pag.scale }, label));
+        break;
+      case "sag":
+        model = out(
+          g.add("SelfAttentionGuidance", { model, scale: addon.sag.scale, blur_sigma: addon.sag.blurSigma }, label),
+        );
+        break;
+      case "ipAdapter": {
+        requireNode("IPAdapterAdvanced", label);
+        const s = addon.ipAdapter;
+        const loader = g.add("IPAdapterUnifiedLoader", { model, preset: s.preset }, `${label} Loader`);
+        model = out(
+          g.add(
+            "IPAdapterAdvanced",
+            {
+              model: out(loader, 0),
+              ipadapter: out(loader, 1),
+              image: addonImageNode(addon, label),
+              weight: s.weight,
+              weight_type: s.weightType,
+              combine_embeds: "concat",
+              start_at: s.start,
+              end_at: s.end,
+              embeds_scaling: "V only",
+            },
+            label,
+          ),
+        );
+        break;
+      }
+      case "controlNet": {
+        const s = addon.controlNet;
+        if (!s.model) throw new WorkflowError(`${label}: select a ControlNet model`);
+        let hint = addonImageNode(addon, label);
+        if (s.preprocessor === CANNY_PREPROCESSOR) {
+          hint = out(g.add("Canny", { image: hint, low_threshold: 0.4, high_threshold: 0.8 }, `${label} Canny`));
+        } else if (s.preprocessor && s.preprocessor !== "none") {
+          requireNode("AIO_Preprocessor", `${label} preprocessor`);
+          const id = g.add(
+            "AIO_Preprocessor",
+            { image: hint, preprocessor: s.preprocessor, resolution: s.resolution },
+            `${label} Preprocessor`,
+          );
+          nodeLabels[id] = `${label} Preprocessor`;
+          hint = out(id);
+        }
+        const loader = g.add("ControlNetLoader", { control_net_name: s.model });
+        const applied = g.add(
+          "ControlNetApplyAdvanced",
+          {
+            positive,
+            negative,
+            control_net: out(loader),
+            image: hint,
+            strength: s.strength,
+            start_percent: s.start,
+            end_percent: s.end,
+            vae,
+          },
+          label,
+        );
+        positive = out(applied, 0);
+        negative = out(applied, 1);
+        break;
+      }
+      case "layerDiffuse":
+        requireNode("LayeredDiffusionApply", label);
+        layerDiffuse = addon.layerDiffuse;
+        break;
+    }
+  }
+  // Applied last, so it patches the model the other addons produced
+  if (layerDiffuse) {
+    model = out(
+      g.add("LayeredDiffusionApply", { model, config: layerDiffuse.config, weight: layerDiffuse.weight }, "Layer Diffuse"),
+    );
+  }
 
   // Current data: a latent or an image, and its size
   let state: { type: "latent" | "image"; link: Link } ;
@@ -242,6 +383,59 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
         upscaleWithModel(s.model, width, height, "Upscaler");
         break;
       }
+      case "faceDetailer": {
+        requireNode("FaceDetailer", "FaceDetailer");
+        requireNode("UltralyticsDetectorProvider", "FaceDetailer");
+        const s = step.faceDetailer;
+        if (!s.detector) throw new WorkflowError("FaceDetailer: select a detection model");
+        const detector = g.add("UltralyticsDetectorProvider", { model_name: s.detector }, "Face Detector");
+        const sam = s.sam ? out(g.add("SAMLoader", { model_name: s.sam, device_mode: "AUTO" }, "SAM")) : null;
+        // The prompt without ControlNet: the faces are sampled at another size and place
+        const facePositive = s.prompt.trim()
+          ? out(g.add("CLIPTextEncode", { text: parsePrompt(s.prompt).text, clip }, "FaceDetailer Prompt"))
+          : basePositive;
+        const id = g.add(
+          "FaceDetailer",
+          {
+            image: toImage(),
+            model,
+            clip,
+            vae,
+            guide_size: s.guideSize,
+            guide_size_for: true,
+            max_size: s.maxSize,
+            seed,
+            steps: s.steps,
+            cfg: params.cfg,
+            sampler_name: params.sampler,
+            scheduler: params.scheduler,
+            positive: facePositive,
+            negative: baseNegative,
+            denoise: s.denoise,
+            feather: s.feather,
+            noise_mask: true,
+            force_inpaint: true,
+            bbox_threshold: s.threshold,
+            bbox_dilation: s.dilation,
+            bbox_crop_factor: s.cropFactor,
+            sam_detection_hint: "center-1",
+            sam_dilation: 0,
+            sam_threshold: 0.93,
+            sam_bbox_expansion: 0,
+            sam_mask_hint_threshold: 0.7,
+            sam_mask_hint_use_negative: "False",
+            drop_size: 10,
+            bbox_detector: out(detector, 0),
+            wildcard: "",
+            cycle: s.cycles,
+            ...(sam ? { sam_model_opt: sam } : {}),
+          },
+          "FaceDetailer",
+        );
+        nodeLabels[id] = "FaceDetailer";
+        state = { type: "image", link: out(id, 0) };
+        break;
+      }
       case "saveIntermediate": {
         g.add("SaveImage", { images: toImage(), filename_prefix: `${request.filenamePrefix ?? "LatentStudio"}-intermediate` });
         break;
@@ -251,9 +445,32 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     }
   }
 
+  if (layerDiffuse && state.type === "image") {
+    warnings.push("Layer Diffuse: the background is not transparent when an Upscaler or FaceDetailer step comes last");
+  }
+  let finalImage: Link;
+  if (layerDiffuse && state.type === "latent") {
+    // Decodes the transparency from the latent together with the RGB image
+    const samples = state.link;
+    finalImage = out(
+      g.add(
+        "LayeredDiffusionDecodeRGBA",
+        {
+          samples,
+          images: toImage(),
+          sd_version: layerDiffuse.config.split(",")[0].trim() || "SDXL",
+          sub_batch_size: 16,
+        },
+        "Layer Diffuse Decode",
+      ),
+    );
+  } else {
+    finalImage = toImage();
+  }
+
   const save = g.add(
     "SaveImage",
-    { images: toImage(), filename_prefix: request.filenamePrefix ?? "LatentStudio" },
+    { images: finalImage, filename_prefix: request.filenamePrefix ?? "LatentStudio" },
     "Output",
   );
 
