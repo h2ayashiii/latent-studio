@@ -12,8 +12,8 @@ interface Props {
   /** null outside the Tauri app */
   backend: BackendStatus | null;
   onOpenBackend: () => void;
-  view: "generate" | "models";
-  onViewChange: (view: "generate" | "models") => void;
+  view: View;
+  onViewChange: (view: View) => void;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onAdd: (kind: ProjectKind) => void;
@@ -21,6 +21,10 @@ interface Props {
   onConnectToggle: () => void;
   onRefreshModels: () => void;
 }
+
+export type View = "generate" | "images" | "models";
+
+const VIEW_LABELS: Record<View, string> = { generate: "Generate", images: "Images", models: "Models" };
 
 const PILL_LABELS: Record<ComfyState["status"], string> = {
   disconnected: "Not connected (simulated)",
@@ -35,7 +39,7 @@ export function TitleBar(props: Props) {
   return (
     <div className="title-bar">
       <div className="view-switch" role="tablist" aria-label="View">
-        {(["generate", "models"] as const).map((v) => (
+        {(Object.keys(VIEW_LABELS) as View[]).map((v) => (
           <button
             key={v}
             type="button"
@@ -44,7 +48,7 @@ export function TitleBar(props: Props) {
             className={props.view === v ? "active" : ""}
             onClick={() => props.onViewChange(v)}
           >
-            {v === "generate" ? "Generate" : "Models"}
+            {VIEW_LABELS[v]}
           </button>
         ))}
       </div>

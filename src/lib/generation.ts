@@ -1,6 +1,9 @@
+import { isTauri } from "@tauri-apps/api/core";
 import type { GeneratedImage, GenerationParams, ProjectKind } from "../types";
 import { newId } from "../defaults";
+import type { ImageRef } from "./comfy/client";
 import type { ComfyConnection } from "./comfy/connection";
+import { filenamePrefix, METADATA_KEY, metadataFor, readGalleryImage, type GalleryItem } from "./gallery";
 import { buildWorkflow } from "./comfy/workflow";
 import { renderPlaceholder } from "./mockGenerator";
 
@@ -9,6 +12,13 @@ export interface GenerationCallbacks {
   onPreview: (url: string) => void;
   onWarning: (message: string) => void;
   signal: AbortSignal;
+  /** Puts a result into the gallery (the output folder); resolves null when there is no gallery */
+  store?: (ref: ImageRef, data: Uint8Array, seed: number) => Promise<GalleryItem | null>;
+  /**
+   * ComfyUI's output folder is the gallery folder (the app's own ComfyUI). Input images from the
+   * gallery are then loaded from there instead of being uploaded again.
+   */
+  outputIsGallery?: boolean;
 }
 
 const INPUT_SUBFOLDER = "latent-studio";
@@ -35,6 +45,11 @@ async function shortHash(bytes: Uint8Array): Promise<string> {
 
 const EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
 
+function mimeOf(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase();
+  return ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : "image/png";
+}
+
 /** Runs one generation (all batches) on ComfyUI */
 export async function generateWithComfy(
   connection: ComfyConnection,
@@ -47,12 +62,23 @@ export async function generateWithComfy(
 
   let inputImageName: string | undefined;
   if (kind === "imageToImage") {
-    if (!params.inputImage) throw new Error("Select an input image");
-    const { bytes, mimeType } = await urlToBytes(params.inputImage.url);
-    // Name by content so the same image is uploaded once
-    const filename = `${await shortHash(bytes)}.${EXTENSIONS[mimeType] ?? "png"}`;
-    inputImageName = await client.uploadImage(bytes, filename, INPUT_SUBFOLDER, mimeType);
+    const input = params.inputImage;
+    if (!input) throw new Error("Select an input image");
+    if (input.outputPath && callbacks.outputIsGallery) {
+      // LoadImage reads `<path> [output]` from ComfyUI's output folder: no second copy in input/
+      inputImageName = `${input.outputPath} [output]`;
+    } else {
+      const { bytes, mimeType } =
+        input.outputPath && isTauri()
+          ? { bytes: await readGalleryImage(input.outputPath), mimeType: mimeOf(input.outputPath) }
+          : await urlToBytes(input.url);
+      // Name by content so the same image is uploaded once
+      const filename = `${await shortHash(bytes)}.${EXTENSIONS[mimeType] ?? "png"}`;
+      inputImageName = await client.uploadImage(bytes, filename, INPUT_SUBFOLDER, mimeType);
+    }
   }
+  const prefix = filenamePrefix();
+  let storeFailed = false;
 
   const produced: GeneratedImage[] = [];
   let previewUrl: string | null = null;
@@ -64,7 +90,7 @@ export async function generateWithComfy(
         params,
         seed,
         inputImageName,
-        filenamePrefix: "LatentStudio/img",
+        filenamePrefix: prefix,
         loras: available?.loras,
         embeddings: available?.embeddings,
       });
@@ -80,6 +106,7 @@ export async function generateWithComfy(
       const refs = await connection.execute(workflow.prompt, {
         outputNodeId: workflow.outputNodeId,
         signal: callbacks.signal,
+        extraPngInfo: { [METADATA_KEY]: metadataFor(kind, { ...params, seed }) },
         onNodeStart: (nodeId) => {
           const label = workflow.nodeLabels[nodeId] ?? workflow.prompt[nodeId]?.class_type ?? "Processing";
           callbacks.onProgress(0, 1, `${label}${batchLabel}`);
@@ -95,6 +122,15 @@ export async function generateWithComfy(
 
       for (const [index, ref] of refs.entries()) {
         const { data, contentType } = await client.viewImage(ref);
+        let galleryPath: string | undefined;
+        if (callbacks.store && !storeFailed) {
+          try {
+            galleryPath = (await callbacks.store(ref, data, seed))?.path ?? undefined;
+          } catch (e) {
+            storeFailed = true;
+            callbacks.onWarning(`Could not add the image to the gallery: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
         produced.push({
           id: newId("image"),
           url: URL.createObjectURL(new Blob([data as BlobPart], { type: contentType })),
@@ -106,6 +142,7 @@ export async function generateWithComfy(
           createdAt: Date.now(),
           params: { ...params, seed },
           source: { filename: ref.filename, subfolder: ref.subfolder },
+          galleryPath,
         });
       }
     }

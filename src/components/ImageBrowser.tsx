@@ -1,0 +1,426 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { KIND_LABELS, SAMPLERS, SCHEDULERS, STEP_MODULE_LABELS } from "../defaults";
+import {
+  checkNameFormat,
+  DEFAULT_NAME_FORMAT,
+  filterItems,
+  formatFileName,
+  NAME_VARIABLES,
+  type Gallery,
+  type GalleryItem,
+  type GallerySource,
+} from "../lib/gallery";
+import { formatSize } from "../lib/models";
+import { GalleryThumb, revealImage } from "./Gallery";
+import { IconButton } from "./Controls";
+import { Icon } from "./Icon";
+
+const SOURCE_LABELS: Record<GallerySource, string> = {
+  latentStudio: "Latent Studio",
+  parameters: "Other tools (A1111 style)",
+  comfyui: "ComfyUI graph only",
+  none: "No information",
+};
+
+type Sort = "newest" | "oldest";
+
+interface Props {
+  gallery: Gallery;
+  onOpen: (item: GalleryItem) => void;
+  onUseParameters: (item: GalleryItem) => void;
+  onSendToImageToImage: (item: GalleryItem) => void;
+  onDelete: (items: GalleryItem[]) => void;
+  notify: (kind: "info" | "warning" | "error", message: string) => void;
+}
+
+function dayOf(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function label(options: { value: string; label: string }[], value: string) {
+  return options.find((o) => o.value === value)?.label ?? value;
+}
+
+function copy(text: string, notify: Props["notify"]) {
+  void navigator.clipboard.writeText(text).then(
+    () => notify("info", "Copied"),
+    () => notify("error", "Could not copy"),
+  );
+}
+
+function Details({ item, ...props }: Omit<Props, "gallery" | "onDelete"> & { item: GalleryItem; onDelete: () => void }) {
+  const p = item.params;
+  const r = item.recalled;
+  const steps = p?.modules.filter((m) => m.enabled).map((m) => {
+    if (m.type === "hiresFix") return `HiresFix ×${m.hiresFix.scale} (${m.hiresFix.steps} steps, denoise ${m.hiresFix.denoise})`;
+    if (m.type === "upscaler") return `Upscaler ${m.upscaler.model} ×${m.upscaler.scale}`;
+    return STEP_MODULE_LABELS[m.type];
+  });
+  const fields: [string, string | number | null | undefined][] = [
+    ["Information", SOURCE_LABELS[item.source]],
+    ["Kind", item.kind ? KIND_LABELS[item.kind] : null],
+    ["Model", item.model || null],
+    ["VAE", p ? p.vae || "From the model" : null],
+    ["Sampler", p ? label(SAMPLERS, p.sampler) : r?.sampler ? label(SAMPLERS, r.sampler) : null],
+    ["Scheduler", p ? label(SCHEDULERS, p.scheduler) : r?.scheduler ? label(SCHEDULERS, r.scheduler) : null],
+    ["Steps", p?.steps ?? r?.steps],
+    ["CFG", p?.cfg ?? r?.cfg],
+    ["Seed", item.seed],
+    ["Generation size", p ? `${p.width}×${p.height}` : r?.width ? `${r.width}×${r.height}` : null],
+    ["Denoise", item.kind === "imageToImage" ? p?.denoise : r?.denoise],
+    ["CLIP Skip", p?.clipSkip ?? r?.clipSkip],
+    ["Input image", p?.inputImage?.name],
+    ["Steps after sampling", steps?.length ? steps.join(", ") : null],
+    ["Image size", `${item.width}×${item.height}`],
+    ["File size", item.size !== null ? formatSize(item.size) : "Not saved (this session only)"],
+    ["Created", new Date(item.createdAt).toLocaleString()],
+    ["File", item.path],
+  ];
+
+  return (
+    <div className="model-details">
+      <a className="image-detail-preview" onClick={() => props.onOpen(item)} title="Open in Generate">
+        <img src={item.url} alt="" draggable={false} />
+      </a>
+      <div className="model-actions">
+        <button
+          type="button"
+          className="primary-button"
+          disabled={!item.params && !item.recalled}
+          onClick={() => props.onUseParameters(item)}
+        >
+          Use parameters
+        </button>
+        <button type="button" className="secondary-button" onClick={() => props.onSendToImageToImage(item)}>
+          Send to Image to Image
+        </button>
+        <button type="button" className="secondary-button" onClick={() => props.onOpen(item)}>
+          Open in Generate
+        </button>
+      </div>
+      <dl className="model-fields">
+        {fields
+          .filter(([, v]) => v !== null && v !== undefined && v !== "")
+          .map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+      </dl>
+      {[
+        ["Prompt", item.prompt],
+        ["Negative prompt", item.negativePrompt],
+      ].map(
+        ([title, text]) =>
+          text && (
+            <div key={title} className="image-prompt">
+              <div className="model-section-label">
+                {item.source === "comfyui" ? `${title} (guessed from the graph)` : title}
+                <button type="button" className="link-button small" onClick={() => copy(text, props.notify)}>
+                  Copy
+                </button>
+              </div>
+              <div className="image-prompt-text">{text}</div>
+            </div>
+          ),
+      )}
+      <div className="model-links">
+        {item.file && (
+          <button type="button" className="link-button small" onClick={() => revealImage(item)}>
+            Show in folder
+          </button>
+        )}
+        <button type="button" className="link-button small danger" onClick={props.onDelete}>
+          {item.path ? "Move to the recycle bin" : "Remove"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The file name format of saved images */
+function NameSettings({ gallery, onClose, notify }: { gallery: Gallery; onClose: () => void; notify: Props["notify"] }) {
+  const [format, setFormat] = useState(gallery.settings.fileNameFormat);
+  const input = useRef<HTMLInputElement>(null);
+  const problem = checkNameFormat(format);
+  const example = formatFileName(format, { seed: 124825529, modelHash: "b899d188a1", date: new Date() });
+
+  // Where a clicked variable goes: the caret, remembered while the input is not focused
+  const caret = useRef<number | null>(null);
+  const pendingCaret = useRef<number | null>(null);
+  const remember = () => (caret.current = input.current?.selectionStart ?? null);
+  useLayoutEffect(() => {
+    if (pendingCaret.current === null) return;
+    const at = pendingCaret.current;
+    pendingCaret.current = null;
+    input.current?.focus();
+    input.current?.setSelectionRange(at, at);
+    caret.current = at;
+  }, [format]);
+
+  const insert = (name: string) => {
+    const at = Math.min(caret.current ?? format.length, format.length);
+    setFormat(`${format.slice(0, at)}{${name}}${format.slice(at)}`);
+    pendingCaret.current = at + name.length + 2;
+  };
+
+  const save = () =>
+    void gallery
+      .saveSettings({ fileNameFormat: format.trim() })
+      .then(() => {
+        notify("info", "Saved the file name format");
+        onClose();
+      })
+      .catch((e) => notify("error", String(e)));
+
+  return (
+    <div className="name-settings">
+      <div className="model-section-label">File name of saved images</div>
+      <div className="name-format-row">
+        <input
+          ref={input}
+          className="text-input"
+          value={format}
+          spellCheck={false}
+          onChange={(e) => {
+            setFormat(e.target.value);
+            caret.current = e.target.selectionStart;
+          }}
+          onSelect={remember}
+          onKeyDown={(e) => e.key === "Enter" && !problem && save()}
+        />
+        <span className="muted small">.png</span>
+      </div>
+      <div className={`name-hint small ${problem ? "error-text" : "muted"}`}>
+        {problem ?? `Example: ${example}.png (a number like -1 is added when the name is taken, e.g. images of one batch)`}
+      </div>
+      <table className="name-variables">
+        <thead>
+          <tr>
+            <th>Variable</th>
+            <th>Example</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {NAME_VARIABLES.map((v) => (
+            <tr key={v.name} onClick={() => insert(v.name)} title="Click to insert">
+              <td>
+                <code>{`{${v.name}}`}</code>
+              </td>
+              <td>{v.example}</td>
+              <td className="muted">{v.description}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="muted small">
+        Images are saved in a folder per day: LatentStudio/&lt;date&gt;/. The format applies to new images only.
+      </div>
+      <div className="model-actions">
+        <button type="button" className="primary-button" disabled={!!problem} onClick={save}>
+          Save
+        </button>
+        <button type="button" className="secondary-button" onClick={() => setFormat(DEFAULT_NAME_FORMAT)}>
+          Default
+        </button>
+        <button type="button" className="secondary-button" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** All generated images: the output folder, grouped by day */
+export function ImageBrowser({ gallery, onDelete, notify, ...actions }: Props) {
+  const [query, setQuery] = useState("");
+  const [source, setSource] = useState<GallerySource | "all">("all");
+  const [day, setDay] = useState<string | null>(null);
+  const [sort, setSort] = useState<Sort>("newest");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const anchor = useRef<string | null>(null);
+  const { items, refresh } = gallery;
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const days = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) counts.set(dayOf(item.createdAt), (counts.get(dayOf(item.createdAt)) ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [items]);
+
+  const shown = useMemo(() => {
+    const list = filterItems(items, query, source).filter((i) => day === null || dayOf(i.createdAt) === day);
+    return sort === "oldest" ? list.slice().reverse() : list;
+  }, [items, query, source, day, sort]);
+
+  // Drop selections that are no longer there
+  useEffect(() => {
+    const ids = new Set(items.map((i) => i.id));
+    setSelected((s) => (Array.from(s).every((id) => ids.has(id)) ? s : new Set(Array.from(s).filter((id) => ids.has(id)))));
+  }, [items]);
+
+  const focus = items.find((i) => i.id === focusId) ?? null;
+  const selectedItems = items.filter((i) => selected.has(i.id));
+
+  const click = (item: GalleryItem, e: React.MouseEvent) => {
+    if (e.shiftKey && anchor.current) {
+      const a = shown.findIndex((i) => i.id === anchor.current);
+      const b = shown.findIndex((i) => i.id === item.id);
+      if (a >= 0 && b >= 0) {
+        const range = shown.slice(Math.min(a, b), Math.max(a, b) + 1).map((i) => i.id);
+        setSelected(new Set([...(e.ctrlKey || e.metaKey ? selected : []), ...range]));
+        setFocusId(item.id);
+        return;
+      }
+    }
+    if (e.ctrlKey || e.metaKey) {
+      const next = new Set(selected);
+      if (next.has(item.id)) next.delete(item.id);
+      else next.add(item.id);
+      setSelected(next);
+    } else {
+      setSelected(new Set([item.id]));
+    }
+    anchor.current = item.id;
+    setFocusId(item.id);
+  };
+
+  const remove = (list: GalleryItem[]) => {
+    if (list.length === 0) return;
+    onDelete(list);
+    if (focus && list.some((i) => i.id === focus.id)) setFocusId(null);
+  };
+
+  return (
+    <div
+      className="models-view images-view"
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key === "Delete" && !(e.target instanceof HTMLInputElement)) remove(selectedItems);
+        if (e.key === "a" && (e.ctrlKey || e.metaKey) && !(e.target instanceof HTMLInputElement)) {
+          e.preventDefault();
+          setSelected(new Set(shown.map((i) => i.id)));
+        }
+      }}
+    >
+      <aside className="models-sidebar">
+        <button type="button" className={`kind-item ${day === null ? "active" : ""}`} onClick={() => setDay(null)}>
+          <span>All images</span>
+          <span className="count">{items.length}</span>
+        </button>
+        {days.map(([d, count]) => (
+          <button key={d} type="button" className={`kind-item ${day === d ? "active" : ""}`} onClick={() => setDay(d)}>
+            <span>{d}</span>
+            <span className="count">{count}</span>
+          </button>
+        ))}
+        {gallery.available && (
+          <div className="models-folder" title={gallery.dir ?? ""}>
+            <div className="model-section-label">Output folder</div>
+            <div className="folder-path">{gallery.dir}</div>
+            <button type="button" className="link-button small" onClick={() => void invoke("backend_open_output").catch((e) => notify("error", String(e)))}>
+              Open
+            </button>
+          </div>
+        )}
+      </aside>
+
+      <section className="models-main">
+        <div className="models-toolbar">
+          <div className="search-box">
+            <Icon name="search" size={14} />
+            <input
+              value={query}
+              placeholder="Search prompt, model, seed, file name..."
+              spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <select className="text-input" value={source} onChange={(e) => setSource(e.target.value as GallerySource | "all")}>
+            <option value="all">All images</option>
+            {(Object.keys(SOURCE_LABELS) as GallerySource[]).map((s) => (
+              <option key={s} value={s}>
+                {SOURCE_LABELS[s]}
+              </option>
+            ))}
+          </select>
+          <select className="text-input" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+          </select>
+          <span className="spacer" />
+          {selected.size > 1 && <span className="muted small">{selected.size} selected</span>}
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={selectedItems.length === 0}
+            title="Move the selected images to the recycle bin (Delete key)"
+            onClick={() => remove(selectedItems)}
+          >
+            Delete{selectedItems.length > 1 ? ` (${selectedItems.length})` : ""}
+          </button>
+          <IconButton
+            icon="repeat"
+            title="Rescan the output folder"
+            disabled={gallery.loading}
+            onClick={() => void refresh()}
+          />
+          {gallery.available && (
+            <IconButton icon="settings" title="File name of saved images" onClick={() => setShowSettings((v) => !v)} />
+          )}
+        </div>
+
+        {showSettings && <NameSettings gallery={gallery} onClose={() => setShowSettings(false)} notify={notify} />}
+
+        {gallery.error && <div className="models-empty small">Could not read the output folder: {gallery.error}</div>}
+        {!gallery.available && (
+          <div className="models-empty small">
+            Images are saved to disk only in the desktop app. This list holds this session's images.
+          </div>
+        )}
+
+        {shown.length === 0 ? (
+          <div className="models-empty">{items.length ? "No images match" : "No images yet"}</div>
+        ) : (
+          <div className="model-grid image-grid-view">
+            {shown.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`model-card ${selected.has(item.id) ? "selected" : ""}`}
+                onClick={(e) => click(item, e)}
+                onDoubleClick={() => actions.onOpen(item)}
+                title={item.prompt || item.path || ""}
+              >
+                <GalleryThumb item={item} className="fixed" />
+                <div className="model-card-sub">
+                  <span>{new Date(item.createdAt).toLocaleTimeString()}</span>
+                  {item.seed !== null && <span>Seed {item.seed}</span>}
+                  {!item.path && <span className="muted">not saved</span>}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <aside className="models-detail-panel">
+        {focus ? (
+          <Details item={focus} notify={notify} {...actions} onDelete={() => remove([focus])} />
+        ) : (
+          <div className="models-empty small">Select an image to see its parameters</div>
+        )}
+      </aside>
+    </div>
+  );
+}

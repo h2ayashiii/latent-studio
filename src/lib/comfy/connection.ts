@@ -20,6 +20,8 @@ export interface ExecuteOptions {
   onNodeStart?: (nodeId: string) => void;
   onProgress?: (event: ProgressEvent) => void;
   onPreview?: (image: PreviewImage) => void;
+  /** Written into the saved PNG files as text chunks */
+  extraPngInfo?: Record<string, unknown>;
 }
 
 export class GenerationCancelledError extends Error {
@@ -219,7 +221,7 @@ export class ComfyConnection {
     };
 
     try {
-      promptId = await this.client.queuePrompt(prompt, requestedId);
+      promptId = await this.client.queuePrompt(prompt, requestedId, options.extraPngInfo);
       if (promptId !== requestedId) {
         // Older ComfyUI versions ignore the requested id
         this.unlisten(requestedId);

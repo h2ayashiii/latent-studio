@@ -13,6 +13,7 @@ import { ComfyClient, PromptValidationError } from "../src/lib/comfy/client";
 import { ComfyConnection, ExecutionError } from "../src/lib/comfy/connection";
 import { directTransport } from "../src/lib/comfy/transport";
 import { buildWorkflow } from "../src/lib/comfy/workflow";
+import { filenamePrefix, METADATA_KEY, metadataFor, paramsFromMetadata } from "../src/lib/gallery";
 
 const url = process.env.COMFY_URL;
 const checkpoint = process.env.COMFY_CHECKPOINT;
@@ -25,6 +26,24 @@ const PNG = Uint8Array.from(
   ),
   (c) => c.charCodeAt(0),
 );
+
+/** tEXt chunks of a PNG: keyword → text */
+function pngTextChunks(data: Uint8Array): Record<string, string> {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const latin1 = new TextDecoder("latin1");
+  const out: Record<string, string> = {};
+  for (let pos = 8; pos + 8 <= data.length; ) {
+    const length = view.getUint32(pos);
+    const type = latin1.decode(data.subarray(pos + 4, pos + 8));
+    if (type === "tEXt") {
+      const body = data.subarray(pos + 8, pos + 8 + length);
+      const nul = body.indexOf(0);
+      out[latin1.decode(body.subarray(0, nul))] = latin1.decode(body.subarray(nul + 1));
+    }
+    pos += 12 + length;
+  }
+  return out;
+}
 
 describe.skipIf(!url)("ComfyUI integration", () => {
   const client = new ComfyClient(url ?? "http://127.0.0.1:8188", directTransport);
@@ -139,6 +158,41 @@ describe.skipIf(!url)("ComfyUI integration", () => {
       // The same graph again is fully cached; images still come back
       const cached = await connection.execute(prompt, { outputNodeId: "3" });
       expect(cached).toHaveLength(1);
+    } finally {
+      connection.close();
+    }
+  });
+
+  it("writes the app's parameters into the PNG and loads an output image for image to image", async () => {
+    const name = await client.uploadImage(PNG, "integration-test.png", "latent-studio");
+    const prefix = filenamePrefix();
+    const params = { ...createDefaultParams("textToImage"), prompt: "a red square", seed: 99 };
+    const connection = new ComfyConnection(client);
+    try {
+      const save = (image: string) => ({
+        "1": { class_type: "LoadImage", inputs: { image } },
+        "2": {
+          class_type: "ImageScale",
+          inputs: { image: ["1", 0], upscale_method: "nearest-exact", width: 12, height: 12, crop: "disabled" },
+        },
+        "3": { class_type: "SaveImage", inputs: { images: ["2", 0], filename_prefix: prefix } },
+      });
+      const [first] = await connection.execute(save(name), {
+        outputNodeId: "3",
+        extraPngInfo: { [METADATA_KEY]: metadataFor("textToImage", params) },
+      });
+      expect(`${first.subfolder}/`).toBe(prefix.replace(/img$/, ""));
+      const { data } = await client.viewImage(first);
+      const chunks = pngTextChunks(data);
+      expect(Object.keys(chunks)).toContain(METADATA_KEY);
+      const meta = JSON.parse(chunks[METADATA_KEY]) as Record<string, unknown>;
+      expect(paramsFromMetadata(meta)?.params).toMatchObject({ prompt: "a red square", seed: 99 });
+
+      // LoadImage reads `<path> [output]` from the output folder: no upload to input/
+      const outputPath = `${first.subfolder}/${first.filename}`;
+      const second = await connection.execute(save(`${outputPath} [output]`), { outputNodeId: "3" });
+      expect(second).toHaveLength(1);
+      expect(second[0].filename).not.toBe(first.filename);
     } finally {
       connection.close();
     }
