@@ -1,0 +1,85 @@
+# Manual build of the Windows installer (NSIS) and the portable version (zip).
+# Run it from the Actions tab: "Build Windows" -> "Run workflow".
+# The files are kept as workflow artifacts; nothing is published or released.
+# A pull request that changes this file also runs it, to check the build itself.
+name: Build Windows
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/build-windows.yml
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: Run the unit tests before building
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+
+      - name: Unit tests
+        if: ${{ inputs.run_tests }}
+        run: npm test
+
+      # Builds the frontend (beforeBuildCommand), the release exe and the NSIS installer.
+      # Tauri downloads the NSIS tools from GitHub during this step.
+      - name: Build
+        run: npx tauri build --bundles nsis --ci
+
+      - name: Collect files
+        id: collect
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $name = "LatentStudio-$version-$sha"
+          $out = "out"
+          New-Item -ItemType Directory -Force $out | Out-Null
+
+          $installers = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)
+          if ($installers.Count -ne 1) { throw "Expected one installer, found $($installers.Count)" }
+          Copy-Item $installers[0].FullName "$out/$name-setup.exe"
+
+          $exe = "src-tauri/target/release/latent-studio.exe"
+          if (-not (Test-Path $exe)) { throw "Not found: $exe" }
+          $portable = "portable/Latent Studio"
+          New-Item -ItemType Directory -Force $portable | Out-Null
+          Copy-Item $exe "$portable/Latent Studio.exe"
+          Copy-Item LICENSE.md $portable
+          @(
+            "Latent Studio $version (portable, $sha)",
+            "",
+            "Run 'Latent Studio.exe'. No installation is needed.",
+            "Needs the Microsoft Edge WebView2 Runtime (included in Windows 11).",
+            "Settings, the gallery output and the backend data are stored in",
+            "%APPDATA%\dev.h2ayashiii.latentstudio, the same as the installed version."
+          ) | Set-Content -Encoding utf8 "$portable/README.txt"
+          Compress-Archive -Path $portable -DestinationPath "$out/$name-portable.zip"
+
+          Get-ChildItem $out | ForEach-Object { "{0}  {1:N0} bytes" -f $_.Name, $_.Length }
+          Get-FileHash "$out/*" -Algorithm SHA256 | ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } | Set-Content -Encoding ascii "$out/SHA256SUMS.txt"
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.collect.outputs.name }}-windows
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30

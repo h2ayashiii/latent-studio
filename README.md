@@ -46,6 +46,13 @@ npm run tauri dev
 
 画面だけをブラウザで確認する場合は `npm run dev` で http://localhost:1420 を開きます。ブラウザから ComfyUI に接続するには、ComfyUI を `--enable-cors-header http://localhost:1420` 付きで起動してください（Tauri アプリでは不要）。
 
+## GitHub Actions
+
+- CI（`.github/workflows/ci.yml`）：PR の作成と push のたびに、型チェック、フロントエンドのビルド、単体テスト、Rust の clippy とテスト（Linux、Windows）を実行します。ComfyUI などが必要なテストは実行しません
+- Windows のビルド（`.github/workflows/build-windows.yml`）：Actions の「Build Windows」→「Run workflow」で、インストーラー（`-setup.exe`）とポータブル版（`-portable.zip`）を作り、実行結果の Artifacts に置きます。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。ポータブル版もデータは `%APPDATA%\dev.h2ayashiii.latentstudio` に置きます
+
+詳細は [docs/plan.md](docs/plan.md) の段階 8 にあります。
+
 ## テスト
 
 単体テスト：
