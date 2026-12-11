@@ -10,6 +10,7 @@ pub mod info;
 pub mod scan;
 pub mod store;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,6 +30,8 @@ pub const PROGRESS_EVENT: &str = "models-progress";
 const THUMBNAIL_SIZE: u32 = 384;
 /// Width of the preview image asked from Civitai
 const PREVIEW_WIDTH: u32 = 450;
+/// Civitai preview images listed in the model details
+const MAX_PREVIEWS: usize = 12;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +49,10 @@ pub struct ModelEntry {
     /// "found" or "notFound" once Civitai was asked
     pub civitai: Option<String>,
     pub has_thumbnail: bool,
+    /// What the user wrote about the model in this app
+    pub user: Option<store::UserInfo>,
+    /// Civitai's preview images (resized), when the model was looked up
+    pub preview_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,6 +91,8 @@ pub struct ModelManager {
     store: Store,
     job: Mutex<Option<Arc<AtomicBool>>>,
     progress: Arc<dyn Fn(Progress) + Send + Sync>,
+    /// Watches the models folder so the list can refresh by itself
+    watcher: Mutex<Option<(PathBuf, notify::RecommendedWatcher)>>,
 }
 
 fn now() -> i64 {
@@ -106,7 +115,7 @@ fn short_hash(text: &str) -> String {
 
 impl ModelManager {
     pub fn new(data_dir: PathBuf, progress: Arc<dyn Fn(Progress) + Send + Sync>) -> Self {
-        Self { store: Store::new(&data_dir), data_dir, job: Mutex::new(None), progress }
+        Self { store: Store::new(&data_dir), data_dir, job: Mutex::new(None), progress, watcher: Mutex::new(None) }
     }
 
     fn folder(&self) -> (Option<PathBuf>, ModelLayout) {
@@ -132,6 +141,16 @@ impl ModelManager {
     }
 
     fn entry(&self, file: ModelFile, index: &store::Index) -> ModelEntry {
+        self.entry_with(file, index, &HashMap::new(), None)
+    }
+
+    fn entry_with(
+        &self,
+        file: ModelFile,
+        index: &store::Index,
+        users: &HashMap<String, store::UserInfo>,
+        settings: Option<&ModelSettings>,
+    ) -> ModelEntry {
         let mut sha256 = self.known_hash(&file, index);
         let mut info = None;
         // Stability Matrix's file, then .civitai.info, then the app's own Civitai answer
@@ -147,12 +166,21 @@ impl ModelManager {
             }
         }
         let record = sha256.as_deref().and_then(|sha| self.store.civitai(sha));
+        let mut preview_urls = Vec::new();
         if let Some(response) = record.as_ref().and_then(|r| r.response.as_ref()) {
-            if let Ok((mut civitai_info, _)) = info::from_civitai(&response.to_string(), "civitai") {
+            if let Ok((mut civitai_info, images)) = info::from_civitai(&response.to_string(), "civitai") {
                 if let Some(model) = record.as_ref().and_then(|r| r.model.as_ref()) {
                     info::merge_civitai_model(&mut civitai_info, &model.to_string());
                 }
                 info = Some(civitai_info);
+                if let Some(settings) = settings {
+                    preview_urls = images
+                        .iter()
+                        .filter(|img| settings.show_nsfw_previews || img.nsfw_level.unwrap_or(1) <= 1)
+                        .take(MAX_PREVIEWS)
+                        .map(|img| info::resized_image_url(&img.url, PREVIEW_WIDTH))
+                        .collect();
+                }
             }
         }
         let civitai = record.as_ref().map(|r| if r.response.is_some() { "found" } else { "notFound" }.to_string());
@@ -166,16 +194,20 @@ impl ModelManager {
             modified: file.modified,
             auto_v2: sha256.as_deref().map(scan::auto_v2),
             sha256,
+            user: users.get(&key(&file.path)).cloned(),
             info,
             civitai,
             has_thumbnail,
+            preview_urls,
         }
     }
 
     pub fn list(&self) -> ModelList {
         let (dir, layout) = self.folder();
         let index = self.store.index();
-        let entries = self.scan().into_iter().map(|f| self.entry(f, &index)).collect();
+        let users = self.store.user_infos();
+        let settings = self.store.settings();
+        let entries = self.scan().into_iter().map(|f| self.entry_with(f, &index, &users, Some(&settings))).collect();
         ModelList { models_dir: dir.map(|d| key(&d)), layout, entries }
     }
 
@@ -415,6 +447,12 @@ impl ModelManager {
         self.store.settings()
     }
 
+    /// Saves what the user wrote about a model in the current folder
+    pub fn save_user_info(&self, path: &str, info: store::UserInfo) -> Result<(), String> {
+        self.files_for(&[path.to_string()])?;
+        self.store.save_user_info(path, info)
+    }
+
     pub fn save_settings(&self, settings: ModelSettings) -> Result<(), String> {
         self.store.save_settings(&settings)
     }
@@ -433,10 +471,30 @@ pub fn create(app: &AppHandle) -> Result<ModelManager, String> {
     ))
 }
 
+/// Emitted when files in the models folder change
+pub const CHANGED_EVENT: &str = "models-changed";
+
+impl ModelManager {
+    /// Watches the current models folder (again, when it changed)
+    pub fn watch(&self, app: &AppHandle) {
+        let dir = self.folder().0;
+        let mut guard = self.watcher.lock().unwrap();
+        if guard.as_ref().map(|(d, _)| d) == dir.as_ref() {
+            return;
+        }
+        *guard = dir.and_then(|d| crate::watch::watch(app, &d, CHANGED_EVENT).map(|w| (d, w)));
+    }
+}
+
 #[tauri::command]
-pub async fn models_list(models: State<'_, ModelHandle>) -> Result<ModelList, String> {
+pub async fn models_list(app: AppHandle, models: State<'_, ModelHandle>) -> Result<ModelList, String> {
     let models = models.0.clone();
-    tokio::task::spawn_blocking(move || models.list()).await.map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || {
+        models.watch(&app);
+        models.list()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -464,6 +522,11 @@ pub fn models_cancel(models: State<'_, ModelHandle>) {
 pub async fn models_thumbnail(models: State<'_, ModelHandle>, path: String) -> Result<Option<String>, String> {
     let models = models.0.clone();
     tokio::task::spawn_blocking(move || models.thumbnail(&path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn models_save_user_info(models: State<'_, ModelHandle>, path: String, info: store::UserInfo) -> Result<(), String> {
+    models.0.save_user_info(&path, info)
 }
 
 #[tauri::command]

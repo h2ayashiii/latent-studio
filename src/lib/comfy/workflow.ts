@@ -2,6 +2,7 @@ import type { Addon, GenerationParams, PromptStyle, ProjectKind, StepModule } fr
 import { ADDON_LABELS } from "../../defaults";
 import { OPTIONAL_NODES, type OptionalNode } from "./nodes";
 import { embeddingExists, parsePrompt, resolveModelName } from "../prompt/parse";
+import { expandRandom, hasRandomParts, seededRandom, WildcardError, type WildcardFiles } from "../prompt/wildcards";
 import type { ComfyPrompt } from "./client";
 
 /** An output of a node: [node id, output index] */
@@ -39,6 +40,8 @@ export interface WorkflowRequest {
   embeddings?: string[];
   /** Uploaded images of addons (ControlNet, IPAdapter) as LoadImage takes them, by addon id */
   addonImages?: Record<string, string>;
+  /** Wildcard files (`__name__`); null or missing where they cannot be read */
+  wildcards?: WildcardFiles | null;
   /** Custom nodes ComfyUI has. Without it all are assumed to be there. */
   nodes?: Record<OptionalNode, boolean>;
 }
@@ -56,6 +59,8 @@ export interface BuiltWorkflow {
   skippedSteps: StepModule["type"][];
   /** Problems that did not stop the build (e.g. a missing embedding) */
   warnings: string[];
+  /** The prompts after styles, wildcards and choices; null when they had no random parts */
+  expanded: { prompt: string; negativePrompt: string } | null;
 }
 
 export class WorkflowError extends Error {
@@ -77,6 +82,39 @@ export function applyStyle(template: string, prompt: string): string {
   return prompt.trim() ? `${prompt.trimEnd()}, ${t}` : t;
 }
 
+/**
+ * Styles, then the prompt syntax (LoRA tags, comments). Throws a WorkflowError for syntax errors;
+ * returns the warnings. Also used for simulated generation, which has no graph.
+ */
+export function preparePrompts(
+  params: Pick<GenerationParams, "styles" | "prompt" | "negativePrompt">,
+  random?: { seed: number; wildcards: WildcardFiles | null },
+) {
+  const styled = applyStyles(params.styles ?? [], params.prompt, params.negativePrompt);
+  // Wildcards and {a|b} choices, from the seed
+  let expanded: { prompt: string; negativePrompt: string } | null = null;
+  if (hasRandomParts(styled.prompt) || hasRandomParts(styled.negativePrompt)) {
+    const rng = seededRandom(random?.seed ?? 0);
+    try {
+      expanded = {
+        prompt: expandRandom(styled.prompt, rng, random?.wildcards ?? null),
+        negativePrompt: expandRandom(styled.negativePrompt, rng, random?.wildcards ?? null),
+      };
+    } catch (e) {
+      if (e instanceof WildcardError) throw new WorkflowError(e.message);
+      throw e;
+    }
+  }
+  const positive = parsePrompt(expanded?.prompt ?? styled.prompt);
+  const negative = parsePrompt(expanded?.negativePrompt ?? styled.negativePrompt);
+  const issues = [...positive.issues, ...negative.issues];
+  const errors = issues.filter((i) => i.severity === "error");
+  if (errors.length > 0) throw new WorkflowError(errors.map((e) => e.message).join("\n"));
+  const warnings = issues.map((i) => i.message);
+  if (negative.loras.length > 0) warnings.push("LoRA tags in the negative prompt are ignored");
+  return { positive, negative, warnings, expanded };
+}
+
 export function applyStyles(styles: PromptStyle[], prompt: string, negativePrompt: string) {
   let positive = prompt;
   let negative = negativePrompt;
@@ -92,7 +130,6 @@ export function addonImage(addon: Addon) {
   return addon.type === "controlNet" ? addon.controlNet.image : addon.type === "ipAdapter" ? addon.ipAdapter.image : null;
 }
 const IMAGE_SCALE_METHOD = "lanczos";
-const LATENT_SCALE_METHOD = "bilinear";
 
 /** Sizes passed to the latent space must be multiples of 8 */
 const roundTo8 = (n: number) => Math.max(8, Math.round(n / 8) * 8);
@@ -122,16 +159,13 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
   };
   const addons = (params.addons ?? []).filter((a) => a.enabled);
 
-  // Styles, then the prompt syntax: LoRA tags and comments
-  const styled = applyStyles(params.styles ?? [], params.prompt, params.negativePrompt);
-  const positivePrompt = parsePrompt(styled.prompt);
-  const negativePrompt = parsePrompt(styled.negativePrompt);
-  const errors = [...positivePrompt.issues, ...negativePrompt.issues].filter((i) => i.severity === "error");
-  if (errors.length > 0) throw new WorkflowError(errors.map((e) => e.message).join("\n"));
-  warnings.push(...[...positivePrompt.issues, ...negativePrompt.issues].map((i) => i.message));
-  if (negativePrompt.loras.length > 0) {
-    warnings.push("LoRA tags in the negative prompt are ignored");
-  }
+  const {
+    positive: positivePrompt,
+    negative: negativePrompt,
+    warnings: promptWarnings,
+    expanded,
+  } = preparePrompts(params, { seed: request.seed, wildcards: request.wildcards ?? null });
+  warnings.push(...promptWarnings);
   if (request.embeddings) {
     for (const name of [...positivePrompt.embeddings, ...negativePrompt.embeddings]) {
       if (!embeddingExists(name, request.embeddings)) warnings.push(`Embedding not found: ${name}`);
@@ -343,14 +377,96 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     }
   }
 
-  state = {
-    type: "latent",
-    link: sampler(toLatent(), seed, params.steps, kind === "textToImage" ? 1 : params.denoise, "Sampler"),
+  // The refiner: its own checkpoint and prompts (no LoRAs or addons)
+  const refinerParts = (name: string) => {
+    if (!name) throw new WorkflowError("Refiner: select a model");
+    const loader = g.add("CheckpointLoaderSimple", { ckpt_name: name }, "Refiner Checkpoint");
+    let refinerClip = out(loader, 1);
+    if (params.clipSkip > 1) {
+      refinerClip = out(g.add("CLIPSetLastLayer", { clip: refinerClip, stop_at_clip_layer: -params.clipSkip }));
+    }
+    return {
+      model: out(loader, 0),
+      positive: out(g.add("CLIPTextEncode", { text: positivePrompt.text, clip: refinerClip }, "Refiner Prompt")),
+      negative: out(g.add("CLIPTextEncode", { text: negativePrompt.text, clip: refinerClip }, "Refiner Negative Prompt")),
+    };
+  };
+  const advancedSampler = (
+    inputs: { model: Link; positive: Link; negative: Link; latent: Link },
+    total: number,
+    start: number,
+    end: number,
+    first: boolean,
+    label: string,
+  ) => {
+    const id = g.add(
+      "KSamplerAdvanced",
+      {
+        model: inputs.model,
+        add_noise: first ? "enable" : "disable",
+        noise_seed: seed,
+        steps: total,
+        cfg: params.cfg,
+        sampler_name: params.sampler,
+        scheduler: params.scheduler,
+        positive: inputs.positive,
+        negative: inputs.negative,
+        latent_image: inputs.latent,
+        start_at_step: start,
+        end_at_step: end,
+        return_with_leftover_noise: first ? "enable" : "disable",
+      },
+      label,
+    );
+    nodeLabels[id] = label;
+    return out(id);
   };
 
-  for (const step of params.modules) {
-    if (!step.enabled) continue;
+  const steps = params.modules.filter((m) => m.enabled);
+  const denoise = kind === "textToImage" ? 1 : params.denoise;
+  if (steps[0]?.type === "refiner") {
+    // Main model, then the refiner, on one noise schedule (as A1111's refiner switch)
+    const s = steps[0].refiner;
+    const refiner = refinerParts(s.model);
+    // KSampler's denoise d over n steps is the last n of n / d steps
+    const total = Math.max(1, Math.round(params.steps / Math.max(denoise, 0.01)));
+    const start = total - params.steps;
+    const switchStep = Math.min(total - 1, Math.max(start + 1, start + Math.round(params.steps * s.switchAt)));
+    const base = advancedSampler({ model, positive, negative, latent: toLatent() }, total, start, switchStep, true, "Sampler");
+    state = {
+      type: "latent",
+      link: advancedSampler({ ...refiner, latent: base }, total, switchStep, 10000, false, "Refiner"),
+    };
+  } else {
+    state = { type: "latent", link: sampler(toLatent(), seed, params.steps, denoise, "Sampler") };
+  }
+
+  for (const [index, step] of steps.entries()) {
     switch (step.type) {
+      case "refiner": {
+        if (index === 0) break; // done with the main sampler
+        // After other steps: refine the result, like image to image with the refiner
+        const refiner = refinerParts(step.refiner.model);
+        const id = g.add(
+          "KSampler",
+          {
+            model: refiner.model,
+            seed,
+            steps: params.steps,
+            cfg: params.cfg,
+            sampler_name: params.sampler,
+            scheduler: params.scheduler,
+            positive: refiner.positive,
+            negative: refiner.negative,
+            latent_image: toLatent(),
+            denoise: Math.max(0.01, 1 - step.refiner.switchAt),
+          },
+          "Refiner",
+        );
+        nodeLabels[id] = "Refiner";
+        state = { type: "latent", link: out(id) };
+        break;
+      }
       case "hiresFix": {
         const s = step.hiresFix;
         const targetWidth = roundTo8(width * s.scale);
@@ -361,7 +477,7 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
             link: out(
               g.add("LatentUpscale", {
                 samples: toLatent(),
-                upscale_method: LATENT_SCALE_METHOD,
+                upscale_method: s.latentMethod || "bilinear",
                 width: targetWidth,
                 height: targetHeight,
                 crop: "disabled",
@@ -474,5 +590,5 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     "Output",
   );
 
-  return { prompt: g.build(), outputNodeId: save, nodeLabels, width, height, skippedSteps, warnings };
+  return { prompt: g.build(), outputNodeId: save, nodeLabels, width, height, skippedSteps, warnings, expanded };
 }

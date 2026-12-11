@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { invoke } from "@tauri-apps/api/core";
 import {
   isBusy,
   PHASE_LABELS,
@@ -34,6 +35,8 @@ export function BackendDialog({ backend, onStart, onStop, onClose, notify }: Pro
   const info = backend.info;
   const [draft, setDraft] = useState<BackendSettings | null>(info?.settings ?? null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [versions, setVersions] = useState<string[] | null>(null);
+  const [loadingVersions, setLoadingVersions] = useState(false);
   const logRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
@@ -181,13 +184,39 @@ export function BackendDialog({ backend, onStart, onStop, onClose, notify }: Pro
               </div>
 
               <label htmlFor="comfy-version">ComfyUI version</label>
-              <input
-                id="comfy-version"
-                className="text-input"
-                value={draft.comfyuiVersion}
-                spellCheck={false}
-                onChange={(e) => update({ comfyuiVersion: e.target.value.trim() })}
-              />
+              <div className="dialog-row">
+                <input
+                  id="comfy-version"
+                  className="text-input"
+                  value={draft.comfyuiVersion}
+                  spellCheck={false}
+                  list="comfy-versions"
+                  onChange={(e) => update({ comfyuiVersion: e.target.value.trim() })}
+                />
+                <datalist id="comfy-versions">
+                  {(versions ?? []).map((v) => (
+                    <option key={v} value={v} />
+                  ))}
+                </datalist>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={loadingVersions}
+                  title="Read ComfyUI's release tags from GitHub"
+                  onClick={() => {
+                    setLoadingVersions(true);
+                    invoke<string[]>("backend_comfyui_versions")
+                      .then((list) => {
+                        setVersions(list);
+                        notify("info", `${list.length} versions; the newest is ${list[0] ?? "unknown"}. Pick one in the box.`);
+                      })
+                      .catch((e) => notify("error", String(e)))
+                      .finally(() => setLoadingVersions(false));
+                  }}
+                >
+                  {loadingVersions ? "Loading..." : "List versions"}
+                </button>
+              </div>
 
               <label htmlFor="extra-args">Extra arguments</label>
               <input

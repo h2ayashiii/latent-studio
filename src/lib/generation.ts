@@ -1,10 +1,11 @@
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { WildcardFiles } from "./prompt/wildcards";
 import type { GeneratedImage, GenerationParams, InputImage, ProjectKind } from "../types";
 import { newId } from "../defaults";
 import type { ImageRef } from "./comfy/client";
 import type { ComfyConnection } from "./comfy/connection";
 import { filenamePrefix, METADATA_KEY, metadataFor, readGalleryImage, type GalleryItem } from "./gallery";
-import { addonImage, buildWorkflow } from "./comfy/workflow";
+import { addonImage, applyStyles, buildWorkflow, preparePrompts } from "./comfy/workflow";
 import type { ComfyOptions } from "./useComfy";
 import { renderPlaceholder } from "./mockGenerator";
 
@@ -14,12 +15,24 @@ export interface GenerationCallbacks {
   onWarning: (message: string) => void;
   signal: AbortSignal;
   /** Puts a result into the gallery (the output folder); resolves null when there is no gallery */
-  store?: (ref: ImageRef, data: Uint8Array, seed: number) => Promise<GalleryItem | null>;
+  store?: (ref: ImageRef, data: Uint8Array, image: StoredImage) => Promise<GalleryItem | null>;
+  /** ComfyUI's filename_prefix (folder and name start); defaults to today's folder */
+  filenamePrefix?: string;
   /**
    * ComfyUI's output folder is the gallery folder (the app's own ComfyUI). Input images from the
    * gallery are then loaded from there instead of being uploaded again.
    */
   outputIsGallery?: boolean;
+}
+
+/** What the gallery needs to name an image and write its parameters */
+export interface StoredImage {
+  seed: number;
+  params: GenerationParams;
+  /** The prompts as sent (styles, wildcards and choices applied) */
+  prompts: { prompt: string; negativePrompt: string };
+  width: number;
+  height: number;
 }
 
 const INPUT_SUBFOLDER = "latent-studio";
@@ -49,6 +62,14 @@ const EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "
 function mimeOf(path: string): string {
   const ext = path.split(".").pop()?.toLowerCase();
   return ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : "image/png";
+}
+
+/** Wildcard files, read when the prompt or a style uses `__name__`; null outside the desktop app */
+export async function loadWildcards(params: GenerationParams): Promise<WildcardFiles | null> {
+  if (!isTauri()) return null;
+  const texts = [params.prompt, params.negativePrompt, ...params.styles.flatMap((s) => [s.prompt, s.negativePrompt])];
+  if (!texts.some((t) => t.includes("__"))) return {};
+  return (await invoke<{ files: WildcardFiles }>("wildcards_list")).files;
 }
 
 /** Runs one generation (all batches) on ComfyUI */
@@ -86,7 +107,8 @@ export async function generateWithComfy(
     const image = addon.enabled ? addonImage(addon) : null;
     if (image) addonImages[addon.id] = await loadName(image);
   }
-  const prefix = filenamePrefix();
+  const wildcards = await loadWildcards(params);
+  const prefix = callbacks.filenamePrefix ?? filenamePrefix();
   let storeFailed = false;
 
   const produced: GeneratedImage[] = [];
@@ -104,6 +126,7 @@ export async function generateWithComfy(
         embeddings: available?.embeddings,
         nodes: available?.nodes,
         addonImages,
+        wildcards,
       });
       if (batch === 0) {
         if (workflow.skippedSteps.length > 0) {
@@ -117,7 +140,7 @@ export async function generateWithComfy(
       const refs = await connection.execute(workflow.prompt, {
         outputNodeId: workflow.outputNodeId,
         signal: callbacks.signal,
-        extraPngInfo: { [METADATA_KEY]: metadataFor(kind, { ...params, seed }) },
+        extraPngInfo: { [METADATA_KEY]: metadataFor(kind, { ...params, seed }, workflow.expanded) },
         onNodeStart: (nodeId) => {
           const label = workflow.nodeLabels[nodeId] ?? workflow.prompt[nodeId]?.class_type ?? "Processing";
           callbacks.onProgress(0, 1, `${label}${batchLabel}`);
@@ -136,7 +159,17 @@ export async function generateWithComfy(
         let galleryPath: string | undefined;
         if (callbacks.store && !storeFailed) {
           try {
-            galleryPath = (await callbacks.store(ref, data, seed))?.path ?? undefined;
+            const prepared = workflow.expanded ?? applyStyles(params.styles, params.prompt, params.negativePrompt);
+            galleryPath =
+              (
+                await callbacks.store(ref, data, {
+                  seed,
+                  params: { ...params, seed },
+                  prompts: prepared,
+                  width: workflow.width,
+                  height: workflow.height,
+                })
+              )?.path ?? undefined;
           } catch (e) {
             storeFailed = true;
             callbacks.onWarning(`Could not add the image to the gallery: ${e instanceof Error ? e.message : String(e)}`);
@@ -154,6 +187,7 @@ export async function generateWithComfy(
           params: { ...params, seed },
           source: { filename: ref.filename, subfolder: ref.subfolder },
           galleryPath,
+          expanded: workflow.expanded,
         });
       }
     }
@@ -171,9 +205,13 @@ export async function generateSimulated(
   params: GenerationParams,
   callbacks: GenerationCallbacks,
 ): Promise<GeneratedImage[]> {
+  const wildcards = await loadWildcards(params);
   const produced: GeneratedImage[] = [];
   for (let batch = 0; batch < params.batches; batch++) {
     const seed = params.seed + batch * params.batchSize;
+    // Same prompt checks as with ComfyUI: syntax errors stop, warnings are shown
+    const prepared = preparePrompts(params, { seed, wildcards });
+    for (const warning of prepared.warnings) callbacks.onWarning(warning);
     const batchLabel = params.batches > 1 ? ` (batch ${batch + 1}/${params.batches})` : "";
     for (let step = 1; step <= params.steps; step++) {
       if (callbacks.signal.aborted) return produced;
@@ -190,6 +228,7 @@ export async function generateSimulated(
         kind,
         createdAt: Date.now(),
         params: { ...params, seed },
+        expanded: prepared.expanded,
       });
     }
   }

@@ -9,13 +9,13 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 - 接続中は ComfyUI で生成します：モデル、VAE、CLIP Skip、サンプラー、スケジューラー、ステップ数、CFG、サイズ、シード、バッチ、i2i の入力画像と Denoise、HiresFix、Upscaler。生成中は進捗と（ComfyUI 側で有効なら）プレビューを表示し、キャンセルできます
 - 未接続のときは Generate Image が**ダミー**の画像を出します
 - モデル・VAE・アップスケールモデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはサンプルの値）
-- 生成画像：ComfyUI の output フォルダ（`%APPDATA%\dev.h2ayashiii.latentstudio\output`、日付ごとのフォルダ）がそのままギャラリーです。ファイル名は Images 画面の設定で `{date}_{time}_{seed}` のような書式で決められます（変数はシード、モデルハッシュ、日付、時刻）。アプリは画像をコピーしません。生成時のパラメータを PNG に埋め込み、Gallery 欄とタイトルバー左の「Images」で一覧、検索（プロンプト、モデル、シード、ファイル名）、パラメータの呼び戻し、Image to Image への送信、フォルダで表示、削除（ごみ箱へ移動）ができます。他のツール（A1111 形式の `parameters`）の画像もパラメータを読み取ります
-- プロンプト：`<lora:名前:強さ>` で LoRA を使えます。`embedding:名前` で埋め込み、`#` または `//` で始まる行はコメントです。`<lora:` と `embedding:` の入力中は、ComfyUI の一覧から候補を出します（Enter / Tab で挿入）
+- 生成画像：ComfyUI の output フォルダ（`%APPDATA%\dev.h2ayashiii.latentstudio\output`、日付ごとのフォルダ）がそのままギャラリーです。ファイル名とフォルダは Images 画面の設定で `{date}_{time}_{seed}` のような書式で決められます（変数はシード、モデルハッシュ、日付、時刻、プロンプト、モデル名、幅、高さ）。アプリは画像をコピーしません。生成時のパラメータを PNG に埋め込み、Gallery 欄とタイトルバー左の「Images」で一覧、検索（プロンプト、モデル、シード、ファイル名）、パラメータの呼び戻し、Image to Image への送信、フォルダで表示、削除（ごみ箱へ移動）ができます。PNG には A1111 形式の `parameters` も書くので、他のツールや Civitai も読めます。他のツールの画像（PNG、JPEG・WebP の EXIF）や ComfyUI のグラフだけの画像からもパラメータを読み取ります。お気に入り、名前の一括変更、output フォルダの変更の自動検知に対応しています
+- プロンプト：`<lora:名前:強さ>` で LoRA を使えます。`embedding:名前` で埋め込み、`#` または `//` で始まる行はコメントです。`<lora:` と `embedding:` の入力中は、ComfyUI の一覧から候補を出します（Enter / Tab で挿入）。構文は色分けして表示します。`__名前__` でワイルドカード（`<アプリのデータフォルダ>/wildcards/名前.txt` の 1 行をシードで選ぶ）、`{a|b}` で選択肢が使えます
 - バックエンド：ComfyUI を WSL Containers（wslc）で動かします。初回起動時に設定画面が開き、モデルフォルダを選んで「Run setup」でインストールします（数 GB をダウンロード）。以降はアプリの起動で ComfyUI も起動し、終了で停止します。タイトルバーの「Backend」から設定、起動・停止、ログを確認できます
-- モデル：タイトルバー左の「Models」で、モデルフォルダのモデルを種類ごとに一覧・検索できます。Stability Matrix の `.cm-info.json` があればその情報を使い、なければ「Get info from Civitai」でファイルのハッシュから Civitai の情報とプレビュー画像を取得します（アカウント不要）。Checkpoint・VAE の設定、LoRA・Embedding のプロンプトへの追加もここからできます
-- Addons：FreeU、RescaleCFG、PAG、SAG、ControlNet（前処理付き、複数可）、IPAdapter（複数可）、LayerDiffuse（透過 PNG）。ステップに FaceDetailer。プロンプト欄の Styles でよく使う文をスタイルとして保存・適用できます
+- モデル：タイトルバー左の「Models」で、モデルフォルダのモデルを種類ごとに一覧・検索できます。Stability Matrix の `.cm-info.json` があればその情報を使い、なければ「Get info from Civitai」でファイルのハッシュから Civitai の情報とプレビュー画像を取得します（アカウント不要）。Checkpoint・VAE の設定、LoRA・Embedding のプロンプトへの追加もここからできます。名前・トリガーワード・メモを手で編集でき（アプリのデータフォルダの `models/user.json`）、Civitai のプレビュー画像は複数枚表示します。モデルフォルダの変更は自動で検知します
+- Addons：FreeU、RescaleCFG、PAG、SAG、ControlNet（前処理付き、複数可）、IPAdapter（複数可）、LayerDiffuse（透過 PNG）。ステップに FaceDetailer と Refiner。HiresFix の Latent の拡大方法を選べます。タイトルバーの Queue で ComfyUI のキューの確認・削除、Help で構文とキー操作（Ctrl+Enter で生成）を表示します。プロンプト欄の Styles でよく使う文をスタイルとして保存・適用できます
 - 追加の機能のため、セットアップで次のカスタムノードを GitHub から入れます（アプリには含みません。ライセンスは各リポジトリのもの）：comfyui_controlnet_aux、ComfyUI_IPAdapter_plus、ComfyUI-Impact-Pack、ComfyUI-Impact-Subpack、ComfyUI-layerdiffuse。ControlNet・IPAdapter・検出モデル（`Ultralytics/bbox/face_yolov8m.pt` など）はモデルフォルダに置いてください
-- 未対応：タグの入力補完、Refiner、Inpainting
+- 未対応：タグの入力補完、Inpainting
 
 進み具合と、やり残している項目の一覧は [docs/plan.md](docs/plan.md) の「5. 進み具合」にあります。
 
@@ -85,7 +85,9 @@ cd src-tauri && LATENT_STUDIO_WSLC=<wslc のパス> cargo test --lib full_lifecy
 | `src/lib/comfy/connection.ts` | WebSocket の接続と、キュー投入から結果の取得までの実行 |
 | `src/lib/comfy/workflow.ts` | パラメータから ComfyUI のグラフ（API 形式）を組み立てる |
 | `src/lib/comfy/transport.ts` | 通信経路（Tauri では Rust 経由、ブラウザでは直接） |
-| `src/lib/prompt/` | プロンプトの解析（LoRA、埋め込み、コメント）と入力補完の候補 |
+| `src/lib/prompt/` | プロンプトの解析（LoRA、埋め込み、コメント）、入力補完の候補、色分け、ワイルドカード |
+| `src-tauri/src/wildcards.rs` | ワイルドカードのファイルの読み取り |
+| `src-tauri/src/watch.rs` | フォルダの変更の検知（output、モデルフォルダ） |
 | `src-tauri/src/gallery/` | 生成画像（output フォルダ）の一覧、埋め込まれたパラメータの読み取り、重複しない保存、削除、サムネイル |
 | `src/lib/gallery.ts`、`src/components/Gallery.tsx`、`src/components/ImageBrowser.tsx` | 生成画像の一覧・検索・呼び戻しと画面 |
 | `src-tauri/src/models/` | モデルフォルダの走査、ハッシュ、情報ファイルと Civitai の情報、サムネイル |

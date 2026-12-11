@@ -54,10 +54,16 @@ export const SAMPLE_VAES: Option[] = [
 ];
 
 export const SAMPLE_UPSCALERS: Option[] = [
-  { value: "latent", label: "Latent (bilinear)" },
+  { value: "latent", label: "Latent" },
   { value: "RealESRGAN_x4plus.pth", label: "RealESRGAN x4plus" },
   { value: "4x-UltraSharp.pth", label: "4x UltraSharp" },
 ];
+
+/** LatentUpscale's methods (ComfyUI nodes.py) */
+export const LATENT_UPSCALE_METHODS: Option[] = ["nearest-exact", "bilinear", "area", "bicubic", "bislerp"].map((value) => ({
+  value,
+  label: value,
+}));
 
 export const WORKFLOWS: Option[] = [{ value: "auto", label: "Auto" }];
 
@@ -81,6 +87,7 @@ export const SIZE_PRESETS: SizePreset[] = [
 ];
 
 export const STEP_MODULE_LABELS: Record<StepModuleType, string> = {
+  refiner: "Refiner",
   hiresFix: "HiresFix",
   upscaler: "Upscaler",
   faceDetailer: "FaceDetailer",
@@ -121,7 +128,7 @@ export function createStepModule(type: StepModuleType): StepModule {
     type,
     enabled: false,
     expanded: false,
-    hiresFix: { scale: 1.5, steps: 10, denoise: 0.5, upscaler: "latent" },
+    hiresFix: { scale: 1.5, steps: 10, denoise: 0.5, upscaler: "latent", latentMethod: "bilinear" },
     upscaler: { model: "RealESRGAN_x4plus.pth", scale: 2 },
     // Impact Pack's defaults, with a lower denoise as usual for faces
     faceDetailer: {
@@ -138,6 +145,8 @@ export function createStepModule(type: StepModuleType): StepModule {
       cycles: 1,
       prompt: "",
     },
+    // A1111's default switch point
+    refiner: { model: "", switchAt: 0.8 },
   };
 }
 
@@ -176,6 +185,7 @@ export function normalizeStepModule(saved: Partial<StepModule> & { type: StepMod
     hiresFix: { ...base.hiresFix, ...saved.hiresFix },
     upscaler: { ...base.upscaler, ...saved.upscaler },
     faceDetailer: { ...base.faceDetailer, ...saved.faceDetailer },
+    refiner: { ...base.refiner, ...saved.refiner },
   };
 }
 

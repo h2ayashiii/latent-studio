@@ -63,6 +63,7 @@ Latent Studio（Tauri）
 - [x] 段階 4：モデル管理（Windows 実機での確認は未）
 - [x] 段階 5：生成画像の管理（Windows 実機での確認は未）
 - [x] 段階 6：生成機能の追加（Windows 実機での確認は未）
+- [x] 段階 7：やり残しのうち、実機なしで作れるものの対応（Windows 実機での確認は未）
 
 ### 5.1 やり残し（終わった段階のうち、未対応・未確認のもの）
 
@@ -76,49 +77,50 @@ Latent Studio（Tauri）
 画面にあるが動かないもの：
 
 - [ ] Workflow の推奨設定ボタン：無効（Model の検索ボタンは段階 4 でモデル画面を開くようにした）。何を推奨値とするか（Civitai の作者の推奨は API で取れない）が決まっていない
-- [ ] タイトルバーの Queue と Help のボタン：表示だけ
+- [x] タイトルバーの Queue と Help のボタン（段階 7）
 
 挙動の制限：
 
 - [ ] バッチ（Batch Size が 2 以上）では 1 つのシードを共有し、画像ごとのシードを記録しない（ComfyUI の EmptyLatentImage の仕様。画像ごとに変えるならバッチを分ける必要がある）
-- [ ] HiresFix の潜在表現の拡大方法は bilinear 固定
-- [ ] 繰り返し生成のとき、同じ警告が毎回表示される
-- [ ] 未接続時のダミー生成では、プロンプトの構文を検証しない
+- [x] HiresFix の潜在表現の拡大方法の選択（段階 7）
+- [x] 繰り返し生成のとき、同じ警告が毎回表示される（段階 7。1 回の生成操作の中では 1 回だけ表示）
+- [x] 未接続時のダミー生成でのプロンプトの構文の検証（段階 7）
 
 段階 5 で対応しなかったもの：
 
-- [ ] output フォルダの場所の変更（`<アプリのデータフォルダ>/output` 固定。バックエンドがこのフォルダをマウントする）
-- [ ] output フォルダの変更の自動検知（いまは Images 画面を開いたときと再走査ボタン。アプリで生成した画像はすぐ一覧に入る）
-- [ ] A1111 形式の `parameters` を PNG に書くこと（SaveImage は extra_pnginfo を JSON の文字列として書くため、A1111 形式のテキストにならない。他のツールや Civitai はこのアプリのパラメータを読めない）
-- [ ] ComfyUI のグラフしかない画像のパラメータの呼び戻し（いまはテキストの入力をプロンプトとして表示・検索するだけ）
-- [ ] JPEG・WebP に埋め込まれた情報の読み取り（ComfyUI の SaveImage は PNG だけを書くため、一覧には出るが情報は読まない）
-- [ ] 外部の ComfyUI（このアプリが起動していないもの）に接続して生成した画像は、その ComfyUI の output と、このアプリの output の 2 か所に残る（このアプリの output には 1 回だけ書く）
-- [ ] i2i で、ギャラリー以外から選んだ入力画像は ComfyUI の input/latent-studio に送られ、削除されない（内容のハッシュの名前なので同じ画像は 1 つだけ）
-- [ ] お気に入り・タグ付け・画像の比較表示
-- [ ] ファイル名の変数の追加（プロンプト、モデル名など。いまはシード、モデルハッシュ、日付、時刻の 4 つ）と、日付のフォルダの書式の変更
-- [ ] すでに保存した画像の名前の一括変更（書式は新しい画像にだけ使う）
+- [ ] output フォルダの場所の変更（`<アプリのデータフォルダ>/output` 固定。バックエンドがこのフォルダをマウントするため、変えるにはセットアップのやり直しが必要）
+- [x] output フォルダの変更の自動検知（段階 7）
+- [x] A1111 形式の `parameters` を PNG に書くこと（段階 7）
+- [x] ComfyUI のグラフしかない画像のパラメータの呼び戻し（段階 7。読めるのは主要な値だけ）
+- [x] JPEG・WebP に埋め込まれた情報の読み取り（段階 7。EXIF の UserComment に A1111 形式のテキストがあるもの）
+- [ ] 外部の ComfyUI（このアプリが起動していないもの）に接続して生成した画像は、その ComfyUI の output と、このアプリの output の 2 か所に残る（外部の ComfyUI のファイルは消せない）
+- [ ] i2i で、ギャラリー以外から選んだ入力画像は ComfyUI の input/latent-studio に送られ、削除されない（内容のハッシュの名前なので同じ画像は 1 つだけ。いつ消してよいかを決めていない）
+- [x] お気に入り（段階 7）
+- [ ] タグ付け・画像の比較表示
+- [x] ファイル名の変数の追加と、フォルダの書式の変更（段階 7）
+- [x] すでに保存した画像の名前の一括変更（段階 7）
 
 段階 6 で対応しなかったもの：
 
-- [ ] SDXL の Refiner
-- [ ] Inpainting（マスクの描画）
+- [x] SDXL の Refiner（段階 7）
+- [ ] Inpainting（マスクの描画。画面の操作を作り込む必要がある）
 - [ ] FaceDetailer での ControlNet の利用、顔以外（手など）の検出モデルを使う複数の Detailer
-- [ ] IPAdapter の複数画像、FaceID、ControlNet の Union モデルの種類の指定
+- [ ] IPAdapter の複数画像、FaceID、ControlNet の Union モデルの種類の指定（FaceID は insightface が必要で、コンテナへの導入を実機で確認していない）
 - [ ] 既定のスタイルの同梱（ライセンスを確認できるものがない）
-- [ ] A1111 形式の `parameters` からの Addons の読み取り
+- [ ] A1111 形式の `parameters` からの Addons の読み取り（A1111 の拡張ごとに書き方が違い、決まった形がない）
 - [ ] カスタムノードの追加・更新の画面（一覧はアプリに固定）
 
 段階 4 で対応しなかったもの：
 
-- [ ] モデルの情報の編集（名前、トリガーワード、メモの手入力）
+- [x] モデルの情報の編集（名前、トリガーワード、メモ）（段階 7）
 - [ ] Civitai 以外の情報源（Hugging Face など）
 - [ ] モデルファイルの移動・名前変更・削除（モデルフォルダは読むだけにしている）
-- [ ] Civitai のプレビュー画像を複数枚表示する
-- [ ] モデルフォルダの変更の自動検知（いまは画面の再走査ボタン）
+- [x] Civitai のプレビュー画像を複数枚表示する（段階 7）
+- [x] モデルフォルダの変更の自動検知（段階 7）
 
 段階 3 で対応しなかったもの：
 
-- [ ] NVIDIA ドライバのバージョンの確認（cu130 には 580 以上が必要）。いまは設定画面の PyTorch の選択で利用者が選ぶ
+- [ ] NVIDIA ドライバのバージョンの確認（cu130 には 580 以上が必要）。いまは設定画面の PyTorch の選択で利用者が選ぶ（実機での確認が必要なため未対応）
   - メモ（方針案）：
     - CUDA の版ごとにイメージを分ける必要はない。CUDA の実行ライブラリは PyTorch と一緒に pip で venv に入るので、切り替えるのは PyTorch の取得先（cu126 / cu128 / cu130）だけ。ComfyUI 自体は CUDA の版を決めていない（README の推奨のみで、機械的に読める対応表はない）
     - 決め手はドライバのバージョンと GPU の世代の 2 つ。cu130 はドライバ 580 以上で、Maxwell・Pascal・Volta 非対応。RTX 50 系（Blackwell）は cu128 以上が必要。cu126・cu128 の最低ドライバは要確認（NVIDIA の公式表）
@@ -128,16 +130,23 @@ Latent Studio（Tauri）
       3. 設定画面で利用者が選び直せるようにしておく
       4. セットアップ後、コンテナ内で `torch.cuda.is_available()`・`get_device_capability()`・`get_arch_list()` を確認し、使えなければ警告する
     - 実機で確認が必要な点：nvidia/cuda イメージの `NVIDIA_REQUIRE_CUDA`（cuda>=13.0）を wslc が見て、古いドライバだと起動を拒否するか。拒否する場合は、ベースイメージを `ubuntu:24.04` にして GPU 用の環境変数だけ自分で付けるか、PyTorch の版に合わせてベースイメージを切り替える。cu130 と cu126 の両方で試してから決める
-- [ ] セットアップの進捗の割合表示（ログと段階の表示のみ）
-- [ ] ComfyUI のバージョンの一覧からの選択（タグ名を入力する）
-- [ ] wslc の VM ディスク（vhdx）の圧縮
+- [ ] セットアップの進捗の割合表示（ログと段階の表示のみ。pip や git の出力から割合を出す方法を実機で確認していない）
+- [x] ComfyUI のバージョンの一覧からの選択（段階 7。タグ名の入力も引き続き可能）
+- [ ] wslc の VM ディスク（vhdx）の圧縮（wslc での手順を実機で確認していない）
 
 段階 2 で対応しなかったもの：
 
 - [ ] タグ（danbooru など）の入力補完：タグの一覧データの入手元とライセンスを決めてから
-- [ ] プロンプトの構文の色分け表示
-- [ ] ワイルドカード（`__name__`）
+- [x] プロンプトの構文の色分け表示（段階 7）
+- [x] ワイルドカード（`__name__`）と選択肢（`{a|b}`）（段階 7）
 - [ ] 埋め込みの書き方は ComfyUI の `embedding:名前` だけ。他の書き方には対応しない
+
+段階 7 で未確認のもの：
+
+- [ ] ComfyUI のバージョンの一覧の取得（GitHub の API。エージェントの環境では GitHub の API が 403 になり、実際の取得を確認できていない）
+- [ ] Windows でのフォルダの変更の検知（notify クレート。Linux でのみ確認）
+- [ ] Civitai のプレビュー画像の複数枚表示（画像の URL を画面で読み込むこと。Civitai への接続はエージェントの環境では確認していない）
+- [ ] 実際のモデルでの Refiner の結果（グラフの検証のみ）
 
 ## 6. 実装の手順
 
@@ -382,6 +391,36 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 - opencv が 3 種類（opencv-python、opencv-contrib-python、opencv-python-headless）同時に入る。Linux の CPU 版では `import cv2` は動いたが、GPU 版のコンテナでの動作は未確認。
 - onnxruntime-gpu（controlnet_aux の一部の前処理）が CUDA 13 の torch と合うか。
 - Windows 実機での実際の生成（各 Addon の効果、FaceDetailer、透過 PNG）。
+
+### 段階 7：やり残しのうち、実機なしで作れるものの対応（実装済み・Windows 実機での確認は未）
+
+- 5.1 のやり残しのうち、実機での確認や利用者の判断がなくても作れるものを実装した。
+
+#### 内容
+
+| 分類 | 実装 | 主なファイル |
+|---|---|---|
+| 生成画面 | タイトルバーの Queue（ComfyUI の `/queue` を 1.5 秒ごとに取得。実行中の中断、待機中の削除・全削除）と Help（構文、キー操作）。Ctrl+Enter で生成 | `src/components/QueueDialog.tsx`、`HelpDialog.tsx`、`src/lib/comfy/client.ts` |
+| 生成画面 | HiresFix の Latent の拡大方法（nearest-exact、bilinear、area、bicubic、bislerp） | `src/lib/comfy/workflow.ts`、`ConfigPanel.tsx` |
+| 生成画面 | 同じ警告は 1 回の生成操作の中で 1 回だけ表示。ダミー生成でもプロンプトの構文を検証 | `src/App.tsx`、`src/lib/generation.ts` |
+| 生成 | Refiner（ステップ）。最初のステップなら `KSamplerAdvanced` 2 つでベースを Switch at まで、残りを Refiner のモデルで続ける。他のステップの後なら Refiner のモデルで Denoise = 1 − Switch at の再サンプリング | `src/lib/comfy/workflow.ts` |
+| プロンプト | 構文の色分け（コメント、LoRA、埋め込み、ワイルドカード、選択肢、重み、括弧）。ワイルドカード `__名前__`（`<アプリのデータフォルダ>/wildcards/名前.txt`、空行と `#` の行は除く）と選択肢 `{a\|b}`。シードから決まるので同じシードなら同じ結果。展開後のプロンプトを画像に記録 | `src/lib/prompt/highlight.ts`、`wildcards.ts`、`src-tauri/src/wildcards.rs` |
+| ギャラリー | PNG に A1111 形式の `parameters` を書く（Latin-1 なら tEXt、そうでなければ iTXt。ComfyUI の chunk は残す） | `src-tauri/src/gallery/meta.rs`、`mod.rs`、`src/lib/gallery.ts` |
+| ギャラリー | ComfyUI のグラフだけの画像から、モデル、プロンプト、シード、ステップ数、CFG、サンプラー、スケジューラー、サイズ、Denoise を読む。JPEG・WebP の EXIF の UserComment から A1111 形式を読む | `src-tauri/src/gallery/meta.rs` |
+| ギャラリー | お気に入り（`favorites.json`）、ファイル名の変数の追加（プロンプト、モデル名、幅、高さ）、フォルダの書式、選んだ画像の名前の一括変更、output フォルダの変更の自動検知（notify） | `src-tauri/src/gallery/mod.rs`、`src-tauri/src/watch.rs`、`ImageBrowser.tsx` |
+| モデル | 情報の手入力（名前、トリガーワード、メモ。アプリのデータフォルダの `models/user.json`。モデルフォルダには書かない）、Civitai のプレビュー画像の複数枚表示（最大 12 枚、NSFW の設定に従う）、モデルフォルダの変更の自動検知 | `src-tauri/src/models/`、`ModelBrowser.tsx` |
+| バックエンド | ComfyUI のバージョンの一覧（GitHub の Comfy-Org/ComfyUI のタグ）から選ぶ。タグ名の入力も可能 | `src-tauri/src/backend/versions.rs`、`BackendDialog.tsx` |
+
+#### 確認済み（エージェントの環境、Linux）
+
+- 単体テスト（TypeScript、68 件）：Refiner のグラフ（最初のステップ、他のステップの後、i2i、モデル未選択のエラー）、bislerp、ワイルドカードと選択肢、色分け、ファイル名・フォルダの書式、A1111 形式の書き出しと読み戻し、グラフからのパラメータ、モデルの手入力の情報。
+- 単体テスト（Rust、45 件）：`parameters` の chunk の追加と置き換え、EXIF の読み取り、グラフからのパラメータ、お気に入りと名前の変更、設定の検証、手入力の情報の保存、タグの並べ替え。`cargo clippy` の警告なし。Windows 向けの `cargo check`。
+- 実際の ComfyUI（CPU、ダミーのモデル）：Refiner（t2i、i2i）、bislerp、ワイルドカードを展開したグラフが `/prompt` の検証を通ること、キューの一覧の取得（`npm run test:integration`、カスタムノードを含めて 11 件）。
+- 実際の ComfyUI の出力の PNG に `parameters` を加えても、元の chunk が残り、画像として読めること。Pillow で `parameters` を読めること（tEXt、iTXt）。Pillow で書いた JPEG・WebP の UserComment を読めること。
+
+#### 未確認
+
+- 5.1 の「段階 7 で未確認のもの」を参照。
 
 ## 7. 動作確認の分担
 

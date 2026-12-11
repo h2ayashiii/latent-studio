@@ -54,7 +54,7 @@ function withLabels(values: string[], known: Option[]): Option[] {
 
 const files = (values: string[]): Option[] => values.map((value) => ({ value, label: stripExtension(value) }));
 
-const LATENT_OPTION: Option = { value: "latent", label: "Latent (bilinear)" };
+const LATENT_OPTION: Option = { value: "latent", label: "Latent" };
 
 export function getOptionLists(options: ComfyOptions | null): OptionLists {
   if (!options) {
