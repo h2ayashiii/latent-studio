@@ -23,7 +23,7 @@ fn setup() -> (tempfile::TempDir, tempfile::TempDir, ModelManager, Arc<Mutex<Vec
     saved.save(data.path()).unwrap();
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
-    let manager = ModelManager::new(data.path().into(), Arc::new(move |p| seen.lock().unwrap().push(p)));
+    let manager = ModelManager::new(data.path().into(), &data.path().join("local"), Arc::new(move |p| seen.lock().unwrap().push(p)));
     (data, models, manager, events)
 }
 
@@ -171,7 +171,7 @@ async fn reads_stability_matrix_files_and_their_hash() {
 #[test]
 fn without_a_models_folder_the_list_is_empty() {
     let data = tempfile::tempdir().unwrap();
-    let manager = ModelManager::new(data.path().into(), Arc::new(|_| {}));
+    let manager = ModelManager::new(data.path().into(), &data.path().join("local"), Arc::new(|_| {}));
     let list = manager.list();
     assert!(list.models_dir.is_none() && list.entries.is_empty());
 }

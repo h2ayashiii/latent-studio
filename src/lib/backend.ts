@@ -32,6 +32,8 @@ export interface BackendInfo {
   wslc: string | null;
   dataDir: string;
   outputDir: string;
+  /** The output folder the running ComfyUI saves to (mounted when it started) */
+  mountedOutputDir: string | null;
   logs: string[];
 }
 

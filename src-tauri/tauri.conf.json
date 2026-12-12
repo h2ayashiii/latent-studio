@@ -26,6 +26,13 @@
         "enable": true,
         "scope": []
       }
+    },
+    "appDirectoriesOverride": {
+      "config": "$CONFIG/LatentStudio",
+      "data": "$DATA/LatentStudio",
+      "localData": "$LOCALDATA/LatentStudio",
+      "cache": "$CACHE/LatentStudio",
+      "log": "$LOCALDATA/LatentStudio/logs"
     }
   },
   "bundle": {

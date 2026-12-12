@@ -1,18 +1,19 @@
 //! Generated images.
 //!
-//! The gallery is ComfyUI's output folder itself (`<app data>/output`, mounted into the container
-//! as `/app/output`), so images made by the app's own ComfyUI are never copied. Images from another
+//! The gallery is ComfyUI's output folder itself (`<app data>/output` or the folder the user
+//! chose, see `crate::output`; mounted into the container as `/app/output`), so images made by the app's own ComfyUI are never copied. Images from another
 //! ComfyUI (one the app does not run) are written there once; a file that is already there with the
 //! same content is not written again.
 //!
-//! The app keeps only a cache in `gallery/`: `index.json` (what each file says about its
-//! parameters, by path, size and time) and `thumbs/`.
+//! The app keeps a cache in `<local app data>/gallery/`: `index.json` (what each file says about its
+//! parameters, by path, size and time) and `thumbs/`; and in `<app data>/gallery/` the settings
+//! (`settings.json`) and favorites (`favorites.json`).
 
 mod meta;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
 
 use base64::Engine;
@@ -69,6 +70,8 @@ struct IndexEntry {
 #[serde(default)]
 struct Index {
     version: u32,
+    /// The output folder the entries are for
+    output: String,
     entries: HashMap<String, IndexEntry>,
 }
 
@@ -76,8 +79,11 @@ struct Index {
 const INDEX_VERSION: u32 = 2;
 
 pub struct Gallery {
-    output_dir: PathBuf,
+    output_dir: RwLock<PathBuf>,
+    /// Index and thumbnails (local app data)
     cache_dir: PathBuf,
+    /// Settings and favorites (app data)
+    data_dir: PathBuf,
     index: Mutex<Option<Index>>,
     favorites: Mutex<Option<HashSet<String>>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -295,8 +301,29 @@ fn same_content(path: &Path, bytes: &[u8]) -> bool {
 }
 
 impl Gallery {
-    pub fn new(output_dir: PathBuf, cache_dir: PathBuf) -> Self {
-        Self { output_dir, cache_dir, index: Mutex::new(None), favorites: Mutex::new(None), watcher: Mutex::new(None) }
+    pub fn new(output_dir: PathBuf, cache_dir: PathBuf, data_dir: PathBuf) -> Self {
+        Self {
+            output_dir: RwLock::new(output_dir),
+            cache_dir,
+            data_dir,
+            index: Mutex::new(None),
+            favorites: Mutex::new(None),
+            watcher: Mutex::new(None),
+        }
+    }
+
+    pub fn output(&self) -> PathBuf {
+        self.output_dir.read().unwrap().clone()
+    }
+
+    /// Uses another output folder: the index starts over (thumbnails of files that are not there
+    /// are pruned by the next list). Favorites stay, by path in the folder.
+    pub fn set_output(&self, dir: PathBuf) {
+        let mut index = self.index.lock().unwrap();
+        *self.output_dir.write().unwrap() = dir.clone();
+        let fresh = Index { version: INDEX_VERSION, output: dir.to_string_lossy().into_owned(), entries: HashMap::new() };
+        self.save_index(&fresh);
+        *index = Some(fresh);
     }
 
     fn index_file(&self) -> PathBuf {
@@ -310,11 +337,12 @@ impl Gallery {
     fn with_index<T>(&self, f: impl FnOnce(&mut Index) -> T) -> T {
         let mut guard = self.index.lock().unwrap();
         let index = guard.get_or_insert_with(|| {
+            let output = self.output().to_string_lossy().into_owned();
             std::fs::read_to_string(self.index_file())
                 .ok()
                 .and_then(|t| serde_json::from_str::<Index>(&t).ok())
-                .filter(|i| i.version == INDEX_VERSION)
-                .unwrap_or(Index { version: INDEX_VERSION, entries: HashMap::new() })
+                .filter(|i| i.version == INDEX_VERSION && i.output == output)
+                .unwrap_or(Index { version: INDEX_VERSION, output, entries: HashMap::new() })
         });
         f(index)
     }
@@ -356,7 +384,8 @@ impl Gallery {
 
     pub fn list(&self) -> GalleryList {
         let mut files = Vec::new();
-        walk(&self.output_dir, &self.output_dir, &mut files);
+        let output = self.output();
+        walk(&output, &output, &mut files);
         let mut images = self.with_index(|index| {
             let mut changed = false;
             let mut images = Vec::with_capacity(files.len());
@@ -375,7 +404,7 @@ impl Gallery {
         });
         self.prune_thumbnails(&images);
         images.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.path.cmp(&a.path)));
-        GalleryList { dir: self.output_dir.to_string_lossy().into_owned(), images }
+        GalleryList { dir: output.to_string_lossy().into_owned(), images }
     }
 
     fn prune_thumbnails(&self, images: &[GalleryImage]) {
@@ -391,7 +420,7 @@ impl Gallery {
 
     /// An image in the output folder, by its relative path
     fn resolve(&self, rel: &str) -> Result<PathBuf, String> {
-        let path = self.output_dir.join(checked_relative(rel)?);
+        let path = self.output().join(checked_relative(rel)?);
         if !is_image(&path) || !path.is_file() {
             return Err(format!("No such image: {rel}"));
         }
@@ -450,7 +479,7 @@ impl Gallery {
         if !is_image(&rel) {
             return Err(format!("Not an image file: {filename}"));
         }
-        let source = self.output_dir.join(&rel);
+        let source = self.output().join(&rel);
         let dir = source.parent().ok_or("No folder")?.to_path_buf();
         let ext = source.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let source_stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -505,7 +534,7 @@ impl Gallery {
                 }
             }
         };
-        let rel = relative_name(target.strip_prefix(&self.output_dir).map_err(|e| e.to_string())?);
+        let rel = relative_name(target.strip_prefix(self.output()).map_err(|e| e.to_string())?);
         let metadata = std::fs::metadata(&target).map_err(|e| e.to_string())?;
         let image = self.with_index(|index| {
             let (image, changed) = self.image(index, &rel, &target, &metadata);
@@ -518,7 +547,7 @@ impl Gallery {
     }
 
     fn favorites_file(&self) -> PathBuf {
-        self.cache_dir.join("favorites.json")
+        self.data_dir.join("favorites.json")
     }
 
     fn with_favorites<T>(&self, f: impl FnOnce(&mut HashSet<String>) -> T) -> T {
@@ -536,7 +565,7 @@ impl Gallery {
     fn save_favorites(&self, set: &HashSet<String>) -> Result<(), String> {
         let mut list: Vec<&String> = set.iter().collect();
         list.sort();
-        std::fs::create_dir_all(&self.cache_dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
         std::fs::write(self.favorites_file(), serde_json::to_string(&list).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())
     }
@@ -571,14 +600,14 @@ impl Gallery {
         let target = match free_name(&dir, &stem, &ext, &bytes, Some(&source)) {
             Slot::Free(target) => target,
             Slot::Same(existing) => {
-                let existing = relative_name(existing.strip_prefix(&self.output_dir).map_err(|e| e.to_string())?);
+                let existing = relative_name(existing.strip_prefix(self.output()).map_err(|e| e.to_string())?);
                 return Err(format!("The same image is already saved as {existing}"));
             }
         };
         if target != source {
             std::fs::rename(&source, &target).map_err(|e| format!("Cannot rename {rel}: {e}"))?;
         }
-        let new_rel = relative_name(target.strip_prefix(&self.output_dir).map_err(|e| e.to_string())?);
+        let new_rel = relative_name(target.strip_prefix(self.output()).map_err(|e| e.to_string())?);
         let old_rel = relative_name(&checked_relative(rel)?);
         self.with_favorites(|set| {
             if set.remove(&old_rel) {
@@ -596,7 +625,7 @@ impl Gallery {
     }
 
     fn settings_file(&self) -> PathBuf {
-        self.cache_dir.join("settings.json")
+        self.data_dir.join("settings.json")
     }
 
     pub fn settings(&self) -> GallerySettings {
@@ -608,7 +637,7 @@ impl Gallery {
 
     pub fn save_settings(&self, settings: &GallerySettings) -> Result<(), String> {
         settings.validate()?;
-        std::fs::create_dir_all(&self.cache_dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
         let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
         std::fs::write(self.settings_file(), text).map_err(|e| e.to_string())
     }
@@ -651,16 +680,41 @@ impl Gallery {
 
 pub struct GalleryHandle(pub Arc<Gallery>);
 
-pub fn create(app: &AppHandle) -> Result<Gallery, String> {
+pub fn create(app: &AppHandle, output_dir: PathBuf) -> Result<Gallery, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    // The folder the backend mounts as ComfyUI's output (backend::core)
-    let output_dir = data_dir.join("output");
-    let _ = std::fs::create_dir_all(&output_dir);
+    let local_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     // Full-size images are shown with the asset protocol, limited to this folder
     app.asset_protocol_scope().allow_directory(&output_dir, true).map_err(|e| e.to_string())?;
-    let gallery = Gallery::new(output_dir.clone(), data_dir.join("gallery"));
+    let gallery = Gallery::new(output_dir.clone(), local_dir.join("gallery"), data_dir.join("gallery"));
     *gallery.watcher.lock().unwrap() = crate::watch::watch(app, &output_dir, CHANGED_EVENT);
     Ok(gallery)
+}
+
+/// The output folder: where it is, and the default
+#[tauri::command]
+pub fn gallery_output(output: State<'_, crate::output::OutputHandle>) -> crate::output::OutputInfo {
+    output.0.info()
+}
+
+/// Changes the output folder (None: the default). Images already saved stay where they are.
+#[tauri::command]
+pub async fn gallery_set_output(
+    app: AppHandle,
+    gallery: State<'_, GalleryHandle>,
+    output: State<'_, crate::output::OutputHandle>,
+    path: Option<String>,
+) -> Result<crate::output::OutputInfo, String> {
+    let (gallery, output) = (gallery.0.clone(), output.0.clone());
+    let dir = {
+        let output = output.clone();
+        tokio::task::spawn_blocking(move || output.set(path.as_deref())).await.map_err(|e| e.to_string())??
+    };
+    if dir != gallery.output() {
+        app.asset_protocol_scope().allow_directory(&dir, true).map_err(|e| e.to_string())?;
+        gallery.set_output(dir.clone());
+        *gallery.watcher.lock().unwrap() = crate::watch::watch(&app, &dir, CHANGED_EVENT);
+    }
+    Ok(output.info())
 }
 
 async fn blocking<T: Send + 'static>(
@@ -748,7 +802,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Gallery) {
         let dir = tempfile::tempdir().unwrap();
-        let gallery = Gallery::new(dir.path().join("output"), dir.path().join("cache"));
+        let gallery = Gallery::new(dir.path().join("output"), dir.path().join("cache"), dir.path().join("data"));
         std::fs::create_dir_all(dir.path().join("output")).unwrap();
         (dir, gallery)
     }
@@ -779,7 +833,7 @@ mod tests {
 
         // A fresh instance reads the cache; removed files drop out of it
         std::fs::remove_file(out.join("other.png")).unwrap();
-        let again = Gallery::new(out.clone(), dir.path().join("cache"));
+        let again = Gallery::new(out.clone(), dir.path().join("cache"), dir.path().join("data"));
         assert_eq!(again.list().images.len(), 2);
         let index: Index = serde_json::from_str(&std::fs::read_to_string(dir.path().join("cache/index.json")).unwrap()).unwrap();
         assert_eq!(index.entries.len(), 2);
@@ -930,7 +984,7 @@ mod tests {
         let renamed = gallery.rename("day/a.png", "b").unwrap();
         assert_eq!(renamed.path, "day/b-1.png");
         assert!(renamed.favorite);
-        let fresh = Gallery::new(dir.path().join("output"), dir.path().join("cache"));
+        let fresh = Gallery::new(dir.path().join("output"), dir.path().join("cache"), dir.path().join("data"));
         assert_eq!(fav(&fresh, "day/b-1.png"), Some(true));
         assert_eq!(gallery.rename("day/b-1.png", "b-1").unwrap().path, "day/b-1.png");
         assert!(gallery.rename("day/b.png", " ").is_err());
@@ -951,6 +1005,38 @@ mod tests {
         assert!(gallery.read("../cache/index.json").is_err());
         assert!(gallery.thumbnail("missing.png").is_err());
         assert!(gallery.delete(&["../x.png".into()]).is_err());
+    }
+
+    #[test]
+    fn changes_the_output_folder() {
+        let (dir, gallery) = setup();
+        gallery.store("", "a.png", None, &png_with_text(2, 2, &[]), None).unwrap();
+        gallery.set_favorite(&["a.png".into()], true).unwrap();
+        assert_eq!(gallery.list().images.len(), 1);
+
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(other.join("LatentStudio")).unwrap();
+        std::fs::write(other.join("LatentStudio/b.png"), png_with_text(2, 2, &[])).unwrap();
+        gallery.set_output(other.clone());
+        let list = gallery.list();
+        assert_eq!(list.dir, other.to_string_lossy());
+        assert_eq!(list.images.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(), vec!["LatentStudio/b.png"]);
+        // New images go to the new folder; the old ones stay
+        gallery.store("", "c.png", None, &png_with_text(3, 3, &[]), None).unwrap();
+        assert!(other.join("c.png").is_file());
+        assert!(dir.path().join("output/a.png").is_file());
+        // The index is for the new folder, also after a restart
+        let again = Gallery::new(other.clone(), dir.path().join("cache"), dir.path().join("data"));
+        assert_eq!(again.list().images.len(), 2);
+        let back = Gallery::new(dir.path().join("output"), dir.path().join("cache"), dir.path().join("data"));
+        let images = back.list().images;
+        assert_eq!(images.len(), 1);
+        // Favorites are kept by path
+        assert!(images[0].favorite);
+        // Settings and favorites are in the data folder, the index and thumbnails in the cache
+        assert!(dir.path().join("data/favorites.json").is_file());
+        assert!(dir.path().join("cache/index.json").is_file());
+        assert!(!dir.path().join("cache/favorites.json").exists());
     }
 
     #[test]
@@ -989,7 +1075,7 @@ mod tests {
     fn comfy_output() {
         let dir = PathBuf::from(std::env::var("LATENT_STUDIO_COMFY_OUTPUT").expect("LATENT_STUDIO_COMFY_OUTPUT"));
         let cache = tempfile::tempdir().unwrap();
-        let list = Gallery::new(dir, cache.path().to_path_buf()).list();
+        let list = Gallery::new(dir, cache.path().to_path_buf(), cache.path().join("data")).list();
         let ours = list.images.iter().find(|i| i.meta.latent_studio.is_some()).expect("an image with parameters");
         assert_eq!(ours.meta.latent_studio.as_ref().unwrap()["params"]["prompt"], "a red square");
         assert!(ours.meta.comfy_graph);
@@ -998,7 +1084,7 @@ mod tests {
         // A PNG that ComfyUI wrote keeps its chunks and decodes after the parameters are added
         let bytes = std::fs::read(&ours.file).unwrap();
         let copy = tempfile::tempdir().unwrap();
-        let gallery = Gallery::new(copy.path().join("out"), copy.path().join("cache"));
+        let gallery = Gallery::new(copy.path().join("out"), copy.path().join("cache"), copy.path().join("data"));
         let stored = gallery.store("x", "a.png", Some("named"), &bytes, Some("a red square\nSteps: 2, Seed: 1")).unwrap();
         assert_eq!(stored.image.meta.parameters.as_deref(), Some("a red square\nSteps: 2, Seed: 1"));
         assert_eq!(stored.image.meta.latent_studio, ours.meta.latent_studio);

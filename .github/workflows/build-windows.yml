@@ -69,7 +69,7 @@ jobs:
             "Run 'Latent Studio.exe'. No installation is needed.",
             "Needs the Microsoft Edge WebView2 Runtime (included in Windows 11).",
             "Settings, the gallery output and the backend data are stored in",
-            "%APPDATA%\dev.h2ayashiii.latentstudio, the same as the installed version."
+            "%APPDATA%\LatentStudio, the same as the installed version."
           ) | Set-Content -Encoding utf8 "$portable/README.txt"
           Compress-Archive -Path $portable -DestinationPath "$out/$name-portable.zip"
 

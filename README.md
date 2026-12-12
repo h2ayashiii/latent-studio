@@ -9,7 +9,7 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 - 接続中は ComfyUI で生成します：モデル、VAE、CLIP Skip、サンプラー、スケジューラー、ステップ数、CFG、サイズ、シード、バッチ、i2i の入力画像と Denoise、HiresFix、Upscaler。生成中は進捗と（ComfyUI 側で有効なら）プレビューを表示し、キャンセルできます
 - 未接続のときは Generate Image が**ダミー**の画像を出します
 - モデル・VAE・アップスケールモデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはサンプルの値）
-- 生成画像：ComfyUI の output フォルダ（`%APPDATA%\dev.h2ayashiii.latentstudio\output`、日付ごとのフォルダ）がそのままギャラリーです。ファイル名とフォルダは Images 画面の設定で `{date}_{time}_{seed}` のような書式で決められます（変数はシード、モデルハッシュ、日付、時刻、プロンプト、モデル名、幅、高さ）。アプリは画像をコピーしません。生成時のパラメータを PNG に埋め込み、Gallery 欄とタイトルバー左の「Images」で一覧、検索（プロンプト、モデル、シード、ファイル名）、パラメータの呼び戻し、Image to Image への送信、フォルダで表示、削除（ごみ箱へ移動）ができます。PNG には A1111 形式の `parameters` も書くので、他のツールや Civitai も読めます。他のツールの画像（PNG、JPEG・WebP の EXIF）や ComfyUI のグラフだけの画像からもパラメータを読み取ります。お気に入り、名前の一括変更、output フォルダの変更の自動検知に対応しています
+- 生成画像：ComfyUI の output フォルダ（既定は `%APPDATA%\LatentStudio\output`、日付ごとのフォルダ。Images 画面の設定で変えられます）がそのままギャラリーです。ファイル名とフォルダは Images 画面の設定で `{date}_{time}_{seed}` のような書式で決められます（変数はシード、モデルハッシュ、日付、時刻、プロンプト、モデル名、幅、高さ）。アプリは画像をコピーしません。生成時のパラメータを PNG に埋め込み、Gallery 欄とタイトルバー左の「Images」で一覧、検索（プロンプト、モデル、シード、ファイル名）、パラメータの呼び戻し、Image to Image への送信、フォルダで表示、削除（ごみ箱へ移動）ができます。PNG には A1111 形式の `parameters` も書くので、他のツールや Civitai も読めます。他のツールの画像（PNG、JPEG・WebP の EXIF）や ComfyUI のグラフだけの画像からもパラメータを読み取ります。お気に入り、名前の一括変更、output フォルダの変更の自動検知に対応しています
 - プロンプト：`<lora:名前:強さ>` で LoRA を使えます。`embedding:名前` で埋め込み、`#` または `//` で始まる行はコメントです。`<lora:` と `embedding:` の入力中は、ComfyUI の一覧から候補を出します（Enter / Tab で挿入）。構文は色分けして表示します。`__名前__` でワイルドカード（`<アプリのデータフォルダ>/wildcards/名前.txt` の 1 行をシードで選ぶ）、`{a|b}` で選択肢が使えます
 - バックエンド：ComfyUI を WSL Containers（wslc）で動かします。初回起動時に設定画面が開き、モデルフォルダを選んで「Run setup」でインストールします（数 GB をダウンロード）。以降はアプリの起動で ComfyUI も起動し、終了で停止します。タイトルバーの「Backend」から設定、起動・停止、ログを確認できます
 - モデル：タイトルバー左の「Models」で、モデルフォルダのモデルを種類ごとに一覧・検索できます。Stability Matrix の `.cm-info.json` があればその情報を使い、なければ「Get info from Civitai」でファイルのハッシュから Civitai の情報とプレビュー画像を取得します（アカウント不要）。Checkpoint・VAE の設定、LoRA・Embedding のプロンプトへの追加もここからできます。名前・トリガーワード・メモを手で編集でき（アプリのデータフォルダの `models/user.json`）、Civitai のプレビュー画像は複数枚表示します。モデルフォルダの変更は自動で検知します
@@ -27,7 +27,7 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 
 自分で起動した ComfyUI に接続することもできます（タイトルバーの接続設定）。Stability Matrix フォークの「ComfyUI (WSL Container)」なども `127.0.0.1:8188` で使えます。その場合はバックエンドの「Start with the app」を外し、ポートが重ならないようにしてください。
 
-実装の手順と設計方針は [docs/plan.md](docs/plan.md) にあります。
+実装の手順と設計方針は [docs/plan.md](docs/plan.md) にあります。アプリ・wslc・ComfyUI の関係と、モデルや生成画像などのファイルの置き場所は [docs/architecture.md](docs/architecture.md) にまとめています。
 
 ## 開発環境（Windows）
 
@@ -49,7 +49,7 @@ npm run tauri dev
 ## GitHub Actions
 
 - CI（`.github/workflows/ci.yml`）：PR の作成と push のたびに、型チェック、フロントエンドのビルド、単体テスト、Rust の clippy とテスト（Linux、Windows）を実行します。ComfyUI などが必要なテストは実行しません
-- Windows のビルド（`.github/workflows/build-windows.yml`）：Actions の「Build Windows」→「Run workflow」で、インストーラー（`-setup.exe`）とポータブル版（`-portable.zip`）を作り、実行結果の Artifacts に置きます。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。ポータブル版もデータは `%APPDATA%\dev.h2ayashiii.latentstudio` に置きます
+- Windows のビルド（`.github/workflows/build-windows.yml`）：Actions の「Build Windows」→「Run workflow」で、インストーラー（`-setup.exe`）とポータブル版（`-portable.zip`）を作り、実行結果の Artifacts に置きます。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。ポータブル版もデータは `%APPDATA%\LatentStudio` に置きます
 
 詳細は [docs/plan.md](docs/plan.md) の段階 8 にあります。
 

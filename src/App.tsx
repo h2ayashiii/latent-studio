@@ -83,6 +83,17 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend.stop, disconnectComfy, notify]);
 
+  const restartBackend = useCallback(async () => {
+    try {
+      disconnectComfy();
+      await backend.stop();
+      await connectComfy(await backend.start());
+    } catch (e) {
+      notify("error", String(e));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backend.start, backend.stop, connectComfy, disconnectComfy, notify]);
+
   // Models added or removed: ComfyUI lists them again (it checks its folders on each request)
   const refreshOptionsRef = useRef(comfy.refreshOptions);
   refreshOptionsRef.current = comfy.refreshOptions;
@@ -433,6 +444,7 @@ export function App() {
             onDelete={deleteImages}
             onRename={(items) => void renameImages(items)}
             notify={notify}
+            onRestartBackend={restartBackend}
           />
         </main>
       )}

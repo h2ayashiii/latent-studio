@@ -2,6 +2,7 @@ mod backend;
 mod comfy;
 mod gallery;
 mod models;
+mod output;
 mod watch;
 mod wildcards;
 
@@ -28,12 +29,15 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(comfy::ComfyState::default())
         .setup(|app| {
-            let backend = backend::create(app.handle())?;
+            let data_dir = app.path().app_data_dir()?;
+            let output = Arc::new(output::OutputDir::load(&data_dir));
+            app.manage(output::OutputHandle(output.clone()));
+            let backend = backend::create(app.handle(), output.clone())?;
             app.manage(backend::BackendHandle(Arc::new(backend)));
             let models = models::create(app.handle())?;
             models.watch(app.handle());
             app.manage(models::ModelHandle(Arc::new(models)));
-            let gallery = gallery::create(app.handle())?;
+            let gallery = gallery::create(app.handle(), output.get())?;
             app.manage(gallery::GalleryHandle(Arc::new(gallery)));
             Ok(())
         })
@@ -64,6 +68,8 @@ pub fn run() {
             gallery::gallery_rename,
             gallery::gallery_settings,
             gallery::gallery_save_settings,
+            gallery::gallery_output,
+            gallery::gallery_set_output,
             comfy::comfy_http,
             comfy::comfy_ws_open,
             comfy::comfy_ws_close,
