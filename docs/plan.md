@@ -67,7 +67,7 @@ Latent Studio（Tauri）
 - [x] 段階 8：GitHub Actions（PR のテスト、Windows のインストーラーとポータブル版の手動ビルド）（ビルドした exe の実機での起動は未確認）
 - [x] アプリのデータフォルダの名前を `LatentStudio` に変更し、構成とファイルの置き場所を [architecture.md](architecture.md) にまとめた（Windows 実機での移動は未確認）
 - [x] バックエンドの画面の整理：タイトルバーのランプと歯車、インストール画面の必要なもののチェック、設定画面、モデルフォルダの既定をドキュメントに（Windows 実機での確認は未）
-- [x] 不具合の修正：ComfyUI のバージョン一覧の 403、バックエンドの画面のサイズとログの追従、シードの更新のタイミング、Ctrl+Enter での停止、wslc の後片付けの追加（Windows 実機での確認は未）
+- [x] 不具合の修正：ComfyUI のバージョン一覧の 403、バックエンドの画面のサイズとログの追従、シードの更新のタイミング、Ctrl+Enter での停止、wslc の後片付けの追加、Civitai の情報の取得対象と Civitai を開くボタン、config・output・Dockerfile をドキュメントに（Windows 実機での確認は未）
 
 ### 5.1 やり残し（終わった段階のうち、未対応・未確認のもの）
 
@@ -509,8 +509,13 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
   - セットアップの成功後に、土台のイメージ（`nvidia/cuda:13.0.0-base-ubuntu24.04`）のタグを外す。いまは自分のイメージが同じレイヤーを使うので空きは増えないが、Dockerfile の土台を変えたときに古い土台を残さないため。
   - セットアップの最後に `~/.cache` の pip と uv のキャッシュを消す。セットアップ中の uv のキャッシュも `/pipcache`（終われば消すボリューム）に向けた。
   - セットアップの失敗・中止のときに、pip のダウンロードのキャッシュのボリュームと、新しく作り始めた venv のボリュームを消す。インストール済みの venv は消さない。イメージは残す。やり直すときは、PyTorch などを再びダウンロードする。
+- モデル画面の「Get info from Civitai」：まだ調べていないモデルのうち、情報かプレビューのないものだけを調べる（`.cm-info.json` とプレビュー画像がそろっているモデルは調べない）。
+- モデル画面の「Open on Civitai」が反応しない：URL を開く許可の範囲（scope）がなく、`openUrl` が拒否されていた（エラーは画面に出ていなかった）。`https://civitai.com/*` だけを許可した。ボタン名は「Civitai ↗」。開けないときと「Show in folder」が失敗したときはエラーを表示する。
+- config、output（既定）、Dockerfile の置き場所を `%APPDATA%\LatentStudio` から `ドキュメント\LatentStudio`（`Config`、`Output`、`wslc`）に移した。モデルフォルダ（`Models`）と同じ場所。設定とキャッシュは `%APPDATA%`・`%LOCALAPPDATA%` に残す。古い場所のファイルは移さない（リリース前のため）。Linux でドキュメントフォルダが決まっていないときは `~/Documents` を使う。
 - 確認済み（Linux）：
   - Rust の単体テスト（制限のメッセージ、失敗時の後片付けのコマンド）と clippy。
+  - Xvfb でアプリを起動し、`~/Documents/LatentStudio` に `Models`（サブフォルダ付き）と `Output` ができ、アプリのデータフォルダに `output` ができないこと。
+  - ブラウザで模擬して、「Get info from Civitai」が情報かプレビューのないモデルだけを送ること、「Civitai ↗」と「Show in folder」がコマンドを呼ぶこと。許可の範囲 `https://civitai.com/*` が Civitai の URL に合い、ほかのホストに合わないこと（glob の照合で確認）。
   - ブラウザで模擬して、画面のサイズが変わらないこと、ログの追従、問い合わせとチェックが 1 回ずつになること（修正前は 303 回）。
   - 模擬の生成で、押したときにシードが変わることと Ctrl+Enter で止まること。
 - 未確認：

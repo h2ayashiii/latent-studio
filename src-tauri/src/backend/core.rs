@@ -92,6 +92,7 @@ pub struct Backend {
     output: Arc<OutputDir>,
     /// `<Documents>/LatentStudio/Models`, used when no models folder is chosen
     default_models: PathBuf,
+    home: PathBuf,
     wslc: Option<PathBuf>,
     sink: EventSink,
     shared: Arc<Mutex<Shared>>,
@@ -100,11 +101,13 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub fn new(data_dir: PathBuf, output: Arc<OutputDir>, default_models: PathBuf, wslc: Option<PathBuf>, sink: EventSink) -> Self {
+    /// `home`: the app's folder in the user's documents, for the default models folder, the config and the build files
+    pub fn new(data_dir: PathBuf, home: PathBuf, output: Arc<OutputDir>, wslc: Option<PathBuf>, sink: EventSink) -> Self {
         let backend = Self {
             data_dir,
             output,
-            default_models,
+            default_models: home.join("Models"),
+            home,
             wslc,
             sink,
             shared: Arc::new(Mutex::new(Shared {
@@ -152,7 +155,7 @@ impl Backend {
     }
 
     fn config_dir(&self) -> PathBuf {
-        self.data_dir.join("config")
+        self.home.join("Config")
     }
 
     fn saved(&self) -> SavedBackend {
@@ -299,7 +302,7 @@ impl Backend {
         if process::run_quiet(wslc, &["image".into(), "inspect".into(), image.clone()]).await {
             log(format!("Image {image} is already built"));
         } else {
-            let context = self.data_dir.join("wslc");
+            let context = self.home.join("wslc");
             std::fs::create_dir_all(&context).map_err(|e| e.to_string())?;
             std::fs::write(context.join("Dockerfile"), plan::dockerfile()).map_err(|e| e.to_string())?;
             let status = process::run_logged(wslc, &plan::build_args(&tag, &context), log.clone()).await?;
@@ -567,9 +570,9 @@ mod tests {
             BackendEvent::Status(status) => seen.lock().unwrap().push(status.phase),
             BackendEvent::Log(line) => println!("{line}"),
         });
-        let output = Arc::new(OutputDir::load(&data_dir));
-        let models = data_dir.join("Documents/LatentStudio/Models");
-        (Backend::new(data_dir, output, models, wslc, sink), phases)
+        let home = data_dir.join("Documents/LatentStudio");
+        let output = Arc::new(OutputDir::load(&data_dir, home.join("Output")));
+        (Backend::new(data_dir, home, output, wslc, sink), phases)
     }
 
     #[test]
@@ -654,7 +657,7 @@ mod tests {
             .unwrap();
         println!("checkpoints: {body}");
         assert!(body.contains("ckpt_name"));
-        assert!(dir.path().join("config/extra_model_paths.yaml").is_file());
+        assert!(dir.path().join("Documents/LatentStudio/Config/extra_model_paths.yaml").is_file());
 
         backend.stop().await.unwrap();
         assert_eq!(backend.status().phase, Phase::Stopped);
