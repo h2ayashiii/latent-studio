@@ -17,7 +17,7 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 - 追加の機能のため、セットアップで次のカスタムノードを GitHub から入れます（アプリには含みません。ライセンスは各リポジトリのもの）：comfyui_controlnet_aux、ComfyUI_IPAdapter_plus、ComfyUI-Impact-Pack、ComfyUI-Impact-Subpack、ComfyUI-layerdiffuse。ControlNet・IPAdapter・検出モデル（`ultralytics/bbox/face_yolov8m.pt` など）はモデルフォルダに置いてください
 - 未対応：タグの入力補完、Inpainting
 
-進み具合と、やり残している項目の一覧は [docs/plan.md](docs/plan.md) の「5. 進み具合」にあります。
+進み具合は [docs/plan.md](docs/plan.md) の「5. 進み具合」に、やり残している項目は issue [#13](https://github.com/h2ayashiii/latent-studio/issues/13) にあります。
 
 ### バックエンドの前提
 
