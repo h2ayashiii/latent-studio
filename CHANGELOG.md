@@ -1,0 +1,13 @@
+# 変更履歴
+
+## 0.1.0（未リリース）
+
+最初の版。機能の一覧は [docs/features.md](docs/features.md)、各段階の実装の記録は [docs/history/](docs/history/) にあります。
+
+- 生成画面：Text to Image / Image to Image のプロジェクト、Config・Prompt・Image Output・Gallery、ComfyUI での生成と未接続時のダミー生成
+- プロンプト：LoRA、埋め込み、コメント、入力補完、色分け、ワイルドカード、選択肢、Styles
+- Addons と Steps：FreeU、RescaleCFG、PAG、SAG、ControlNet、IPAdapter、LayerDiffuse、HiresFix、Upscaler、FaceDetailer、Refiner
+- バックエンド：ComfyUI の WSL Containers（wslc）でのセットアップ・起動・停止・アンインストール、必要なもののチェック、アプリ専用のセッション、WSL の中の容量の確認と削除
+- 生成画像：output フォルダをそのままギャラリーとして使う一覧・検索・パラメータの呼び戻し、A1111 形式のパラメータの書き込み、フォルダ、お気に入り、名前の一括変更
+- モデル：モデルフォルダの一覧・検索、`.cm-info.json` と Civitai の情報、手入力の情報
+- GitHub Actions：PR ごとのテスト、Windows のインストーラーとポータブル版の手動ビルド

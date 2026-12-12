@@ -1,0 +1,140 @@
+import { KIND_LABELS, SAMPLERS, SCHEDULERS, STEP_MODULE_LABELS } from "../../defaults";
+import type { GalleryItem, GallerySource } from "../../lib/gallery";
+import { formatSize } from "../../lib/models";
+import { revealImage } from "../Gallery";
+import type { ImageBrowserProps as Props } from "./types";
+
+export const SOURCE_LABELS: Record<GallerySource, string> = {
+  latentStudio: "Latent Studio",
+  parameters: "Other tools (A1111 style)",
+  comfyui: "ComfyUI graph only",
+  none: "No information",
+};
+
+function label(options: { value: string; label: string }[], value: string) {
+  return options.find((o) => o.value === value)?.label ?? value;
+}
+
+function copy(text: string, notify: Props["notify"]) {
+  void navigator.clipboard.writeText(text).then(
+    () => notify("info", "Copied"),
+    () => notify("error", "Could not copy"),
+  );
+}
+
+export function Details({
+  item,
+  onFavorite,
+  onContextMenu,
+  ...props
+}: Omit<Props, "gallery" | "onDelete" | "onRename" | "onRestartBackend"> & {
+  item: GalleryItem;
+  onDelete: () => void;
+  onFavorite: (favorite: boolean) => void;
+  onContextMenu: (e: React.MouseEvent) => void;
+}) {
+  const p = item.params;
+  const r = item.recalled;
+  const steps = p?.modules.filter((m) => m.enabled).map((m) => {
+    if (m.type === "hiresFix") return `HiresFix ×${m.hiresFix.scale} (${m.hiresFix.steps} steps, denoise ${m.hiresFix.denoise})`;
+    if (m.type === "upscaler") return `Upscaler ${m.upscaler.model} ×${m.upscaler.scale}`;
+    if (m.type === "refiner") return `Refiner ${m.refiner.model} (switch at ${m.refiner.switchAt})`;
+    return STEP_MODULE_LABELS[m.type];
+  });
+  const fields: [string, string | number | null | undefined][] = [
+    ["Information", SOURCE_LABELS[item.source]],
+    ["Kind", item.kind ? KIND_LABELS[item.kind] : null],
+    ["Model", item.model || null],
+    ["VAE", p ? p.vae || "From the model" : null],
+    ["Sampler", p ? label(SAMPLERS, p.sampler) : r?.sampler ? label(SAMPLERS, r.sampler) : null],
+    ["Scheduler", p ? label(SCHEDULERS, p.scheduler) : r?.scheduler ? label(SCHEDULERS, r.scheduler) : null],
+    ["Steps", p?.steps ?? r?.steps],
+    ["CFG", p?.cfg ?? r?.cfg],
+    ["Seed", item.seed],
+    ["Generation size", p ? `${p.width}×${p.height}` : r?.width ? `${r.width}×${r.height}` : null],
+    ["Denoise", item.kind === "imageToImage" ? p?.denoise : r?.denoise],
+    ["CLIP Skip", p?.clipSkip ?? r?.clipSkip],
+    ["Input image", p?.inputImage?.name],
+    ["Steps after sampling", steps?.length ? steps.join(", ") : null],
+    ["Image size", `${item.width}×${item.height}`],
+    ["File size", item.size !== null ? formatSize(item.size) : "Not saved (this session only)"],
+    ["Created", new Date(item.createdAt).toLocaleString()],
+    ["File", item.path],
+  ];
+
+  return (
+    <div className="model-details">
+      <a
+        className="image-detail-preview"
+        onClick={() => props.onOpen(item)}
+        onContextMenu={onContextMenu}
+        title="View"
+      >
+        <img src={item.url} alt="" draggable={false} />
+      </a>
+      <div className="model-actions">
+        <button
+          type="button"
+          className="primary-button"
+          disabled={!item.params && !item.recalled}
+          onClick={() => props.onUseParameters(item)}
+        >
+          Use parameters
+        </button>
+        <button type="button" className="secondary-button" onClick={() => props.onSendToImageToImage(item)}>
+          Send to Image to Image
+        </button>
+        <button type="button" className="secondary-button" onClick={() => props.onOpen(item)}>
+          View
+        </button>
+        {item.path && (
+          <button
+            type="button"
+            className={`secondary-button ${item.favorite ? "active" : ""}`}
+            title={item.favorite ? "Remove from favorites" : "Add to favorites"}
+            onClick={() => onFavorite(!item.favorite)}
+          >
+            {item.favorite ? "★ Favorite" : "☆ Favorite"}
+          </button>
+        )}
+      </div>
+      <dl className="model-fields">
+        {fields
+          .filter(([, v]) => v !== null && v !== undefined && v !== "")
+          .map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+      </dl>
+      {[
+        ["Prompt", item.prompt],
+        ["Negative prompt", item.negativePrompt],
+      ].map(
+        ([title, text]) =>
+          text && (
+            <div key={title} className="image-prompt">
+              <div className="model-section-label">
+                {item.source === "comfyui" ? `${title} (from the graph)` : title}
+                <button type="button" className="link-button small" onClick={() => copy(text, props.notify)}>
+                  Copy
+                </button>
+              </div>
+              <div className="image-prompt-text">{text}</div>
+            </div>
+          ),
+      )}
+      <div className="model-links">
+        {item.file && (
+          <button type="button" className="link-button small" onClick={() => revealImage(item)}>
+            Show in folder
+          </button>
+        )}
+        <button type="button" className="link-button small danger" onClick={props.onDelete}>
+          {item.path ? "Move to the recycle bin" : "Remove"}
+        </button>
+      </div>
+    </div>
+  );
+}

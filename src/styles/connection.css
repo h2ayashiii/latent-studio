@@ -1,0 +1,125 @@
+/* ---------- Connection ---------- */
+
+button.backend-pill {
+  border: 0;
+  cursor: pointer;
+}
+
+.backend-pill.connected .dot,
+.dialog-status.connected .dot {
+  background: #4ade80;
+}
+
+.backend-pill.connecting .dot,
+.dialog-status.connecting .dot {
+  background: #facc15;
+}
+
+.backend-pill.error .dot,
+.dialog-status.error .dot {
+  background: #f87171;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.dialog {
+  width: min(520px, 92vw);
+  padding: 16px;
+  border: 1px solid #444;
+  border-radius: 8px;
+  background: #262626;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  font-weight: 600;
+}
+
+.dialog-header .icon-button {
+  background: transparent;
+}
+
+.dialog-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.dialog-row {
+  display: flex;
+  gap: 8px;
+}
+
+.primary-button,
+.secondary-button {
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius);
+}
+
+.primary-button {
+  background: var(--accent);
+  color: #1b1b1b;
+}
+
+.secondary-button {
+  background: #3a3a3a;
+}
+
+.dialog-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.dialog-status .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #777;
+}
+
+.dialog-status-message {
+  flex-basis: 100%;
+  color: var(--text-muted);
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.dialog-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.dialog-stats .link-button {
+  font-size: 12px;
+  color: var(--focus);
+}
+
+.dialog-note {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}

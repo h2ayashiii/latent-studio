@@ -1,0 +1,78 @@
+/* ---------- Gallery ---------- */
+
+.gallery {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.search-box {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--input);
+  color: #bbb;
+}
+
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+}
+
+.gallery-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gallery-item {
+  /* Without this the items shrink to fit the list and the images get cut */
+  flex: none;
+  position: relative;
+  border-radius: var(--radius);
+  background: #2b2b2b;
+  overflow: hidden;
+}
+
+.gallery-item img {
+  display: block;
+  width: 100%;
+  cursor: pointer;
+}
+
+.gallery-item-meta {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.gallery-item-actions {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: none;
+  gap: 4px;
+}
+
+.gallery-item:hover .gallery-item-actions {
+  display: flex;
+}
+
+.gallery-item-actions .icon-button {
+  width: 26px;
+  height: 26px;
+  background: rgba(30, 30, 30, 0.85);
+}

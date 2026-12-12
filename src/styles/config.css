@@ -1,0 +1,182 @@
+/* ---------- Config panel ---------- */
+
+.config-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+
+.card {
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.model-row {
+  display: grid;
+  grid-template-columns: 70px 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.model-settings {
+  margin-top: 8px;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.field-control {
+  min-width: 0;
+}
+
+.field-row + .field-row {
+  margin-top: 0;
+}
+
+.model-settings .field-row + .field-row {
+  margin-top: 8px;
+}
+
+.size-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 8px;
+  margin: 14px 0 8px;
+}
+
+.size-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.size-field label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  margin-top: 6px;
+}
+
+.section-header.outer {
+  margin: 0;
+  padding: 0 2px;
+}
+
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.addon-row {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.steps-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.module-card {
+  padding: 8px 12px;
+}
+
+.module-header {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.module-header .icon-button {
+  background: transparent;
+}
+
+.module-body {
+  margin-top: 10px;
+}
+
+.seed-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.drop-zone {
+  display: grid;
+  place-items: center;
+  min-height: 140px;
+  border: 1px dashed #555;
+  border-radius: var(--radius);
+  background: var(--input);
+  cursor: pointer;
+  overflow: hidden;
+  position: relative;
+}
+
+.drop-zone.drag-over {
+  border-color: var(--accent);
+}
+
+.drop-zone img {
+  max-width: 100%;
+  max-height: 220px;
+  display: block;
+}
+
+.drop-zone-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.drop-zone-caption {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 4px 8px;
+  background: rgba(0, 0, 0, 0.6);
+  font-size: 11px;
+}

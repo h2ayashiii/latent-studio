@@ -1,0 +1,266 @@
+/* Backend dialog */
+/* A fixed size: the log takes the space left, so new lines or messages do not resize the dialog */
+.backend-dialog {
+  width: min(760px, 94vw);
+  height: min(780px, 92vh);
+  display: flex;
+  flex-direction: column;
+}
+
+.backend-dialog > * {
+  flex: none;
+}
+
+.backend-pill.backend-running .dot,
+.dialog-status.backend-running .dot {
+  background: #4ade80;
+}
+
+/* Installed but not running: a green ring */
+.backend-pill.backend-stopped .dot,
+.dialog-status.backend-stopped .dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px #4ade80;
+}
+
+.backend-pill.backend-needsSetup,
+.backend-pill.backend-unsupported {
+  color: #fca5a5;
+}
+
+
+
+.settings-dialog {
+  width: min(620px, 94vw);
+}
+
+.settings-dialog .model-section-label {
+  margin-top: 14px;
+}
+
+.settings-dialog .settings-grid {
+  margin-top: 6px;
+}
+
+.check-list {
+  list-style: none;
+  margin: 6px 0 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #1b1b1b;
+  font-size: 12px;
+}
+
+.check-item {
+  display: grid;
+  grid-template-columns: 18px 150px 1fr;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 0;
+}
+
+.check-mark {
+  display: inline-flex;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  color: #111;
+}
+
+.check-ok .check-mark {
+  background: #4ade80;
+}
+
+.check-warning .check-mark {
+  background: #facc15;
+}
+
+.check-error .check-mark {
+  background: #f87171;
+}
+
+.check-info .check-mark {
+  background: #60a5fa;
+}
+
+.check-label {
+  color: var(--text);
+}
+
+.check-detail {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.backend-pill.backend-settingUp .dot,
+.backend-pill.backend-starting .dot,
+.backend-pill.backend-stopping .dot,
+.dialog-status.backend-settingUp .dot,
+.dialog-status.backend-starting .dot,
+.dialog-status.backend-stopping .dot {
+  background: #facc15;
+}
+
+.backend-pill.backend-needsSetup .dot,
+.backend-pill.backend-unsupported .dot,
+.dialog-status.backend-needsSetup .dot,
+.dialog-status.backend-unsupported .dot {
+  background: #f87171;
+}
+
+.dialog-status .spacer,
+.dialog-actions .spacer {
+  flex: 1;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.settings-grid > label {
+  color: var(--text-muted);
+}
+
+.settings-grid .dialog-row {
+  margin: 0;
+  align-items: center;
+}
+
+.text-input.narrow {
+  width: 90px;
+  flex: none;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.danger-note {
+  font-size: 12px;
+  color: #fca5a5;
+}
+
+.danger-button {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 6px;
+  background: #b91c1c;
+  color: #fff;
+  cursor: pointer;
+}
+
+.log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.storage-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.storage-box {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #1b1b1b;
+  font-size: 12px;
+}
+
+.storage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.storage-item {
+  display: grid;
+  grid-template-columns: 18px 150px minmax(0, 1fr) 72px;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.storage-item input {
+  margin: 0;
+}
+
+.storage-item.child .storage-label {
+  padding-left: 12px;
+}
+
+.storage-detail {
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.storage-size {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-disk {
+  margin: 4px 0 0;
+}
+
+.storage-remove {
+  margin-top: 6px;
+}
+
+.backend-dialog > .backend-log {
+  flex: 1 1 0;
+  min-height: 80px;
+}
+
+.backend-log {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 6px;
+  background: #1a1a1a;
+  font: 11.5px/1.5 Consolas, "Cascadia Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #cfcfcf;
+}
+
+.backend-message {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.dialog-status.backend-stopped,
+.dialog-status.backend-running,
+.dialog-status.backend-starting,
+.dialog-status.backend-stopping {
+  min-height: 32px;
+}

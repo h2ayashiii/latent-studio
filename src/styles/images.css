@@ -1,0 +1,136 @@
+/* ---------- Generated images ---------- */
+
+.gallery-toolbar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.gallery-toolbar .search-box {
+  flex: 1;
+  min-width: 0;
+}
+
+.gallery-toolbar .icon-button {
+  flex: none;
+}
+
+.gallery-thumb {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 60px;
+  overflow: hidden;
+  background: #161616;
+  color: #555;
+  cursor: pointer;
+}
+
+.gallery-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.gallery-thumb.fixed {
+  aspect-ratio: 1 / 1 !important;
+  border-radius: 6px;
+}
+
+.gallery-thumb.fixed img {
+  object-fit: cover;
+}
+
+.image-detail-preview {
+  display: block;
+  cursor: zoom-in;
+}
+
+.image-detail-preview img {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #161616;
+}
+
+.image-prompt .model-section-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.image-prompt-text {
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #1a1a1a;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.link-button.danger {
+  color: #ef6b6b;
+}
+
+.images-view:focus {
+  outline: none;
+}
+
+.name-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background: #1d1d1d;
+  max-width: 640px;
+}
+
+.name-format-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.name-format-row .text-input {
+  flex: 1;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.name-settings .error-text {
+  color: #ef6b6b;
+}
+
+.name-variables {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.name-variables th {
+  padding: 6px 8px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: #242424;
+}
+
+.name-variables td {
+  padding: 6px 8px;
+  border-top: 1px solid #2a2a2a;
+}
+
+.name-variables tbody tr {
+  cursor: pointer;
+}
+
+.name-variables tbody tr:hover {
+  background: #262626;
+}
