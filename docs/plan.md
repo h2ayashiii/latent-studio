@@ -215,7 +215,7 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 | アプリのデータフォルダ `output/` | 生成画像 | `/app/output` |
 | 設定したモデルフォルダ | モデル | `/models` |
 
-- アプリのデータフォルダ：Windows では `%APPDATA%\LatentStudio`（以前は `dev.h2ayashiii.latentstudio`。初回起動時に移す。[architecture.md](architecture.md) を参照）。設定とセットアップの状態は `backend.json`。
+- アプリのデータフォルダ：Windows では `%APPDATA%\LatentStudio`（以前は `dev.h2ayashiii.latentstudio`。[architecture.md](architecture.md) を参照）。設定とセットアップの状態は `backend.json`。
 - 起動：`wslc run --rm --name latent-studio-comfyui --gpus all -p 127.0.0.1:<port>:8188 -v ... latent-studio-comfyui:<タグ> /venv/bin/python main.py --listen 0.0.0.0 --port 8188 --extra-model-paths-config /config/extra_model_paths.yaml --preview-method auto <追加の引数>`。準備完了は `/system_stats` が応答したことで判定する（最大 10 分）。
 - 停止：`wslc stop` → 20 秒待っても終わらなければ wslc のプロセスを終了 → `wslc rm -f`。アプリの終了時にも停止する。
 - セットアップ：イメージがなければビルド → 一時コンテナで ComfyUI の取得（あれば指定バージョンへ切り替え）、venv の作成、PyTorch（`--index-url https://download.pytorch.org/whl/<cu130|cu126|cpu>`）、`requirements.txt` → 後処理（pip キャッシュのボリューム、置き換えた古い venv とイメージ、このアプリのラベルの付いたタグなしイメージ、ビルドキャッシュ）。
@@ -466,17 +466,17 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 ### データフォルダの名前の変更（実装済み・Windows 実機での確認は未）
 
 - `%APPDATA%` と `%LOCALAPPDATA%` のフォルダ名を、identifier（`dev.h2ayashiii.latentstudio`）からアプリ名（`LatentStudio`）にした。`tauri.conf.json` の `appDirectoriesOverride`（Tauri 2.13 の機能。config、data、localData、cache、log のすべて）で指定する。identifier は変えていない（インストーラーが同じアプリとして上書きできるように）。
-- 古いフォルダは、起動時（ウィンドウを開く前）に新しい名前に変えて移す。新しいフォルダがすでにあるときは何もしない。失敗したときは移した分を戻し、その回は古いフォルダを使う。実装：`src-tauri/src/appdirs.rs`。
-- 確認済み（Linux）：単体テスト（移動、新しいフォルダがあるとき、失敗時の戻し）。古いフォルダに画像と設定を置いて Xvfb でアプリを起動し、`LatentStudio` に移ること、古い名前のフォルダが作られないこと、2 回目の起動では何もしないこと。
-- 未確認：Windows 実機での移動（`%APPDATA%` と `%LOCALAPPDATA%` の両方。WebView2 のデータを含む）。
+- 古いフォルダは移さない（リリース前のため。一度入れた移動の仕組みは削除した）。
+- 確認済み（Linux）：Xvfb でアプリを起動し、データが `LatentStudio` に作られ、古い名前のフォルダが作られないこと。
+- 未確認：Windows 実機で `%APPDATA%\LatentStudio` と `%LOCALAPPDATA%\LatentStudio`（WebView2 のデータを含む）が使われること。
 
 ### キャッシュの置き場所と output フォルダの変更（実装済み・Windows 実機での確認は未）
 
-- キャッシュ（ギャラリーとモデルの索引、サムネイル、Civitai の情報）を `%APPDATA%` から `%LOCALAPPDATA%` に移した。設定、お気に入り、手入力の情報、ワイルドカードは `%APPDATA%` に残す。起動時に古い場所のキャッシュを移す（`appdirs::move_caches`）。
+- キャッシュ（ギャラリーとモデルの索引、サムネイル、Civitai の情報）を `%APPDATA%` から `%LOCALAPPDATA%` に移した。設定、お気に入り、手入力の情報、ワイルドカードは `%APPDATA%` に残す。古い場所のキャッシュは移さない（新しい場所で作り直す）。
 - output フォルダを Images 画面の設定（歯車のボタン）で変えられるようにした。選んだ場所は `%APPDATA%\LatentStudio\output.json`。絶対パスで、ドライブのルートでなく、書き込めるフォルダに限る。起動時に使えなくなっていれば（ドライブを外したなど）既定に戻す。実装：`src-tauri/src/output.rs`、`gallery_output`・`gallery_set_output` のコマンド、`ImageBrowser.tsx` の `OutputSettings`。
   - 変えると、ギャラリーの索引を作り直し、変更の検知とアセットプロトコルの許可を新しいフォルダに切り替える。保存済みの画像は移さない。お気に入りはフォルダ内のパスで残る。
   - バックエンドは ComfyUI の起動のたびに output フォルダをマウントする（以前「セットアップのやり直しが必要」と書いたのは誤り）。起動中の ComfyUI が古いフォルダをマウントしているときは、設定画面に「Restart ComfyUI」を出す（`BackendInfo.mountedOutputDir` で判定）。
-- 確認済み（Linux）：単体テスト（キャッシュの移動と設定の残し、output フォルダの選択・既定へ戻す・再起動後も保持・使えないフォルダの拒否と既定への戻し、フォルダを変えた後の一覧・保存・お気に入り）。画面：ブラウザで Tauri の API を模擬して、フォルダの選択、再起動の案内と「Restart ComfyUI」、既定へ戻すこと。
+- 確認済み（Linux）：単体テスト（output フォルダの選択・既定へ戻す・再起動後も保持・使えないフォルダの拒否と既定への戻し、フォルダを変えた後の一覧・保存・お気に入り）。画面：ブラウザで Tauri の API を模擬して、フォルダの選択、再起動の案内と「Restart ComfyUI」、既定へ戻すこと。
 - 未確認：Windows 実機での動作。特に、空白を含むパス（例：`D:\Pictures\Latent Studio`）を wslc の `-v` でマウントできるか、OneDrive の同期対象のフォルダを output にしたときの動作。
 
 ## 7. 動作確認の分担

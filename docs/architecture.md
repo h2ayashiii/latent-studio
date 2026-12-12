@@ -57,7 +57,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | ごみ箱 | ギャラリーで削除した画像（ごみ箱へ移動する） | アプリ |
 | wslc の VM のディスク | コンテナのイメージとボリューム。Windows のどのファイルにあたるかは不明（WSL が管理する） | wslc |
 
-- 以前の版は、フォルダ名が `dev.h2ayashiii.latentstudio`（Tauri の identifier）だった。いまは `tauri.conf.json` の `appDirectoriesOverride` でアプリ名にしている（identifier はインストーラーが同じアプリとして上書きできるように変えていない）。新しい版の初回起動時に、`%APPDATA%` と `%LOCALAPPDATA%` の古いフォルダを `LatentStudio` に名前を変えて移す（新しいフォルダがすでにあるときは何もしない）。名前の変更に失敗したとき（ファイルが使用中など）は、移した分を元に戻し、その回は古いフォルダを使う（次の起動で再び試す）。
+- 以前の版は、フォルダ名が `dev.h2ayashiii.latentstudio`（Tauri の identifier）だった。いまは `tauri.conf.json` の `appDirectoriesOverride` でアプリ名にしている（identifier はインストーラーが同じアプリとして上書きできるように変えていない）。古いフォルダは移さない（リリース前のため。必要なら手で移すか消す）。
 
 ### `%APPDATA%\LatentStudio\` の中身（設定と、利用者が作ったもの）
 
@@ -81,7 +81,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `EBWebView\` | WebView2 のデータ（画面の localStorage を含む） |
 
 - キャッシュを消しても、次に開いたときに作り直す（モデルのハッシュの計算と Civitai からの取得はやり直しになる）。
-- 以前の版は、これらのキャッシュも `%APPDATA%` に置いていた。起動時に `%LOCALAPPDATA%` へ移す（移せないものはそのまま残し、新しい場所で作り直す）。
+- 以前の版は、これらのキャッシュも `%APPDATA%` に置いていた。古いキャッシュは移さない（新しい場所で作り直す）。
 
 ## wslc 側（VM の中）に置かれるもの
 

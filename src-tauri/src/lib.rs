@@ -1,4 +1,3 @@
-mod appdirs;
 mod backend;
 mod comfy;
 mod gallery;
@@ -25,24 +24,12 @@ pub(crate) fn open_in_file_manager(dir: &std::path::Path) -> Result<(), String> 
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mut context = tauri::generate_context!();
-    match appdirs::migrate() {
-        appdirs::Outcome::Nothing => {}
-        appdirs::Outcome::Moved(dirs) => eprintln!("Moved the app folders to {dirs:?}"),
-        appdirs::Outcome::UseOld(reason) => {
-            // Keep the old folders (named after the identifier) for this start and try again next time
-            eprintln!("Could not rename the app folders, using the old ones: {reason}");
-            context.config_mut().app.app_directories_override = None;
-        }
-    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(comfy::ComfyState::default())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
-            let local_dir = app.path().app_local_data_dir()?;
-            appdirs::move_caches(&data_dir, &local_dir);
             let output = Arc::new(output::OutputDir::load(&data_dir));
             app.manage(output::OutputHandle(output.clone()));
             let backend = backend::create(app.handle(), output.clone())?;
@@ -89,7 +76,7 @@ pub fn run() {
             wildcards::wildcards_list,
             wildcards::wildcards_open_folder,
         ])
-        .build(context)
+        .build(tauri::generate_context!())
         .expect("error while building Latent Studio");
 
     app.run(|app, event| {
