@@ -65,6 +65,7 @@ Latent Studio（Tauri）
 - [x] 段階 6：生成機能の追加（Windows 実機での確認は未）
 - [x] 段階 7：やり残しのうち、実機なしで作れるものの対応（Windows 実機での確認は未）
 - [x] 段階 8：GitHub Actions（PR のテスト、Windows のインストーラーとポータブル版の手動ビルド）（ビルドした exe の実機での起動は未確認）
+- [x] アプリのデータフォルダの名前を `LatentStudio` に変更し、構成とファイルの置き場所を [architecture.md](architecture.md) にまとめた（Windows 実機での移動は未確認）
 
 ### 5.1 やり残し（終わった段階のうち、未対応・未確認のもの）
 
@@ -214,7 +215,7 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 | アプリのデータフォルダ `output/` | 生成画像 | `/app/output` |
 | 設定したモデルフォルダ | モデル | `/models` |
 
-- アプリのデータフォルダ：Windows では `%APPDATA%\dev.h2ayashiii.latentstudio`。設定とセットアップの状態は `backend.json`。
+- アプリのデータフォルダ：Windows では `%APPDATA%\LatentStudio`（以前は `dev.h2ayashiii.latentstudio`。初回起動時に移す。[architecture.md](architecture.md) を参照）。設定とセットアップの状態は `backend.json`。
 - 起動：`wslc run --rm --name latent-studio-comfyui --gpus all -p 127.0.0.1:<port>:8188 -v ... latent-studio-comfyui:<タグ> /venv/bin/python main.py --listen 0.0.0.0 --port 8188 --extra-model-paths-config /config/extra_model_paths.yaml --preview-method auto <追加の引数>`。準備完了は `/system_stats` が応答したことで判定する（最大 10 分）。
 - 停止：`wslc stop` → 20 秒待っても終わらなければ wslc のプロセスを終了 → `wslc rm -f`。アプリの終了時にも停止する。
 - セットアップ：イメージがなければビルド → 一時コンテナで ComfyUI の取得（あれば指定バージョンへ切り替え）、venv の作成、PyTorch（`--index-url https://download.pytorch.org/whl/<cu130|cu126|cpu>`）、`requirements.txt` → 後処理（pip キャッシュのボリューム、置き換えた古い venv とイメージ、このアプリのラベルの付いたタグなしイメージ、ビルドキャッシュ）。
@@ -449,7 +450,7 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
   - `LatentStudio-<版>-<コミット>-setup.exe`：インストーラー（現在のユーザーへのインストール。WebView2 がなければダウンロードして入れる）
   - `LatentStudio-<版>-<コミット>-portable.zip`：`Latent Studio.exe`、`LICENSE.md`、`README.txt`
   - `SHA256SUMS.txt`
-- ポータブル版の制限：設定、ギャラリーの output、バックエンドのデータは、インストール版と同じ `%APPDATA%\dev.h2ayashiii.latentstudio` に置く（exe の隣ではない）。WebView2 Runtime が必要（Windows 11 は標準で入っている）。
+- ポータブル版の制限：設定、ギャラリーの output、バックエンドのデータは、インストール版と同じ `%APPDATA%\LatentStudio` に置く（exe の隣ではない）。WebView2 Runtime が必要（Windows 11 は標準で入っている）。
 - コード署名はしていない。初回の実行時に SmartScreen の警告が出る。
 
 #### 確認済み
@@ -461,6 +462,13 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 #### 未確認
 
 - ビルドしたインストーラーとポータブル版の、Windows 実機での起動とインストール・アンインストール。
+
+### データフォルダの名前の変更（実装済み・Windows 実機での確認は未）
+
+- `%APPDATA%` と `%LOCALAPPDATA%` のフォルダ名を、identifier（`dev.h2ayashiii.latentstudio`）からアプリ名（`LatentStudio`）にした。`tauri.conf.json` の `appDirectoriesOverride`（Tauri 2.13 の機能。config、data、localData、cache、log のすべて）で指定する。identifier は変えていない（インストーラーが同じアプリとして上書きできるように）。
+- 古いフォルダは、起動時（ウィンドウを開く前）に新しい名前に変えて移す。新しいフォルダがすでにあるときは何もしない。失敗したときは移した分を戻し、その回は古いフォルダを使う。実装：`src-tauri/src/appdirs.rs`。
+- 確認済み（Linux）：単体テスト（移動、新しいフォルダがあるとき、失敗時の戻し）。古いフォルダに画像と設定を置いて Xvfb でアプリを起動し、`LatentStudio` に移ること、古い名前のフォルダが作られないこと、2 回目の起動では何もしないこと。
+- 未確認：Windows 実機での移動（`%APPDATA%` と `%LOCALAPPDATA%` の両方。WebView2 のデータを含む）。
 
 ## 7. 動作確認の分担
 
