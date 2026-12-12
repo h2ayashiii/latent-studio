@@ -5,7 +5,8 @@ import { ConnectionDialog } from "./components/ConnectionDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { CloseDialog } from "./components/CloseDialog";
 import { Panel } from "./components/Controls";
-import { Gallery } from "./components/Gallery";
+import { Gallery, GALLERY_DRAG_TYPE } from "./components/Gallery";
+import { ImageViewer } from "./components/ImageViewer";
 import { GenerateBar } from "./components/GenerateBar";
 import { ModelBrowser, type ModelUse } from "./components/ModelBrowser";
 import { ImageOutput } from "./components/ImageOutput";
@@ -25,8 +26,8 @@ import { useBackend } from "./lib/backend";
 import {
   a1111Parameters,
   filenamePrefix,
+  formatFolder,
   formatFileName,
-  generatedFromItem,
   inputImageFromItem,
   itemFromFile,
   itemFromGenerated,
@@ -60,7 +61,9 @@ export function App() {
   const [kindRequest, setKindRequest] = useState<{ kind: string | null; at: number }>({ kind: null, at: 0 });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
-  const [fileOver, setFileOver] = useState(false);
+  const [viewing, setViewing] = useState<GalleryItem | null>(null);
+  const closeViewer = useCallback(() => setViewing(null), []);
+  const [dropOver, setDropOver] = useState(false);
   const fileOverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const abortRef = useRef<AbortController | null>(null);
   const projectCounter = useRef(1);
@@ -354,17 +357,6 @@ export function App() {
     setView("generate");
   };
 
-  const openFromGallery = (item: GalleryItem) => {
-    const image = generatedFromItem(item, active.params);
-    updateProject(active.id, (p) => {
-      const existing = p.outputs.find((o) => o.id === image.id || (item.path && o.galleryPath === item.path));
-      return existing
-        ? { ...p, selectedOutputId: existing.id }
-        : { ...p, outputs: [image], selectedOutputId: image.id };
-    });
-    setView("generate");
-  };
-
   const deleteImages = (items: GalleryItem[]) => {
     gallery
       .remove(items)
@@ -449,23 +441,34 @@ export function App() {
       notify("error", `Could not read ${file.name}: ${String(e)}`);
     }
   };
-  /** Drag over the Generate view: the hint shows while files are dragged over it (not over an image drop area) */
-  const fileDropProps = {
+  /**
+   * Drops on Config and Prompt: an image file, or an image dragged from the Gallery panel, gives its parameters to
+   * the project. The hint shows while something is dragged over them (not over an image drop area such as
+   * Input Image, which takes the image itself); dragover repeats while dragging, so the hint goes when it stops.
+   */
+  const paramsDropProps = {
     onDragOver: (e: React.DragEvent) => {
-      if (!e.dataTransfer.types.includes("Files")) return;
+      const types = e.dataTransfer.types;
+      if (!types.includes("Files") && !types.includes(GALLERY_DRAG_TYPE)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
-      setFileOver(true);
+      setDropOver(true);
       clearTimeout(fileOverTimer.current);
-      fileOverTimer.current = setTimeout(() => setFileOver(false), 200);
+      fileOverTimer.current = setTimeout(() => setDropOver(false), 200);
     },
     onDrop: (e: React.DragEvent) => {
-      if (!e.dataTransfer.types.includes("Files")) return;
+      const id = e.dataTransfer.getData(GALLERY_DRAG_TYPE);
+      const file = e.dataTransfer.files[0];
+      if (!id && !file) return;
       e.preventDefault();
       clearTimeout(fileOverTimer.current);
-      setFileOver(false);
-      const file = e.dataTransfer.files[0];
-      if (file) void applyDroppedImage(file);
+      setDropOver(false);
+      if (id) {
+        const item = gallery.items.find((i) => i.id === id);
+        if (item) useParameters(item);
+      } else {
+        void applyDroppedImage(file);
+      }
     },
   };
 
@@ -477,13 +480,20 @@ export function App() {
       y: e.clientY,
       items: imageMenuItems(item, {
         notify,
-        onOpen: inGallery ? openFromGallery : undefined,
+        onOpen: inGallery ? setViewing : undefined,
         onUseParameters: useParameters,
         onSendToImageToImage: sendToImageToImage,
         onDelete: inGallery ? deleteImages : undefined,
       }),
     });
   };
+
+  /** The Gallery panel shows the folder new images go to (Output) and this session's unsaved images */
+  const outputTop = formatFolder(gallery.settings.folderFormat, new Date()).split("/")[0];
+  const outputItems = useMemo(
+    () => gallery.items.filter((i) => !i.path || i.path.startsWith(`${outputTop}/`)),
+    [gallery.items, outputTop],
+  );
 
   const activeProgress = progress?.projectId === active.id ? progress : null;
   const connected = comfy.state.status === "connected";
@@ -520,7 +530,7 @@ export function App() {
         <main className="workspace models-workspace">
           <ImageBrowser
             gallery={gallery}
-            onOpen={openFromGallery}
+            onOpen={setViewing}
             onUseParameters={useParameters}
             onSendToImageToImage={sendToImageToImage}
             onDelete={deleteImages}
@@ -530,8 +540,7 @@ export function App() {
           />
         </main>
       )}
-      <main className="workspace" hidden={view !== "generate"} {...fileDropProps}>
-        {fileOver && <div className="file-drop-hint">Drop a PNG to use its parameters in this project</div>}
+      <main className="workspace" hidden={view !== "generate"}>
         <ProjectTabs
           projects={projects}
           activeId={active.id}
@@ -539,16 +548,19 @@ export function App() {
           onClose={closeProject}
           onAdd={(kind) => addProject(kind)}
         />
-        <ConfigPanel
-          kind={active.kind}
-          params={active.params}
-          lists={lists}
-          onChange={updateParams}
-          onSearchModels={() => openModels("checkpoints")}
-        />
-        <Panel title="Prompt" className="prompt-panel">
-          <PromptPanel params={active.params} onChange={updateParams} sources={comfy.state.options} />
-        </Panel>
+        <div className="params-area" {...paramsDropProps}>
+          <ConfigPanel
+            kind={active.kind}
+            params={active.params}
+            lists={lists}
+            onChange={updateParams}
+            onSearchModels={() => openModels("checkpoints")}
+          />
+          <Panel title="Prompt" className="prompt-panel">
+            <PromptPanel params={active.params} onChange={updateParams} sources={comfy.state.options} />
+          </Panel>
+          {dropOver && <div className="file-drop-hint">Drop an image to use its parameters in this project</div>}
+        </div>
         <div className="output-column">
           <Panel title="Image Output" className="output-panel">
             <ImageOutput
@@ -584,8 +596,8 @@ export function App() {
         </div>
         <Panel title="Gallery" className="gallery-panel">
           <Gallery
-            items={gallery.items}
-            onOpen={openFromGallery}
+            items={outputItems}
+            onOpen={setViewing}
             onUseParameters={useParameters}
             onSendToImageToImage={sendToImageToImage}
             onDelete={(item) => deleteImages([item])}
@@ -626,6 +638,7 @@ export function App() {
         <QueueDialog client={comfy.state.connection?.client ?? null} onClose={() => setShowQueue(false)} notify={notify} />
       )}
       {showHelp && <HelpDialog onClose={() => setShowHelp(false)} />}
+      {viewing && <ImageViewer item={viewing} onClose={closeViewer} />}
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
     </div>

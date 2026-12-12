@@ -85,7 +85,7 @@ button:disabled {
 /* Files dragged over the Generate view */
 .file-drop-hint {
   position: absolute;
-  inset: 4px 8px 8px 4px;
+  inset: 0;
   z-index: 30;
   display: grid;
   place-items: center;
@@ -95,6 +95,33 @@ button:disabled {
   color: var(--text);
   font-size: 15px;
   pointer-events: none;
+}
+
+/* Config and Prompt: one drop area for images whose parameters are used, on the workspace's columns */
+.params-area {
+  grid-column: span 2;
+  display: grid;
+  grid-template-columns: subgrid;
+  min-height: 0;
+  position: relative;
+}
+
+/* An image opened from the gallery, over the app */
+.viewer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.viewer {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #111;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
 }
 
 .output-column {
@@ -1054,6 +1081,8 @@ button:disabled {
 }
 
 .gallery-item {
+  /* Without this the items shrink to fit the list and the images get cut */
+  flex: none;
   position: relative;
   border-radius: var(--radius);
   background: #2b2b2b;

@@ -216,7 +216,7 @@ function Details({
         className="image-detail-preview"
         onClick={() => props.onOpen(item)}
         onContextMenu={onContextMenu}
-        title="Open in Generate"
+        title="View"
       >
         <img src={item.url} alt="" draggable={false} />
       </a>
@@ -233,7 +233,7 @@ function Details({
           Send to Image to Image
         </button>
         <button type="button" className="secondary-button" onClick={() => props.onOpen(item)}>
-          Open in Generate
+          View
         </button>
         {item.path && (
           <button

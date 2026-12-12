@@ -59,6 +59,9 @@ interface Props {
 
 const SHOWN = 200;
 
+/** Drag data of an image dragged from the Gallery panel: its gallery id */
+export const GALLERY_DRAG_TYPE = "application/x-latent-studio-gallery-item";
+
 /** Generated images, newest first (the output folder and unsaved images of this session) */
 export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, onDelete, onBrowse, onItemMenu }: Props) {
   const [query, setQuery] = useState("");
@@ -82,6 +85,11 @@ export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, 
             key={item.id}
             className="gallery-item"
             title={item.prompt || item.path || ""}
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.setData(GALLERY_DRAG_TYPE, item.id);
+              e.dataTransfer.effectAllowed = "copy";
+            }}
             onContextMenu={(e) => onItemMenu(item, e)}
           >
             <div onClick={() => onOpen(item)}>

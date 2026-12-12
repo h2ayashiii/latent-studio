@@ -376,23 +376,6 @@ export function itemFromGenerated(image: GeneratedImage): GalleryItem {
   };
 }
 
-/** Shows a gallery item in the Image Output panel */
-export function generatedFromItem(item: GalleryItem, fallback: GenerationParams): GeneratedImage {
-  const params = item.params ?? { ...fallback, ...item.recalled };
-  return {
-    id: `gallery-${item.id}`,
-    url: item.url,
-    width: item.width,
-    height: item.height,
-    seed: item.seed ?? params.seed,
-    batchIndex: 0,
-    kind: item.kind ?? "textToImage",
-    createdAt: item.createdAt,
-    params,
-    galleryPath: item.path ?? undefined,
-  };
-}
-
 /** The input image to use when an item is sent to image to image */
 export function inputImageFromItem(item: GalleryItem): InputImage {
   const name = item.path?.split("/").pop() ?? `seed-${item.seed ?? 0}.png`;

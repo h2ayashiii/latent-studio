@@ -31,7 +31,7 @@ export function imageMenuItems(item: GalleryItem, actions: ImageMenuActions): Co
   const saved = group.filter((i) => i.path);
   const count = group.length > 1 ? ` (${group.length} images)` : "";
   const items: (ContextMenuItem | null | false | undefined)[] = [
-    actions.onOpen && { label: "Open in Generate", onSelect: () => actions.onOpen!(item) },
+    actions.onOpen && { label: "View", onSelect: () => actions.onOpen!(item) },
     actions.onUseParameters && {
       label: "Use parameters",
       disabled: !item.params && !item.recalled,
