@@ -51,6 +51,7 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
 | `src-tauri/src/watch.rs` | フォルダの変更の検知（output、モデルフォルダ） |
 | `src-tauri/capabilities/default.json` | 画面に許可する Tauri の権限（ダイアログ、Civitai の URL を開く、フォルダで表示） |
 | `scripts/fetch-wslcsdk.mjs` | WSL Containers SDK の取得（ハッシュを確認する） |
+| `scripts/gen-third-party-notices.mjs` | `THIRD-PARTY-NOTICES` の生成 |
 | `tests/` | 実際の ComfyUI に対する結合テスト |
 
 アプリ・wslc・ComfyUI の関係と、実行時のファイルの置き場所は [architecture.md](architecture.md) にあります。
@@ -69,6 +70,16 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
 - Windows のビルド（`.github/workflows/build-windows.yml`）：Actions の「Build Windows」→「Run workflow」で、インストーラー（`-setup.exe`）とポータブル版（`-portable.zip`）を作り、実行結果の Artifacts に置きます。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。ポータブル版も設定は `%APPDATA%\LatentStudio` に、モデルと生成画像は `ドキュメント\LatentStudio` に置きます
 
 ジョブの内容、成果物、確認済みの項目の詳細は [history/08-github-actions.md](history/08-github-actions.md) にあります。
+
+## 第三者ソフトウェアのライセンス表示
+
+`THIRD-PARTY-NOTICES` は、配布物に含まれる第三者ソフトウェア（Windows 向けの Rust のクレート、画面に同梱する npm のパッケージ、`wslcsdk.dll`）の一覧です。依存を足したり外したりしたら、次のコマンドで作り直してコミットします（初回は Windows 専用のクレートの情報を取得するためネットワークが必要です）：
+
+```bash
+node scripts/gen-third-party-notices.mjs
+```
+
+インストーラーには `tauri.conf.json` の `bundle.resources` で、ポータブル版には `build-windows.yml` で、`LICENSE` と一緒に同梱します。
 
 ## 版の番号
 

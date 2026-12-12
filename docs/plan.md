@@ -20,7 +20,7 @@ Latent Studio の目的、範囲、実装の手順と設計方針をまとめた
 
 ## 3. ライセンスとコードの扱い
 
-- ライセンスは PolyForm Strict 1.0.0（非商用のみ、改変・再配布不可）。
+- ライセンスは MIT に Commons Clause v1.0 を付したもの（販売は不可。使用・改変・無償の再配布は可）。以前は PolyForm Strict 1.0.0 だった（[history/16-license.md](history/16-license.md)）。
 - SM は AGPL-3.0 のため、SM のコードはコピー・移植しない。SM は画面構成と機能の挙動の参考にとどめる。
 - ComfyUI のノード名・入力名・API は ComfyUI 側の仕様として使う（ComfyUI 本体のソースで確認する）。ComfyUI は別プロセスとして HTTP/WebSocket で使うだけで、コードは取り込まない。
 
@@ -71,6 +71,7 @@ Latent Studio（Tauri）
 - [x] 不具合の修正：ComfyUI のバージョン一覧の 403、バックエンドの画面のサイズとログの追従、シードの更新のタイミング、Ctrl+Enter での停止、wslc の後片付けの追加、Civitai の情報の取得対象と Civitai を開くボタン、config・output・Dockerfile をドキュメントに、終了時の確認、タイトルバーのボタンの形（Windows 実機での確認は未）
 - [x] 画面の使い勝手の修正：プロジェクトのタブ、画像の右クリックのメニュー、画像の拡大・ドロップ・フォルダ、ウィンドウの状態の保存と二重起動の防止（Windows 実機での確認は未）
 - [x] v0.1.0 の前の見直し：ファイルの分割、ドキュメントの整理、CSP の設定、Civitai の API キーの送り先の制限（Windows 実機での確認は未）
+- [x] ライセンスを MIT + Commons Clause に変更し、第三者ソフトウェアのライセンス表示（`THIRD-PARTY-NOTICES`）を同梱
 
 ### 5.1 やり残し
 
@@ -98,6 +99,7 @@ Latent Studio（Tauri）
 | [13-ux-fixes.md](history/13-ux-fixes.md) | 画面の使い勝手の修正 |
 | [14-wslc-session.md](history/14-wslc-session.md) | wslc のセッションとボリュームの修正 |
 | [15-release-review.md](history/15-release-review.md) | v0.1.0 の前の見直し（ファイルの構成、ドキュメント、安全性） |
+| [16-license.md](history/16-license.md) | ライセンスの変更（MIT + Commons Clause）と第三者ソフトウェアのライセンス表示 |
 
 ## 7. 動作確認の分担
 

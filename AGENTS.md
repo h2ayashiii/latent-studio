@@ -79,6 +79,7 @@ For the full map, see `docs/development.md`. For runtime folders and how the app
 
 ## Do not
 
-- Copy code from Stability Matrix (AGPL-3.0). It may only serve as a reference for behavior. The project license is PolyForm Strict 1.0.0.
+- Copy code from Stability Matrix (AGPL-3.0). It may only serve as a reference for behavior. The project license is MIT with the Commons Clause (`LICENSE`).
 - Commit `dist/`, `src-tauri/target/`, `src-tauri/gen/` or `src-tauri/wslcsdk/` (a downloaded DLL).
+- Forget to run `node scripts/gen-third-party-notices.mjs` after changing dependencies. `THIRD-PARTY-NOTICES` ships with the app.
 - Change `identifier` or `appDirectoriesOverride` in `tauri.conf.json`. This moves user data.

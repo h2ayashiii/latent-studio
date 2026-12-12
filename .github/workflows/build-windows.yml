@@ -62,7 +62,8 @@ jobs:
           $portable = "portable/Latent Studio"
           New-Item -ItemType Directory -Force $portable | Out-Null
           Copy-Item $exe "$portable/Latent Studio.exe"
-          Copy-Item LICENSE.md $portable
+          Copy-Item LICENSE $portable
+          Copy-Item THIRD-PARTY-NOTICES $portable
           @(
             "Latent Studio $version (portable, $sha)",
             "",
