@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { BackendInfo } from "../lib/backend";
 import { KIND_LABELS, SAMPLERS, SCHEDULERS, STEP_MODULE_LABELS } from "../defaults";
 import {
   checkFolderFormat,
@@ -38,6 +40,85 @@ interface Props {
   /** Renames saved images with the file name format */
   onRename: (items: GalleryItem[]) => void;
   notify: (kind: "info" | "warning" | "error", message: string) => void;
+  /** Restarts ComfyUI started by this app (to use a new output folder) */
+  onRestartBackend: () => Promise<void>;
+}
+
+/** The output folder: change it, or go back to the default */
+function OutputSettings({
+  gallery,
+  notify,
+  onRestartBackend,
+}: {
+  gallery: Gallery;
+  notify: Props["notify"];
+  onRestartBackend: Props["onRestartBackend"];
+}) {
+  const output = gallery.output;
+  const [busy, setBusy] = useState(false);
+  // The folder the app's running ComfyUI saves to, when that is not the output folder
+  const [mounted, setMounted] = useState<string | null>(null);
+  const checkMounted = (path: string) =>
+    invoke<BackendInfo>("backend_info")
+      .then((info) => setMounted(info.mountedOutputDir && info.mountedOutputDir !== path ? info.mountedOutputDir : null))
+      .catch(() => setMounted(null));
+  useEffect(() => {
+    if (output) void checkMounted(output.path);
+  }, [output]);
+
+  const change = async (path: string | null) => {
+    setBusy(true);
+    try {
+      const info = await gallery.setOutput(path);
+      notify("info", `New images are saved to ${info.path}`);
+      await checkMounted(info.path);
+    } catch (e) {
+      notify("error", String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const choose = async () => {
+    const dir = await open({ directory: true, defaultPath: output?.path });
+    if (typeof dir === "string") await change(dir);
+  };
+  const restart = async () => {
+    setBusy(true);
+    try {
+      await onRestartBackend();
+      if (output) await checkMounted(output.path);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!output) return null;
+  return (
+    <>
+      <div className="model-section-label">Output folder</div>
+      <div className="name-format-row">
+        <input className="text-input" value={output.path} readOnly title={output.path} />
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => void choose()}>
+          Change...
+        </button>
+        <button type="button" className="secondary-button" disabled={busy || output.isDefault} onClick={() => void change(null)}>
+          Default
+        </button>
+      </div>
+      <div className="muted small">
+        ComfyUI saves new images here, and the gallery lists this folder. Images already saved stay in the old folder:
+        move them yourself if you want them listed. Default: {output.defaultPath}
+      </div>
+      {mounted && (
+        <div className="name-hint small error-text">
+          ComfyUI started by this app still saves to {mounted} until it restarts.{" "}
+          <button type="button" className="link-button small" disabled={busy} onClick={() => void restart()}>
+            Restart ComfyUI
+          </button>
+        </div>
+      )}
+    </>
+  );
 }
 
 function dayOf(ms: number): string {
@@ -61,7 +142,7 @@ function Details({
   item,
   onFavorite,
   ...props
-}: Omit<Props, "gallery" | "onDelete" | "onRename"> & {
+}: Omit<Props, "gallery" | "onDelete" | "onRename" | "onRestartBackend"> & {
   item: GalleryItem;
   onDelete: () => void;
   onFavorite: (favorite: boolean) => void;
@@ -168,7 +249,17 @@ function Details({
 }
 
 /** The file name format of saved images */
-function NameSettings({ gallery, onClose, notify }: { gallery: Gallery; onClose: () => void; notify: Props["notify"] }) {
+function NameSettings({
+  gallery,
+  onClose,
+  notify,
+  onRestartBackend,
+}: {
+  gallery: Gallery;
+  onClose: () => void;
+  notify: Props["notify"];
+  onRestartBackend: Props["onRestartBackend"];
+}) {
   const [format, setFormat] = useState(gallery.settings.fileNameFormat);
   const [folder, setFolder] = useState(gallery.settings.folderFormat);
   const input = useRef<HTMLInputElement>(null);
@@ -213,6 +304,7 @@ function NameSettings({ gallery, onClose, notify }: { gallery: Gallery; onClose:
 
   return (
     <div className="name-settings">
+      <OutputSettings gallery={gallery} notify={notify} onRestartBackend={onRestartBackend} />
       <div className="model-section-label">File name of saved images</div>
       <div className="name-format-row">
         <input
@@ -293,7 +385,7 @@ function NameSettings({ gallery, onClose, notify }: { gallery: Gallery; onClose:
 }
 
 /** All generated images: the output folder, grouped by day */
-export function ImageBrowser({ gallery, onDelete, onRename, notify, ...actions }: Props) {
+export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBackend, ...actions }: Props) {
   const [query, setQuery] = useState("");
   const [source, setSource] = useState<GallerySource | "all">("all");
   const [day, setDay] = useState<string | null>(null);
@@ -486,11 +578,16 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, ...actions }
             onClick={() => void refresh()}
           />
           {gallery.available && (
-            <IconButton icon="settings" title="File name of saved images" onClick={() => setShowSettings((v) => !v)} />
+            <IconButton icon="settings" title="Output folder and file names" onClick={() => setShowSettings((v) => !v)} />
           )}
         </div>
 
-        {showSettings && <NameSettings gallery={gallery} onClose={() => setShowSettings(false)} notify={notify} />}
+        {showSettings && <NameSettings
+            gallery={gallery}
+            onClose={() => setShowSettings(false)}
+            notify={notify}
+            onRestartBackend={onRestartBackend}
+          />}
 
         {gallery.error && <div className="models-empty small">Could not read the output folder: {gallery.error}</div>}
         {!gallery.available && (

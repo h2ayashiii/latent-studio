@@ -26,7 +26,7 @@ pub const LOG_EVENT: &str = "backend-log";
 pub struct BackendHandle(pub Arc<Backend>);
 
 /// Creates the backend with the app's data folder, sending its events to the window
-pub fn create(app: &AppHandle) -> Result<Backend, String> {
+pub fn create(app: &AppHandle, output: Arc<crate::output::OutputDir>) -> Result<Backend, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let emitter = app.clone();
     let sink = Arc::new(move |event: BackendEvent| {
@@ -35,7 +35,7 @@ pub fn create(app: &AppHandle) -> Result<Backend, String> {
             BackendEvent::Log(line) => emitter.emit(LOG_EVENT, line),
         };
     });
-    Ok(Backend::new(data_dir, process::find_wslc(), sink))
+    Ok(Backend::new(data_dir, output, process::find_wslc(), sink))
 }
 
 #[tauri::command]

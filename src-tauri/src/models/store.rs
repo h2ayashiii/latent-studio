@@ -78,6 +78,7 @@ pub struct ModelSettings {
 
 pub struct Store {
     dir: PathBuf,
+    cache: PathBuf,
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
@@ -98,16 +99,18 @@ fn is_sha256(text: &str) -> bool {
 }
 
 impl Store {
-    pub fn new(data_dir: &Path) -> Self {
-        Self { dir: data_dir.join("models") }
+    /// Settings and the user's notes in `<data_dir>/models`; the index, Civitai records and
+    /// thumbnails (all of which can be made again) in `<cache_dir>/models`
+    pub fn new(data_dir: &Path, cache_dir: &Path) -> Self {
+        Self { dir: data_dir.join("models"), cache: cache_dir.join("models") }
     }
 
     pub fn index(&self) -> Index {
-        read_json(&self.dir.join("index.json")).unwrap_or_default()
+        read_json(&self.cache.join("index.json")).unwrap_or_default()
     }
 
     pub fn save_index(&self, index: &Index) -> Result<(), String> {
-        write_json(&self.dir.join("index.json"), index)
+        write_json(&self.cache.join("index.json"), index)
     }
 
     pub fn settings(&self) -> ModelSettings {
@@ -119,14 +122,14 @@ impl Store {
     }
 
     pub fn civitai(&self, sha256: &str) -> Option<CivitaiRecord> {
-        is_sha256(sha256).then(|| read_json(&self.dir.join("civitai").join(format!("{sha256}.json"))))?
+        is_sha256(sha256).then(|| read_json(&self.cache.join("civitai").join(format!("{sha256}.json"))))?
     }
 
     pub fn save_civitai(&self, sha256: &str, record: &CivitaiRecord) -> Result<(), String> {
         if !is_sha256(sha256) {
             return Err("Not a SHA256".into());
         }
-        write_json(&self.dir.join("civitai").join(format!("{sha256}.json")), record)
+        write_json(&self.cache.join("civitai").join(format!("{sha256}.json")), record)
     }
 
     pub fn user_infos(&self) -> HashMap<String, UserInfo> {
@@ -146,7 +149,7 @@ impl Store {
     }
 
     pub fn thumbs_dir(&self) -> PathBuf {
-        self.dir.join("thumbs")
+        self.cache.join("thumbs")
     }
 }
 
@@ -168,7 +171,7 @@ mod tests {
     #[test]
     fn stores_records() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path());
+        let store = Store::new(&dir.path().join("data"), &dir.path().join("cache"));
         let sha = "a".repeat(64);
         assert!(store.civitai(&sha).is_none());
         store
@@ -185,7 +188,7 @@ mod tests {
     #[test]
     fn user_info() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path());
+        let store = Store::new(&dir.path().join("data"), &dir.path().join("cache"));
         let info = UserInfo {
             title: Some("  My model ".into()),
             trained_words: Some(vec!["a".into(), " ".into()]),

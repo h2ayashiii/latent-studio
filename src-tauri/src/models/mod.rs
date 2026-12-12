@@ -114,8 +114,10 @@ fn short_hash(text: &str) -> String {
 }
 
 impl ModelManager {
-    pub fn new(data_dir: PathBuf, progress: Arc<dyn Fn(Progress) + Send + Sync>) -> Self {
-        Self { store: Store::new(&data_dir), data_dir, job: Mutex::new(None), progress, watcher: Mutex::new(None) }
+    /// `data_dir`: the app data folder (backend settings, model settings and notes);
+    /// `cache_dir`: the local app data folder (index, Civitai records, thumbnails)
+    pub fn new(data_dir: PathBuf, cache_dir: &Path, progress: Arc<dyn Fn(Progress) + Send + Sync>) -> Self {
+        Self { store: Store::new(&data_dir, cache_dir), data_dir, job: Mutex::new(None), progress, watcher: Mutex::new(None) }
     }
 
     fn folder(&self) -> (Option<PathBuf>, ModelLayout) {
@@ -462,9 +464,11 @@ pub struct ModelHandle(pub Arc<ModelManager>);
 
 pub fn create(app: &AppHandle) -> Result<ModelManager, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let local_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     let emitter = app.clone();
     Ok(ModelManager::new(
         data_dir,
+        &local_dir,
         Arc::new(move |progress| {
             let _ = emitter.emit(PROGRESS_EVENT, progress);
         }),

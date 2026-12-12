@@ -621,6 +621,13 @@ export interface GallerySettings {
   folderFormat: string;
 }
 
+/** The output folder (ComfyUI's output, which is the gallery) */
+export interface OutputInfo {
+  path: string;
+  defaultPath: string;
+  isDefault: boolean;
+}
+
 export interface Gallery {
   available: boolean;
   dir: string | null;
@@ -635,6 +642,10 @@ export interface Gallery {
   rename: (renames: { item: GalleryItem; name: string }[]) => Promise<number>;
   settings: GallerySettings;
   saveSettings: (settings: GallerySettings) => Promise<void>;
+  /** The output folder; null outside the desktop app */
+  output: OutputInfo | null;
+  /** Changes the output folder (null: the default) and reads the list again */
+  setOutput: (path: string | null) => Promise<OutputInfo>;
   /** Images of this session that are not saved */
   addSession: (images: GeneratedImage[]) => void;
   remove: (items: GalleryItem[]) => Promise<number>;
@@ -698,6 +709,20 @@ export function useGallery(): Gallery {
       setSettings(next);
     },
     [available],
+  );
+
+  const [output, setOutputInfo] = useState<OutputInfo | null>(null);
+  useEffect(() => {
+    if (available) void invoke<OutputInfo>("gallery_output").then(setOutputInfo).catch(() => undefined);
+  }, [available]);
+  const setOutput = useCallback(
+    async (path: string | null) => {
+      const info = await invoke<OutputInfo>("gallery_set_output", { path });
+      setOutputInfo(info);
+      await refresh();
+      return info;
+    },
+    [refresh],
   );
 
   const store = useCallback(
@@ -780,6 +805,8 @@ export function useGallery(): Gallery {
     rename,
     settings,
     saveSettings,
+    output,
+    setOutput,
     addSession,
     remove,
   };

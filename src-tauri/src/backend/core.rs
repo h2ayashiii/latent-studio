@@ -12,6 +12,7 @@ use serde::Serialize;
 use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
 
 use super::plan::{self, HostPaths};
+use crate::output::OutputDir;
 use super::process;
 use super::settings::{BackendSettings, SavedBackend, SetupState};
 
@@ -58,6 +59,8 @@ pub struct BackendInfo {
     pub wslc: Option<String>,
     pub data_dir: String,
     pub output_dir: String,
+    /// The output folder the running ComfyUI saves to (it was mounted when it started)
+    pub mounted_output_dir: Option<String>,
     pub logs: Vec<String>,
 }
 
@@ -71,6 +74,8 @@ struct Shared {
     status: BackendStatus,
     logs: VecDeque<String>,
     run: Option<RunHandle>,
+    /// The output folder mounted into the running container
+    mounted_output: Option<PathBuf>,
     setup_cancel: Option<Arc<Notify>>,
     /// Set by stop, so an exit is not reported as a crash
     stopping: bool,
@@ -78,6 +83,7 @@ struct Shared {
 
 pub struct Backend {
     data_dir: PathBuf,
+    output: Arc<OutputDir>,
     wslc: Option<PathBuf>,
     sink: EventSink,
     shared: Arc<Mutex<Shared>>,
@@ -86,15 +92,17 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub fn new(data_dir: PathBuf, wslc: Option<PathBuf>, sink: EventSink) -> Self {
+    pub fn new(data_dir: PathBuf, output: Arc<OutputDir>, wslc: Option<PathBuf>, sink: EventSink) -> Self {
         let backend = Self {
             data_dir,
+            output,
             wslc,
             sink,
             shared: Arc::new(Mutex::new(Shared {
                 status: BackendStatus { phase: Phase::Unsupported, message: String::new(), url: None },
                 logs: VecDeque::new(),
                 run: None,
+                mounted_output: None,
                 setup_cancel: None,
                 stopping: false,
             })),
@@ -106,7 +114,7 @@ impl Backend {
     }
 
     pub fn output_dir(&self) -> PathBuf {
-        self.data_dir.join("output")
+        self.output.get()
     }
 
     fn config_dir(&self) -> PathBuf {
@@ -125,6 +133,7 @@ impl Backend {
             wslc: self.wslc.as_ref().map(|p| p.to_string_lossy().into_owned()),
             data_dir: self.data_dir.to_string_lossy().into_owned(),
             output_dir: self.output_dir().to_string_lossy().into_owned(),
+            mounted_output_dir: shared.mounted_output.as_ref().map(|p| p.to_string_lossy().into_owned()),
             logs: shared.logs.iter().cloned().collect(),
         }
     }
@@ -332,6 +341,7 @@ impl Backend {
             let mut shared = self.shared.lock().unwrap();
             shared.stopping = false;
             shared.run = Some(RunHandle { kill: kill.clone(), exited: exited.clone() });
+            shared.mounted_output = Some(output_dir.clone());
         }
         self.watch_exit(child, kill, exited_tx);
 
@@ -397,6 +407,7 @@ impl Backend {
             let report = {
                 let mut shared = shared.lock().unwrap();
                 shared.run = None;
+                shared.mounted_output = None;
                 let crashed = !shared.stopping && shared.status.phase == Phase::Running;
                 if crashed {
                     shared.status = BackendStatus {
@@ -493,7 +504,8 @@ mod tests {
             BackendEvent::Status(status) => seen.lock().unwrap().push(status.phase),
             BackendEvent::Log(line) => println!("{line}"),
         });
-        (Backend::new(data_dir, wslc, sink), phases)
+        let output = Arc::new(OutputDir::load(&data_dir));
+        (Backend::new(data_dir, output, wslc, sink), phases)
     }
 
     #[test]

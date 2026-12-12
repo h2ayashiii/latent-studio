@@ -71,6 +71,35 @@ pub fn migrate() -> Outcome {
     migrate_in(&bases())
 }
 
+/// Caches that earlier versions kept in the app data folder (roaming on Windows), now in the
+/// local app data folder: `(folder, file or folder)`
+const CACHES: [(&str, &str); 5] = [
+    ("gallery", "index.json"),
+    ("gallery", "thumbs"),
+    ("models", "index.json"),
+    ("models", "civitai"),
+    ("models", "thumbs"),
+];
+
+/// Moves the caches from `data_dir` to `local_dir` (nothing when they are the same folder, as on
+/// Linux). A cache that cannot be moved is left where it is; it is made again in the new place.
+pub fn move_caches(data_dir: &Path, local_dir: &Path) {
+    if data_dir == local_dir {
+        return;
+    }
+    for (folder, name) in CACHES {
+        let from = data_dir.join(folder).join(name);
+        let to = local_dir.join(folder).join(name);
+        if !from.exists() || to.exists() {
+            continue;
+        }
+        let moved = std::fs::create_dir_all(local_dir.join(folder)).and_then(|_| std::fs::rename(&from, &to));
+        if let Err(e) = moved {
+            eprintln!("Could not move {}: {e}", from.display());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +132,33 @@ mod tests {
         assert_eq!(migrate_in(&[base.path().to_path_buf()]), Outcome::Nothing);
         assert_eq!(std::fs::read_to_string(base.path().join(NEW_NAME).join("backend.json")).unwrap(), "new");
         assert!(base.path().join(OLD_NAME).is_dir());
+    }
+
+    #[test]
+    fn moves_caches_to_local() {
+        let data = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        for path in ["gallery/index.json", "gallery/settings.json", "gallery/favorites.json", "models/index.json", "models/user.json", "models/settings.json"] {
+            let file = data.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "{}").unwrap();
+        }
+        std::fs::create_dir_all(data.path().join("gallery/thumbs")).unwrap();
+        std::fs::create_dir_all(data.path().join("models/civitai")).unwrap();
+        std::fs::write(data.path().join("models/civitai/a.json"), "{}").unwrap();
+        move_caches(data.path(), local.path());
+        for path in ["gallery/index.json", "gallery/thumbs", "models/index.json", "models/civitai/a.json"] {
+            assert!(local.path().join(path).exists(), "{path}");
+            assert!(!data.path().join(path).exists(), "{path}");
+        }
+        // Settings, favorites and notes stay
+        for path in ["gallery/settings.json", "gallery/favorites.json", "models/user.json", "models/settings.json"] {
+            assert!(data.path().join(path).is_file(), "{path}");
+        }
+        // A cache already in the new place is kept; the old one is left alone
+        std::fs::write(data.path().join("models/index.json"), "old").unwrap();
+        move_caches(data.path(), local.path());
+        assert_eq!(std::fs::read_to_string(local.path().join("models/index.json")).unwrap(), "{}");
     }
 
     #[test]
