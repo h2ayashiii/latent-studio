@@ -67,7 +67,7 @@ Latent Studio（Tauri）
 - [x] 段階 8：GitHub Actions（PR のテスト、Windows のインストーラーとポータブル版の手動ビルド）（ビルドした exe の実機での起動は未確認）
 - [x] アプリのデータフォルダの名前を `LatentStudio` に変更し、構成とファイルの置き場所を [architecture.md](architecture.md) にまとめた（Windows 実機での移動は未確認）
 - [x] バックエンドの画面の整理：タイトルバーのランプと歯車、インストール画面の必要なもののチェック、設定画面、モデルフォルダの既定をドキュメントに（Windows 実機での確認は未）
-- [x] 不具合の修正：ComfyUI のバージョン一覧の 403、バックエンドの画面のサイズとログの追従、シードの更新のタイミング、Ctrl+Enter での停止、wslc の後片付けの追加、Civitai の情報の取得対象と Civitai を開くボタン、config・output・Dockerfile をドキュメントに（Windows 実機での確認は未）
+- [x] 不具合の修正：ComfyUI のバージョン一覧の 403、バックエンドの画面のサイズとログの追従、シードの更新のタイミング、Ctrl+Enter での停止、wslc の後片付けの追加、Civitai の情報の取得対象と Civitai を開くボタン、config・output・Dockerfile をドキュメントに、終了時の確認、タイトルバーのボタンの形（Windows 実機での確認は未）
 
 ### 5.1 やり残し（終わった段階のうち、未対応・未確認のもの）
 
@@ -512,14 +512,26 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 - モデル画面の「Get info from Civitai」：まだ調べていないモデルのうち、情報かプレビューのないものだけを調べる（`.cm-info.json` とプレビュー画像がそろっているモデルは調べない）。
 - モデル画面の「Open on Civitai」が反応しない：URL を開く許可の範囲（scope）がなく、`openUrl` が拒否されていた（エラーは画面に出ていなかった）。`https://civitai.com/*` だけを許可した。ボタン名は「Civitai ↗」。開けないときと「Show in folder」が失敗したときはエラーを表示する。
 - config、output（既定）、Dockerfile の置き場所を `%APPDATA%\LatentStudio` から `ドキュメント\LatentStudio`（`Config`、`Output`、`wslc`）に移した。モデルフォルダ（`Models`）と同じ場所。設定とキャッシュは `%APPDATA%`・`%LOCALAPPDATA%` に残す。古い場所のファイルは移さない（リリース前のため）。Linux でドキュメントフォルダが決まっていないときは `~/Documents` を使う。
+- ComfyUI が動いたままウィンドウを閉じると、wslc のコンテナが残る：
+  - アプリの終了時に止める処理（`RunEvent::Exit`）はあったが、利用者の環境では残った。原因は Windows 実機で確認していない（不明）。
+  - 修正：ComfyUI が起動中・起動途中のときは、Rust 側でウィンドウを閉じるのを止め（`CloseRequested` の `prevent_close`）、画面に確認を出す（`CloseDialog.tsx`）。
+    - 選択肢は「Stop and quit」（既定。Enter で選ぶ）、「Cancel」（Esc でも可）、「Quit and leave it running」の 3 つ。
+    - 「Stop and quit」は、止め終わるまで確認の画面のまま「Stopping the backend... The app closes when it has stopped.」を表示する。止め終わったら終了する（`app_quit`）。
+  - 残したコンテナは、次の起動時に引き継ぐ（`adopt_running`）。ポートが使われていて、`wslc container inspect latent-studio-comfyui` が成功し、`/system_stats` が答えるときに、起動中として扱う。止めるときは `wslc stop` と `rm -f`。ポートが空いていれば wslc を呼ばない。
+- タイトルバーのバックエンドと ComfyUI のボタン：1 つのボタンに見えて、左から設定（歯車）、主な操作、（動いているときだけ）停止（電源）の部分に分かれている形にした（`SplitControl`）。部分ごとにクリックできる。
+  - バックエンド：歯車でインストール画面を開く。主な操作は、未インストールなら「Install backend」（インストール画面）、停止中なら「Start backend」。起動中は「Backend running」の表示と電源（停止）。
+  - ComfyUI：歯車で接続の設定を開く。主な操作は「Connect ComfyUI」。接続中は「ComfyUI connected」の表示と電源（切断）。以前の「Connect / Disconnect」ボタンと接続の表示はこれにまとめた。
 - 確認済み（Linux）：
-  - Rust の単体テスト（制限のメッセージ、失敗時の後片付けのコマンド）と clippy。
+  - Rust の単体テスト（制限のメッセージ、失敗時の後片付けのコマンド、残したコンテナの引き継ぎと停止、空いたポートでは wslc を呼ばないこと、残すと選んだときに終了時に止めないこと）と clippy。
+  - ブラウザで模擬して、タイトルバーの各部分の動作（歯車、インストール・起動、電源での停止、接続の設定）と、終了の確認（Enter で「Stop and quit」、Esc で取り消し、止めている間の表示）。
   - Xvfb でアプリを起動し、`~/Documents/LatentStudio` に `Models`（サブフォルダ付き）と `Output` ができ、アプリのデータフォルダに `output` ができないこと。
   - ブラウザで模擬して、「Get info from Civitai」が情報かプレビューのないモデルだけを送ること、「Civitai ↗」と「Show in folder」がコマンドを呼ぶこと。許可の範囲 `https://civitai.com/*` が Civitai の URL に合い、ほかのホストに合わないこと（glob の照合で確認）。
   - ブラウザで模擬して、画面のサイズが変わらないこと、ログの追従、問い合わせとチェックが 1 回ずつになること（修正前は 303 回）。
   - 模擬の生成で、押したときにシードが変わることと Ctrl+Enter で止まること。
 - 未確認：
   - Windows 実機の wslc で、使用中の土台のイメージの `image rm` がタグを外すだけで成功するか（失敗してもログに出るだけ）。
+  - 「Quit and leave it running」で、アプリの終了後もコンテナが動き続けるか（wslc の `run` のプロセスが終わったときの動作）。`wslc container inspect` が使えるか（使えなければ引き継がず、以前どおり「ポートが使用中」になる）。
+  - ウィンドウを閉じたときに、確認が出て、止め終わってから閉じること。
   - GitHub の実際の制限での動作。
 
 ## 7. 動作確認の分担

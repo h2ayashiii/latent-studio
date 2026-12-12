@@ -3,6 +3,7 @@ import { BackendDialog } from "./components/BackendDialog";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { ConnectionDialog } from "./components/ConnectionDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { CloseDialog } from "./components/CloseDialog";
 import { Panel } from "./components/Controls";
 import { Gallery } from "./components/Gallery";
 import { GenerateBar } from "./components/GenerateBar";
@@ -49,6 +50,7 @@ export function App() {
   const [showConnection, setShowConnection] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [askClose, setAskClose] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [view, setView] = useState<View>("generate");
@@ -112,6 +114,13 @@ export function App() {
       void unlisten.then((f) => f());
     };
   }, [comfyConnected]);
+
+  // The window was closed while ComfyUI runs: ask whether to stop it (the Rust side kept the window open)
+  useEffect(() => {
+    if (!isTauri()) return;
+    const unlisten = listen("close-requested", () => setAskClose(true));
+    return () => void unlisten.then((f) => f());
+  }, []);
 
   // On launch: open setup the first time, otherwise start ComfyUI if the settings say so
   const launched = useRef(false);
@@ -516,6 +525,9 @@ export function App() {
           onClose={() => setShowBackend(false)}
           notify={notify}
         />
+      )}
+      {askClose && (
+        <CloseDialog onCancel={() => setAskClose(false)} onStopping={disconnectComfy} notify={notify} />
       )}
       {showSettings && (
         <SettingsDialog

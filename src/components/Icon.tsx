@@ -49,6 +49,7 @@ const paths = {
     </>
   ),
   stop: <rect x="6" y="6" width="12" height="12" rx="1" />,
+  power: <><path d="M12 3v9" /><path d="M18.4 6.6a9 9 0 1 1-12.8 0" /></>,
   arrowUp: <path d="m5 12 7-7 7 7M12 19V5" />,
   arrowDown: <path d="M12 5v14M19 12l-7 7-7-7" />,
   restore: <><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></>,

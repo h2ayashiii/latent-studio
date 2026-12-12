@@ -53,7 +53,28 @@ pub fn create(app: &AppHandle, home: std::path::PathBuf, output: Arc<crate::outp
     if let Err(e) = backend.ensure_default_models_dir() {
         eprintln!("{e}");
     }
+    tauri::async_runtime::block_on(backend.adopt_running());
     Ok(backend)
+}
+
+/// Sent to the window when it is closed while ComfyUI runs: the window asks whether to stop it
+pub const CLOSE_EVENT: &str = "close-requested";
+
+/// Whether closing the window should ask first (ComfyUI is running or starting)
+pub fn should_ask_on_close(app: &AppHandle) -> bool {
+    app.try_state::<BackendHandle>().is_some_and(|b| b.0.has_container())
+}
+
+/// Quits the app from the close dialog: stops ComfyUI first, or leaves it running
+#[tauri::command]
+pub async fn app_quit(app: AppHandle, backend: State<'_, BackendHandle>, stop_backend: bool) -> Result<(), String> {
+    if stop_backend {
+        backend.0.shutdown().await;
+    } else {
+        backend.0.keep_running_on_exit();
+    }
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
