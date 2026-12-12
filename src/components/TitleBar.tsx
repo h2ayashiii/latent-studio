@@ -1,7 +1,7 @@
 import { KIND_LABELS } from "../defaults";
 import type { Project, ProjectKind } from "../types";
 import type { ComfyState } from "../lib/useComfy";
-import { PHASE_LABELS, type BackendStatus } from "../lib/backend";
+import { isBusy, isInstalled, PHASE_LABELS, type BackendStatus } from "../lib/backend";
 import { IconButton, Menu } from "./Controls";
 import { Icon } from "./Icon";
 
@@ -11,7 +11,11 @@ interface Props {
   comfy: ComfyState;
   /** null outside the Tauri app */
   backend: BackendStatus | null;
+  /** The install / uninstall screen */
   onOpenBackend: () => void;
+  onStartBackend: () => void;
+  onStopBackend: () => void;
+  onOpenSettings: () => void;
   view: View;
   onViewChange: (view: View) => void;
   onSelect: (id: string) => void;
@@ -92,15 +96,12 @@ export function TitleBar(props: Props) {
       </div>
       <div className="title-actions">
         {props.backend && (
-          <button
-            type="button"
-            className={`backend-pill backend-${props.backend.phase}`}
-            title={props.backend.message || "ComfyUI in a WSL container"}
-            onClick={props.onOpenBackend}
-          >
-            <span className="dot" />
-            Backend: {PHASE_LABELS[props.backend.phase]}
-          </button>
+          <BackendLamp
+            status={props.backend}
+            onOpen={props.onOpenBackend}
+            onStart={props.onStartBackend}
+            onStop={props.onStopBackend}
+          />
         )}
         <button
           type="button"
@@ -127,12 +128,72 @@ export function TitleBar(props: Props) {
           align="right"
           trigger={(open) => <IconButton icon="more" title="Menu" onClick={open} />}
           items={[
-            ...(props.backend ? [{ label: "Backend (ComfyUI in WSL)", onSelect: props.onOpenBackend }] : []),
+            ...(props.backend
+              ? [
+                  { label: "Settings...", onSelect: props.onOpenSettings },
+                  { label: "Backend (install / uninstall)", onSelect: props.onOpenBackend },
+                ]
+              : []),
             { label: "Connection settings", onSelect: props.onOpenConnection },
             { label: "Reload model lists", onSelect: props.onRefreshModels, disabled: !connected },
           ]}
         />
       </div>
+    </div>
+  );
+}
+
+/**
+ * The backend lamp: red when ComfyUI is not installed in WSL (click to install), green when it is (click to start or
+ * stop), yellow while busy. The gear next to it opens the install / uninstall screen.
+ */
+function BackendLamp({
+  status,
+  onOpen,
+  onStart,
+  onStop,
+}: {
+  status: BackendStatus;
+  onOpen: () => void;
+  onStart: () => void;
+  onStop: () => void;
+}) {
+  const { phase } = status;
+  if (!isInstalled(phase)) {
+    const label = phase === "unsupported" ? "Backend: Not available" : phase === "settingUp" ? "Backend: Installing..." : "Install backend";
+    return (
+      <button
+        type="button"
+        className={`backend-pill backend-${phase}`}
+        title={status.message || "Install ComfyUI in a WSL container"}
+        onClick={onOpen}
+      >
+        <span className="dot" />
+        {label}
+      </button>
+    );
+  }
+  const busy = isBusy(phase);
+  const pill = (onClick?: () => void) => (
+    <button
+      type="button"
+      className={`backend-pill backend-installed backend-${phase}`}
+      disabled={busy}
+      title={busy ? status.message : phase === "running" ? "ComfyUI is running" : "ComfyUI is installed. Click to start it."}
+      onClick={onClick}
+    >
+      <span className="dot" />
+      Backend: {PHASE_LABELS[phase]}
+    </button>
+  );
+  return (
+    <div className="backend-lamp">
+      {phase === "running" ? (
+        <Menu align="right" trigger={(open) => pill(open)} items={[{ label: "Stop ComfyUI", onSelect: onStop }]} />
+      ) : (
+        pill(onStart)
+      )}
+      <IconButton icon="settings" title="Backend: install / uninstall" onClick={onOpen} />
     </div>
   );
 }

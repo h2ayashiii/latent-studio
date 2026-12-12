@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BackendDialog } from "./components/BackendDialog";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { ConnectionDialog } from "./components/ConnectionDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { Panel } from "./components/Controls";
 import { Gallery } from "./components/Gallery";
 import { GenerateBar } from "./components/GenerateBar";
@@ -47,6 +48,7 @@ export function App() {
   const [gridView, setGridView] = useState(false);
   const [showConnection, setShowConnection] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [view, setView] = useState<View>("generate");
@@ -414,6 +416,9 @@ export function App() {
         view={view}
         onViewChange={(v) => (v === "models" ? openModels(null) : setView(v))}
         onOpenBackend={() => setShowBackend(true)}
+        onStartBackend={startBackend}
+        onStopBackend={stopBackend}
+        onOpenSettings={() => setShowSettings(true)}
         onSelect={setActiveId}
         onClose={closeProject}
         onAdd={(kind) => addProject(kind)}
@@ -429,7 +434,7 @@ export function App() {
             models={models}
             kindRequest={kindRequest}
             onUse={useModel}
-            onOpenBackend={() => setShowBackend(true)}
+            onOpenSettings={() => setShowSettings(true)}
             notify={notify}
           />
         </main>
@@ -508,9 +513,16 @@ export function App() {
       {showBackend && (
         <BackendDialog
           backend={backend}
-          onStart={startBackend}
-          onStop={stopBackend}
           onClose={() => setShowBackend(false)}
+          notify={notify}
+        />
+      )}
+      {showSettings && (
+        <SettingsDialog
+          backend={backend}
+          onRestartBackend={restartBackend}
+          onModelsDirChanged={() => void models.refresh()}
+          onClose={() => setShowSettings(false)}
           notify={notify}
         />
       )}

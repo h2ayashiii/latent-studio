@@ -11,10 +11,10 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 - モデル・VAE・アップスケールモデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはサンプルの値）
 - 生成画像：ComfyUI の output フォルダ（既定は `%APPDATA%\LatentStudio\output`、日付ごとのフォルダ。Images 画面の設定で変えられます）がそのままギャラリーです。ファイル名とフォルダは Images 画面の設定で `{date}_{time}_{seed}` のような書式で決められます（変数はシード、モデルハッシュ、日付、時刻、プロンプト、モデル名、幅、高さ）。アプリは画像をコピーしません。生成時のパラメータを PNG に埋め込み、Gallery 欄とタイトルバー左の「Images」で一覧、検索（プロンプト、モデル、シード、ファイル名）、パラメータの呼び戻し、Image to Image への送信、フォルダで表示、削除（ごみ箱へ移動）ができます。PNG には A1111 形式の `parameters` も書くので、他のツールや Civitai も読めます。他のツールの画像（PNG、JPEG・WebP の EXIF）や ComfyUI のグラフだけの画像からもパラメータを読み取ります。お気に入り、名前の一括変更、output フォルダの変更の自動検知に対応しています
 - プロンプト：`<lora:名前:強さ>` で LoRA を使えます。`embedding:名前` で埋め込み、`#` または `//` で始まる行はコメントです。`<lora:` と `embedding:` の入力中は、ComfyUI の一覧から候補を出します（Enter / Tab で挿入）。構文は色分けして表示します。`__名前__` でワイルドカード（`<アプリのデータフォルダ>/wildcards/名前.txt` の 1 行をシードで選ぶ）、`{a|b}` で選択肢が使えます
-- バックエンド：ComfyUI を WSL Containers（wslc）で動かします。初回起動時に設定画面が開き、モデルフォルダを選んで「Run setup」でインストールします（数 GB をダウンロード）。以降はアプリの起動で ComfyUI も起動し、終了で停止します。タイトルバーの「Backend」から設定、起動・停止、ログを確認できます
+- バックエンド：ComfyUI を WSL Containers（wslc）で動かします。タイトルバーのランプが赤（未インストール）のときはクリックでインストール画面が開き、必要なもの（Windows、WSL、wslc、NVIDIA GPU、PyTorch の種類とドライバ、空き容量）のチェックを見て「Install」でインストールします（数 GB をダウンロード）。インストール済みのランプは緑で、クリックで起動・停止、横の歯車でインストール画面（再セットアップ、アンインストール、ログ）を開きます。モデルフォルダ、ポート、GPU の使用、アプリと同時に起動、追加の引数は ⋮ →「Settings...」でいつでも変えられます
 - モデル：タイトルバー左の「Models」で、モデルフォルダのモデルを種類ごとに一覧・検索できます。Stability Matrix の `.cm-info.json` があればその情報を使い、なければ「Get info from Civitai」でファイルのハッシュから Civitai の情報とプレビュー画像を取得します（アカウント不要）。Checkpoint・VAE の設定、LoRA・Embedding のプロンプトへの追加もここからできます。名前・トリガーワード・メモを手で編集でき（アプリのデータフォルダの `models/user.json`）、Civitai のプレビュー画像は複数枚表示します。モデルフォルダの変更は自動で検知します
 - Addons：FreeU、RescaleCFG、PAG、SAG、ControlNet（前処理付き、複数可）、IPAdapter（複数可）、LayerDiffuse（透過 PNG）。ステップに FaceDetailer と Refiner。HiresFix の Latent の拡大方法を選べます。タイトルバーの Queue で ComfyUI のキューの確認・削除、Help で構文とキー操作（Ctrl+Enter で生成）を表示します。プロンプト欄の Styles でよく使う文をスタイルとして保存・適用できます
-- 追加の機能のため、セットアップで次のカスタムノードを GitHub から入れます（アプリには含みません。ライセンスは各リポジトリのもの）：comfyui_controlnet_aux、ComfyUI_IPAdapter_plus、ComfyUI-Impact-Pack、ComfyUI-Impact-Subpack、ComfyUI-layerdiffuse。ControlNet・IPAdapter・検出モデル（`Ultralytics/bbox/face_yolov8m.pt` など）はモデルフォルダに置いてください
+- 追加の機能のため、セットアップで次のカスタムノードを GitHub から入れます（アプリには含みません。ライセンスは各リポジトリのもの）：comfyui_controlnet_aux、ComfyUI_IPAdapter_plus、ComfyUI-Impact-Pack、ComfyUI-Impact-Subpack、ComfyUI-layerdiffuse。ControlNet・IPAdapter・検出モデル（`ultralytics/bbox/face_yolov8m.pt` など）はモデルフォルダに置いてください
 - 未対応：タグの入力補完、Inpainting
 
 進み具合と、やり残している項目の一覧は [docs/plan.md](docs/plan.md) の「5. 進み具合」にあります。
@@ -23,9 +23,10 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 
 - Windows 11 と、WSL Containers（`wslc.exe`）を含む WSL
 - NVIDIA の GPU。PyTorch の CUDA 13.0 版にはドライバ 580 以上が必要です（古い場合は設定画面で CUDA 12.6 版を選びます）
+- モデルフォルダの既定は `ドキュメント\LatentStudio\Models`（ComfyUI の models フォルダの構成）です
 - 構成と手順の詳細は [docs/plan.md](docs/plan.md) の段階 3 にあります
 
-自分で起動した ComfyUI に接続することもできます（タイトルバーの接続設定）。Stability Matrix フォークの「ComfyUI (WSL Container)」なども `127.0.0.1:8188` で使えます。その場合はバックエンドの「Start with the app」を外し、ポートが重ならないようにしてください。
+自分で起動した ComfyUI に接続することもできます（タイトルバーの接続設定）。Stability Matrix フォークの「ComfyUI (WSL Container)」なども `127.0.0.1:8188` で使えます。その場合は Settings の「Start with the app」を外し、ポートが重ならないようにしてください。
 
 実装の手順と設計方針は [docs/plan.md](docs/plan.md) にあります。アプリ・wslc・ComfyUI の関係と、モデルや生成画像などのファイルの置き場所は [docs/architecture.md](docs/architecture.md) にまとめています。
 
@@ -99,11 +100,11 @@ cd src-tauri && LATENT_STUDIO_WSLC=<wslc のパス> cargo test --lib full_lifecy
 | `src/lib/gallery.ts`、`src/components/Gallery.tsx`、`src/components/ImageBrowser.tsx` | 生成画像の一覧・検索・呼び戻しと画面 |
 | `src-tauri/src/models/` | モデルフォルダの走査、ハッシュ、情報ファイルと Civitai の情報、サムネイル |
 | `src/lib/models.ts`、`src/components/ModelBrowser.tsx` | モデル画面と検索 |
-| `src/lib/backend.ts`、`src/components/BackendDialog.tsx` | バックエンドの状態と設定画面 |
+| `src/lib/backend.ts`、`src/components/BackendDialog.tsx`、`src/components/SettingsDialog.tsx` | バックエンドの状態、インストール画面（必要なもののチェック）、設定画面 |
 | `src/lib/useComfy.ts` | 接続の管理と、ComfyUI から取得した一覧 |
 | `src/lib/generation.ts` | 生成の実行（ComfyUI、または未接続時のダミー） |
 | `src-tauri/src/comfy.rs` | ComfyUI への HTTP / WebSocket の中継（ループバックのみ） |
-| `src-tauri/src/backend/` | バックエンド（wslc）：イメージとコマンド、設定、セットアップ・起動・停止・削除 |
+| `src-tauri/src/backend/` | バックエンド（wslc）：イメージとコマンド、設定、セットアップ・起動・停止・削除、必要なもののチェック（`checks.rs`） |
 | `tests/` | 実際の ComfyUI に対する結合テスト |
 
 ## ライセンス

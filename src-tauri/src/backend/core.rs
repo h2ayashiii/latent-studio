@@ -4,7 +4,7 @@
 //! be run in tests with a Docker-compatible CLI in place of wslc.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -61,6 +61,11 @@ pub struct BackendInfo {
     pub output_dir: String,
     /// The output folder the running ComfyUI saves to (it was mounted when it started)
     pub mounted_output_dir: Option<String>,
+    /// The models folder in use: the chosen one or the default
+    pub models_dir: String,
+    pub default_models_dir: String,
+    /// The models folder the running ComfyUI reads (mounted when it started)
+    pub mounted_models_dir: Option<String>,
     pub logs: Vec<String>,
 }
 
@@ -74,8 +79,9 @@ struct Shared {
     status: BackendStatus,
     logs: VecDeque<String>,
     run: Option<RunHandle>,
-    /// The output folder mounted into the running container
+    /// The output and models folders mounted into the running container
     mounted_output: Option<PathBuf>,
+    mounted_models: Option<PathBuf>,
     setup_cancel: Option<Arc<Notify>>,
     /// Set by stop, so an exit is not reported as a crash
     stopping: bool,
@@ -84,6 +90,8 @@ struct Shared {
 pub struct Backend {
     data_dir: PathBuf,
     output: Arc<OutputDir>,
+    /// `<Documents>/LatentStudio/Models`, used when no models folder is chosen
+    default_models: PathBuf,
     wslc: Option<PathBuf>,
     sink: EventSink,
     shared: Arc<Mutex<Shared>>,
@@ -92,10 +100,11 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub fn new(data_dir: PathBuf, output: Arc<OutputDir>, wslc: Option<PathBuf>, sink: EventSink) -> Self {
+    pub fn new(data_dir: PathBuf, output: Arc<OutputDir>, default_models: PathBuf, wslc: Option<PathBuf>, sink: EventSink) -> Self {
         let backend = Self {
             data_dir,
             output,
+            default_models,
             wslc,
             sink,
             shared: Arc::new(Mutex::new(Shared {
@@ -103,6 +112,7 @@ impl Backend {
                 logs: VecDeque::new(),
                 run: None,
                 mounted_output: None,
+                mounted_models: None,
                 setup_cancel: None,
                 stopping: false,
             })),
@@ -115,6 +125,30 @@ impl Backend {
 
     pub fn output_dir(&self) -> PathBuf {
         self.output.get()
+    }
+
+    /// The models folder in use
+    pub fn models_dir(&self) -> PathBuf {
+        self.saved().settings.models_dir_or(&self.default_models)
+    }
+
+    /// Creates the default models folder with ComfyUI's subfolders, when it is the one in use
+    pub fn ensure_default_models_dir(&self) -> Result<(), String> {
+        if self.models_dir() == self.default_models {
+            plan::create_model_folders(&self.default_models)?;
+        }
+        Ok(())
+    }
+
+    /// Chooses the models folder (None: the default). The running ComfyUI keeps the old one until it restarts.
+    pub fn set_models_dir(&self, dir: Option<String>) -> Result<(), String> {
+        let dir = dir.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+        let dir = dir.filter(|d| Path::new(d) != self.default_models);
+        let mut saved = self.saved();
+        saved.settings.models_dir = dir;
+        saved.settings.validate()?;
+        saved.save(&self.data_dir)?;
+        self.ensure_default_models_dir()
     }
 
     fn config_dir(&self) -> PathBuf {
@@ -134,6 +168,9 @@ impl Backend {
             data_dir: self.data_dir.to_string_lossy().into_owned(),
             output_dir: self.output_dir().to_string_lossy().into_owned(),
             mounted_output_dir: shared.mounted_output.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            models_dir: self.models_dir().to_string_lossy().into_owned(),
+            default_models_dir: self.default_models.to_string_lossy().into_owned(),
+            mounted_models_dir: shared.mounted_models.as_ref().map(|p| p.to_string_lossy().into_owned()),
             logs: shared.logs.iter().cloned().collect(),
         }
     }
@@ -183,6 +220,11 @@ impl Backend {
             }
             sink(BackendEvent::Log(line));
         }
+    }
+
+    /// wslc.exe, if it was found
+    pub fn wslc_path(&self) -> Option<PathBuf> {
+        self.wslc.clone()
     }
 
     fn wslc(&self) -> Result<&PathBuf, String> {
@@ -324,7 +366,12 @@ impl Backend {
         process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]).await;
         let config_dir = self.config_dir();
         let output_dir = self.output_dir();
-        let args = plan::run_args(&settings, &tag, &HostPaths { config_dir: &config_dir, output_dir: &output_dir });
+        let models_dir = settings.models_dir_or(&self.default_models);
+        let args = plan::run_args(
+            &settings,
+            &tag,
+            &HostPaths { config_dir: &config_dir, output_dir: &output_dir, models_dir: &models_dir },
+        );
         log(format!("> {}", process::describe(&args)));
         let child = match process::spawn_logged(&wslc, &args, log.clone()) {
             Ok(child) => child,
@@ -342,6 +389,7 @@ impl Backend {
             shared.stopping = false;
             shared.run = Some(RunHandle { kill: kill.clone(), exited: exited.clone() });
             shared.mounted_output = Some(output_dir.clone());
+            shared.mounted_models = Some(models_dir.clone());
         }
         self.watch_exit(child, kill, exited_tx);
 
@@ -378,12 +426,18 @@ impl Backend {
         }
     }
 
-    /// extra_model_paths.yaml and the output folder
+    /// extra_model_paths.yaml, the output folder and the models folder
     fn prepare_host_folders(&self, settings: &BackendSettings) -> Result<(), String> {
         let config_dir = self.config_dir();
         std::fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(self.output_dir()).map_err(|e| e.to_string())?;
-        std::fs::write(config_dir.join("extra_model_paths.yaml"), plan::extra_model_paths(settings.model_layout))
+        let models_dir = settings.models_dir_or(&self.default_models);
+        if models_dir == self.default_models {
+            plan::create_model_folders(&models_dir)?;
+        } else if !models_dir.is_dir() {
+            return Err(format!("Models folder not found: {}", models_dir.display()));
+        }
+        std::fs::write(config_dir.join("extra_model_paths.yaml"), plan::extra_model_paths())
             .map_err(|e| format!("Could not write the model folder settings: {e}"))
     }
 
@@ -408,6 +462,7 @@ impl Backend {
                 let mut shared = shared.lock().unwrap();
                 shared.run = None;
                 shared.mounted_output = None;
+                shared.mounted_models = None;
                 let crashed = !shared.stopping && shared.status.phase == Phase::Running;
                 if crashed {
                     shared.status = BackendStatus {
@@ -495,7 +550,7 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::settings::{ModelLayout, TorchVariant};
+    use crate::backend::settings::TorchVariant;
 
     fn backend(data_dir: PathBuf, wslc: Option<PathBuf>) -> (Backend, Arc<Mutex<Vec<Phase>>>) {
         let phases = Arc::new(Mutex::new(Vec::new()));
@@ -505,7 +560,8 @@ mod tests {
             BackendEvent::Log(line) => println!("{line}"),
         });
         let output = Arc::new(OutputDir::load(&data_dir));
-        (Backend::new(data_dir, output, wslc, sink), phases)
+        let models = data_dir.join("Documents/LatentStudio/Models");
+        (Backend::new(data_dir, output, models, wslc, sink), phases)
     }
 
     #[test]
@@ -531,6 +587,30 @@ mod tests {
         assert_eq!(backend.info().settings.port, 8200);
     }
 
+    #[test]
+    fn models_folder_default_and_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (backend, _) = backend(dir.path().into(), None);
+        let default = dir.path().join("Documents/LatentStudio/Models");
+        assert_eq!(backend.models_dir(), default);
+        backend.ensure_default_models_dir().unwrap();
+        assert!(default.join("checkpoints").is_dir() && default.join("loras").is_dir());
+
+        let mine = dir.path().join("my models");
+        assert!(backend.set_models_dir(Some(mine.to_string_lossy().into())).is_err(), "must exist");
+        std::fs::create_dir_all(&mine).unwrap();
+        backend.set_models_dir(Some(mine.to_string_lossy().into())).unwrap();
+        assert_eq!(backend.models_dir(), mine);
+        assert_eq!(backend.info().models_dir, mine.to_string_lossy());
+        // Other settings are kept
+        assert_eq!(backend.info().settings.port, 8188);
+        // Choosing the default folder stores no path
+        backend.set_models_dir(Some(default.to_string_lossy().into())).unwrap();
+        assert!(backend.info().settings.models_dir.is_none());
+        backend.set_models_dir(None).unwrap();
+        assert_eq!(backend.models_dir(), default);
+    }
+
     /// Setup, start, a request to ComfyUI, stop, and removal, with a real wslc
     /// (or a Docker-compatible CLI) given in LATENT_STUDIO_WSLC.
     /// Optional: LATENT_STUDIO_MODELS (a ComfyUI-style models folder), LATENT_STUDIO_KEEP=1 to skip removal.
@@ -542,7 +622,6 @@ mod tests {
         let (backend, phases) = backend(dir.path().into(), Some(wslc));
         let settings = BackendSettings {
             models_dir: std::env::var("LATENT_STUDIO_MODELS").ok(),
-            model_layout: ModelLayout::Comfyui,
             gpu: false,
             torch: TorchVariant::Cpu,
             ..BackendSettings::default()

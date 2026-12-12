@@ -28,7 +28,8 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 │  └───────────────────────────────────────────────────────────────┘   │
 │        ▲ マウント (Windows のフォルダをコンテナから見せる)           │
 │        │                                                             │
-│  ・モデルフォルダ (設定で指定)          → /models                    │
+│  ・モデルフォルダ (設定で変更可)        → /models                    │
+│      既定: ドキュメント\LatentStudio\Models                         │
 │  ・output フォルダ (設定で指定)         → /app/output                │
 │      既定: %APPDATA%\LatentStudio\output                             │
 │  ・%APPDATA%\LatentStudio\config        → /config                    │
@@ -53,7 +54,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `%APPDATA%\LatentStudio\` | 設定などのアプリのデータ（下の表） | アプリ |
 | `%LOCALAPPDATA%\LatentStudio\` | 作り直せるキャッシュ（下の表）と、WebView2 のデータ（`EBWebView`）。画面の保存データ（接続先の URL、Styles）は WebView2 の localStorage にあり、ここに入る | アプリ、WebView2 |
 | output フォルダ | 生成画像。既定は `%APPDATA%\LatentStudio\output`。Images 画面の設定で変えられる | ComfyUI、アプリ |
-| 設定したモデルフォルダ | モデル。アプリは読むだけで、書き込み・移動・削除はしない | 利用者 |
+| モデルフォルダ | モデル。既定は `ドキュメント\LatentStudio\Models`（ComfyUI の models フォルダの構成。既定のときはアプリが空のサブフォルダを作る）。アプリはモデルを読むだけで、書き込み・移動・削除はしない | 利用者（サブフォルダはアプリ） |
 | ごみ箱 | ギャラリーで削除した画像（ごみ箱へ移動する） | アプリ |
 | wslc の VM のディスク | コンテナのイメージとボリューム。Windows のどのファイルにあたるかは不明（WSL が管理する） | wslc |
 
@@ -63,10 +64,10 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 
 | パス | 中身 |
 |---|---|
-| `backend.json` | バックエンドの設定（モデルフォルダ、モデルフォルダの構成、ポート、PyTorch の種類、ComfyUI のバージョンなど）とセットアップの状態 |
+| `backend.json` | バックエンドの設定（モデルフォルダ（既定のときは空）、ポート、PyTorch の種類、ComfyUI のバージョンなど）とセットアップの状態 |
 | `output.json` | output フォルダを変えたときの場所（既定のときは空） |
 | `output\` | 生成画像の既定の置き場所（下の「生成画像の置き場所」） |
-| `config\extra_model_paths.yaml` | ComfyUI にモデルフォルダの構成を伝えるファイル（アプリが書く） |
+| `config\extra_model_paths.yaml` | ComfyUI に `/models` のサブフォルダを伝えるファイル（アプリが書く） |
 | `gallery\` | お気に入り（`favorites.json`）、ファイル名とフォルダの書式（`settings.json`） |
 | `models\` | モデル画面の設定（`settings.json`）、手入力の情報（`user.json`） |
 | `wildcards\*.txt` | ワイルドカードのファイル（`__名前__` → `名前.txt`） |
@@ -95,28 +96,29 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | コンテナ `latent-studio-comfyui` | | 起動中だけ存在する（`--rm` で起動するので、停止すると消える） |
 
 - ComfyUI のソースは Windows のフォルダには置かない。
-- Backend 設定の「wslc 内のデータの削除」で、上のイメージとボリュームを消す（Windows 側の設定、モデル、生成画像は残る）。
+- バックエンドの画面（タイトルバーの歯車）の「Uninstall…」で、上のイメージとボリュームを消す（Windows 側の設定、モデル、生成画像は残る）。
 
 ## モデルの置き場所
 
-- Backend 設定で指定したモデルフォルダ（Windows の任意のフォルダ）に置く。コンテナ内では `/models` に見える。
-- フォルダの構成は、Stability Matrix の Models フォルダの構成か、ComfyUI の models フォルダの構成を設定で選ぶ。
+- 既定は `ドキュメント\LatentStudio\Models`（`%USERPROFILE%\Documents\LatentStudio\Models`。ドキュメントを OneDrive などに移しているときはその場所）。アプリの起動時と ComfyUI の起動時に、下のサブフォルダがなければ作る。
+- 設定（タイトルバーの ⋮ →「Settings...」、または Models 画面の「Change」）でほかのフォルダに変えられる。変えたフォルダにはサブフォルダを作らない（存在しないと ComfyUI を起動できない）。コンテナ内では `/models` に見える。ComfyUI の起動のたびにマウントするので、変えた後は ComfyUI の再起動だけでよい（セットアップのやり直しは不要）。
+- フォルダの構成は ComfyUI の models フォルダの構成だけ（Stability Matrix の構成は扱わない）。
 
-| 種類 | Stability Matrix の構成 | ComfyUI の構成 |
-|---|---|---|
-| Checkpoint | `StableDiffusion` | `checkpoints` |
-| LoRA | `Lora`、`LyCORIS` | `loras` |
-| VAE | `VAE` | `vae` |
-| Embedding | `Embeddings` | `embeddings` |
-| アップスケーラー | `ESRGAN`、`RealESRGAN`、`SwinIR` | `upscale_models` |
-| ControlNet | `ControlNet`、`T2IAdapter` | `controlnet`、`t2i_adapter` |
-| IPAdapter | `IpAdapter`、`IpAdapters15`、`IpAdaptersXl` | `ipadapter` |
-| CLIP Vision | `ClipVision` | `clip_vision` |
-| FaceDetailer の検出モデル | `Ultralytics\bbox`、`Ultralytics\segm` | `ultralytics\bbox`、`ultralytics\segm` |
-| SAM | `Sams` | `sams` |
-| その他 | `Diffusers`、`TextEncoders`、`ApproxVAE`、`GLIGEN`、`Hypernetwork`、`DiffusionModels`、`StyleModels` | `diffusers`、`text_encoders`（`clip`）、`vae_approx`、`gligen`、`hypernetworks`、`diffusion_models`（`unet`）、`style_models`、`configs`、`latent_upscale_models`、`photomaker`、`model_patches` |
+| 種類 | フォルダ |
+|---|---|
+| Checkpoint | `checkpoints` |
+| LoRA | `loras` |
+| VAE | `vae` |
+| Embedding | `embeddings` |
+| アップスケーラー | `upscale_models` |
+| ControlNet | `controlnet`、`t2i_adapter` |
+| IPAdapter | `ipadapter` |
+| CLIP Vision | `clip_vision` |
+| FaceDetailer の検出モデル | `ultralytics\bbox`、`ultralytics\segm` |
+| SAM | `sams` |
+| その他 | `diffusers`、`text_encoders`（`clip`）、`vae_approx`、`gligen`、`hypernetworks`、`diffusion_models`（`unet`）、`style_models`、`configs`、`latent_upscale_models`、`photomaker`、`model_patches`、`layer_model` |
 
-- 自動でダウンロードされるモデル：LayerDiffuse のモデルと、ControlNet の前処理（controlnet_aux）のモデル。初回の使用時に Hugging Face から、ボリュームの中（`/app` の下）に入る。ComfyUI の構成では `layer_model` もモデルフォルダに登録しているが、LayerDiffuse がどちらにダウンロードするかは未確認。
+- 自動でダウンロードされるモデル：LayerDiffuse のモデルと、ControlNet の前処理（controlnet_aux）のモデル。初回の使用時に Hugging Face から、ボリュームの中（`/app` の下）に入る。`layer_model` もモデルフォルダに登録しているが、LayerDiffuse がどちらにダウンロードするかは未確認。
 - モデルの隣にある Stability Matrix の情報ファイル（`.cm-info.json`）とプレビュー画像は、モデルフォルダから読む。Civitai から取得した情報とサムネイルは `%LOCALAPPDATA%\LatentStudio\models\` に置く。
 
 ## 生成画像の置き場所

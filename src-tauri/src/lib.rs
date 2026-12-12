@@ -34,7 +34,7 @@ pub fn run() {
             app.manage(output::OutputHandle(output.clone()));
             let backend = backend::create(app.handle(), output.clone())?;
             app.manage(backend::BackendHandle(Arc::new(backend)));
-            let models = models::create(app.handle())?;
+            let models = models::create(app.handle(), backend::default_models_dir(app.handle())?)?;
             models.watch(app.handle());
             app.manage(models::ModelHandle(Arc::new(models)));
             let gallery = gallery::create(app.handle(), output.get())?;
@@ -50,6 +50,9 @@ pub fn run() {
             backend::backend_stop,
             backend::backend_remove,
             backend::backend_open_output,
+            backend::backend_set_models_dir,
+            backend::backend_checks,
+            backend::backend_open_models,
             backend::backend_comfyui_versions,
             models::models_list,
             models::models_hash,

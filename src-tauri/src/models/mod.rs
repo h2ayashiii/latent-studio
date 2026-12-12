@@ -1,7 +1,7 @@
 //! Model management: the model files in the models folder, their hashes, and their
 //! information from Civitai or from files that Stability Matrix and other tools keep beside them.
 //!
-//! The models folder and its layout are the backend's settings. What the app learns
+//! The models folder (ComfyUI's layout) is a backend setting. What the app learns
 //! (hashes, Civitai answers, thumbnails) is kept in the app's data folder; the models
 //! folder is only read.
 
@@ -20,7 +20,7 @@ use base64::Engine;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::backend::settings::{ModelLayout, SavedBackend};
+use crate::backend::settings::SavedBackend;
 use civitai::{Civitai, Lookup};
 use info::ModelInfo;
 use scan::ModelFile;
@@ -59,7 +59,6 @@ pub struct ModelEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ModelList {
     pub models_dir: Option<String>,
-    pub layout: ModelLayout,
     pub entries: Vec<ModelEntry>,
 }
 
@@ -88,6 +87,7 @@ pub struct JobSummary {
 
 pub struct ModelManager {
     data_dir: PathBuf,
+    default_models: PathBuf,
     store: Store,
     job: Mutex<Option<Arc<AtomicBool>>>,
     progress: Arc<dyn Fn(Progress) + Send + Sync>,
@@ -116,21 +116,31 @@ fn short_hash(text: &str) -> String {
 impl ModelManager {
     /// `data_dir`: the app data folder (backend settings, model settings and notes);
     /// `cache_dir`: the local app data folder (index, Civitai records, thumbnails)
-    pub fn new(data_dir: PathBuf, cache_dir: &Path, progress: Arc<dyn Fn(Progress) + Send + Sync>) -> Self {
-        Self { store: Store::new(&data_dir, cache_dir), data_dir, job: Mutex::new(None), progress, watcher: Mutex::new(None) }
+    /// `default_models`: the models folder when none is chosen
+    pub fn new(
+        data_dir: PathBuf,
+        cache_dir: &Path,
+        default_models: PathBuf,
+        progress: Arc<dyn Fn(Progress) + Send + Sync>,
+    ) -> Self {
+        Self {
+            store: Store::new(&data_dir, cache_dir),
+            data_dir,
+            default_models,
+            job: Mutex::new(None),
+            progress,
+            watcher: Mutex::new(None),
+        }
     }
 
-    fn folder(&self) -> (Option<PathBuf>, ModelLayout) {
-        let settings = SavedBackend::load(&self.data_dir).settings;
-        let dir = settings.models_dir.filter(|d| !d.is_empty()).map(PathBuf::from);
-        (dir, settings.model_layout)
+    /// The models folder in use, if it exists
+    fn folder(&self) -> Option<PathBuf> {
+        let dir = SavedBackend::load(&self.data_dir).settings.models_dir_or(&self.default_models);
+        dir.is_dir().then_some(dir)
     }
 
     fn scan(&self) -> Vec<ModelFile> {
-        match self.folder() {
-            (Some(dir), layout) => scan::scan(&dir, layout),
-            (None, _) => Vec::new(),
-        }
+        self.folder().map(|dir| scan::scan(&dir)).unwrap_or_default()
     }
 
     /// The hash recorded for a file, if it has not changed since
@@ -205,12 +215,12 @@ impl ModelManager {
     }
 
     pub fn list(&self) -> ModelList {
-        let (dir, layout) = self.folder();
+        let dir = self.folder();
         let index = self.store.index();
         let users = self.store.user_infos();
         let settings = self.store.settings();
         let entries = self.scan().into_iter().map(|f| self.entry_with(f, &index, &users, Some(&settings))).collect();
-        ModelList { models_dir: dir.map(|d| key(&d)), layout, entries }
+        ModelList { models_dir: dir.map(|d| key(&d)), entries }
     }
 
     /// Model files among the current scan; other paths are refused
@@ -462,13 +472,14 @@ impl ModelManager {
 
 pub struct ModelHandle(pub Arc<ModelManager>);
 
-pub fn create(app: &AppHandle) -> Result<ModelManager, String> {
+pub fn create(app: &AppHandle, default_models: PathBuf) -> Result<ModelManager, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let local_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     let emitter = app.clone();
     Ok(ModelManager::new(
         data_dir,
         &local_dir,
+        default_models,
         Arc::new(move |progress| {
             let _ = emitter.emit(PROGRESS_EVENT, progress);
         }),
@@ -481,7 +492,7 @@ pub const CHANGED_EVENT: &str = "models-changed";
 impl ModelManager {
     /// Watches the current models folder (again, when it changed)
     pub fn watch(&self, app: &AppHandle) {
-        let dir = self.folder().0;
+        let dir = self.folder();
         let mut guard = self.watcher.lock().unwrap();
         if guard.as_ref().map(|(d, _)| d) == dir.as_ref() {
             return;
