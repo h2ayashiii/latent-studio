@@ -29,8 +29,25 @@ pub fn find_wslc() -> Option<PathBuf> {
     })
 }
 
-pub fn command(wslc: &PathBuf, args: &[String]) -> Command {
-    let mut command = Command::new(wslc);
+/// wslc.exe and the session its commands run in
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wslc {
+    pub exe: PathBuf,
+    /// `--session <name>`; None: wslc's default session (and Docker in tests)
+    pub session: Option<&'static str>,
+}
+
+impl Wslc {
+    pub fn new(exe: PathBuf, session: Option<&'static str>) -> Self {
+        Self { exe, session }
+    }
+}
+
+pub fn command(wslc: &Wslc, args: &[String]) -> Command {
+    let mut command = Command::new(&wslc.exe);
+    if let Some(session) = wslc.session {
+        command.arg("--session").arg(session);
+    }
     command.args(args).stdin(Stdio::null());
     #[cfg(windows)]
     {
@@ -60,7 +77,7 @@ pub fn describe(args: &[String]) -> String {
 
 /// Spawns with stdout and stderr sent line by line to `log`
 pub fn spawn_logged(
-    wslc: &PathBuf,
+    wslc: &Wslc,
     args: &[String],
     log: impl Fn(String) + Clone + Send + 'static,
 ) -> std::io::Result<Child> {
@@ -80,7 +97,7 @@ pub fn spawn_logged(
 
 /// Runs to the end with the output in the log
 pub async fn run_logged(
-    wslc: &PathBuf,
+    wslc: &Wslc,
     args: &[String],
     log: impl Fn(String) + Clone + Send + 'static,
 ) -> Result<ExitStatus, String> {
@@ -90,9 +107,26 @@ pub async fn run_logged(
 }
 
 /// Runs without logging the output; true when it exits with 0
-pub async fn run_quiet(wslc: &PathBuf, args: &[String]) -> bool {
+pub async fn run_quiet(wslc: &Wslc, args: &[String]) -> bool {
     let output = command(wslc, args).stdout(Stdio::null()).stderr(Stdio::null()).status().await;
     output.is_ok_and(|status| status.success())
+}
+
+/// Runs to the end and returns stdout when it exits with 0
+pub async fn run_output(wslc: &Wslc, args: &[String]) -> Result<String, String> {
+    let output = command(wslc, args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| format!("Could not run wslc: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let error = strip_ansi(String::from_utf8_lossy(&output.stderr).trim());
+        Err(if error.is_empty() { format!("{} failed ({})", describe(args), output.status) } else { error })
+    }
 }
 
 /// Splits on `\n` and `\r`; of the parts of a line that a progress bar rewrites, keeps the last

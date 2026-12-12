@@ -9,6 +9,7 @@ import {
   type TorchVariant,
 } from "../lib/backend";
 import { IconButton } from "./Controls";
+import { StorageSection } from "./StorageSection";
 
 interface Props {
   backend: Backend;
@@ -255,7 +256,11 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
           <span className="spacer" />
           {confirmRemove ? (
             <>
-              <span className="danger-note">Remove ComfyUI, PyTorch and caches from WSL?</span>
+              <span className="danger-note">
+                {info.session
+                  ? `Remove ComfyUI, PyTorch and caches (the wslc session "${info.session}" and its storage)?`
+                  : "Remove ComfyUI, PyTorch and caches from WSL?"}
+              </span>
               <button
                 type="button"
                 className="danger-button"
@@ -274,7 +279,7 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
             <button
               type="button"
               className="secondary-button"
-              disabled={busy || phase === "running" || phase === "unsupported" || phase === "needsSetup"}
+              disabled={busy || phase === "running" || phase === "unsupported" || !info.hasSetup}
               title={phase === "running" ? "Stop ComfyUI first" : "Models and images are kept"}
               onClick={() => setConfirmRemove(true)}
             >
@@ -282,6 +287,8 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
             </button>
           )}
         </div>
+
+        {installed && <StorageSection backend={backend} phase={phase} notify={notify} />}
 
         <div className="log-header">
           <span>Log</span>

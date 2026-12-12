@@ -67,6 +67,7 @@ Latent Studio（Tauri）
 - [x] 段階 8：GitHub Actions（PR のテスト、Windows のインストーラーとポータブル版の手動ビルド）（ビルドした exe の実機での起動は未確認）
 - [x] アプリのデータフォルダの名前を `LatentStudio` に変更し、構成とファイルの置き場所を [architecture.md](architecture.md) にまとめた（Windows 実機での移動は未確認）
 - [x] バックエンドの画面の整理：タイトルバーのランプと歯車、インストール画面の必要なもののチェック、設定画面、モデルフォルダの既定をドキュメントに（Windows 実機での確認は未）
+- [x] wslc の修正：アプリ専用のセッション `latent-studio`、cache ボリュームを app ボリュームに統合、容量の確認と削除、ビルドのキャッシュの削除、Dockerfile をキャッシュのフォルダに（Windows 実機での確認は未）
 - [x] 不具合の修正：ComfyUI のバージョン一覧の 403、バックエンドの画面のサイズとログの追従、シードの更新のタイミング、Ctrl+Enter での停止、wslc の後片付けの追加、Civitai の情報の取得対象と Civitai を開くボタン、config・output・Dockerfile をドキュメントに、終了時の確認、タイトルバーのボタンの形（Windows 実機での確認は未）
 
 ### 5.1 やり残し
@@ -130,9 +131,8 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 | 置き場所 | 中身 | コンテナ内 |
 |---|---|---|
 | イメージ `latent-studio-comfyui:<タグ>` | `nvidia/cuda:13.0.0-base-ubuntu24.04` に git、Python、ビルドツール、opencv 用のライブラリ。タグは Dockerfile の内容のハッシュ | |
-| ボリューム `latent-studio-app` | ComfyUI のソース（`git clone --depth 1 --branch <バージョン>`）、custom_nodes、input、user | `/app` |
+| ボリューム `latent-studio-app` | ComfyUI のソース（`git clone --depth 1 --branch <バージョン>`）、custom_nodes、input、user、`.cache`（`~/.cache` のリンク先。以前は別のボリューム `latent-studio-cache`） | `/app` |
 | ボリューム `latent-studio-venv-<タグ>-<PyTorch の種類>` | venv | `/venv` |
-| ボリューム `latent-studio-cache` | `~/.cache`（カスタムノードがダウンロードするファイル用） | `/root/.cache` |
 | ボリューム `latent-studio-pipcache` | セットアップ中の pip キャッシュ。セットアップ成功後に削除 | `/pipcache` |
 | アプリのデータフォルダ `config/` | `extra_model_paths.yaml`（`--extra-model-paths-config` で指定） | `/config` |
 | アプリのデータフォルダ `output/` | 生成画像 | `/app/output` |
@@ -141,7 +141,7 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 - アプリのデータフォルダ：Windows では `%APPDATA%\LatentStudio`（以前は `dev.h2ayashiii.latentstudio`。[architecture.md](architecture.md) を参照）。設定とセットアップの状態は `backend.json`。
 - 起動：`wslc run --rm --name latent-studio-comfyui --gpus all -p 127.0.0.1:<port>:8188 -v ... latent-studio-comfyui:<タグ> /venv/bin/python main.py --listen 0.0.0.0 --port 8188 --extra-model-paths-config /config/extra_model_paths.yaml --preview-method auto <追加の引数>`。準備完了は `/system_stats` が応答したことで判定する（最大 10 分）。
 - 停止：`wslc stop` → 20 秒待っても終わらなければ wslc のプロセスを終了 → `wslc rm -f`。アプリの終了時にも停止する。
-- セットアップ：イメージがなければビルド → 一時コンテナで ComfyUI の取得（あれば指定バージョンへ切り替え）、venv の作成、PyTorch（`--index-url https://download.pytorch.org/whl/<cu130|cu126|cpu>`）、`requirements.txt` → 後処理（pip キャッシュのボリューム、置き換えた古い venv とイメージ、このアプリのラベルの付いたタグなしイメージ、ビルドキャッシュ）。
+- セットアップ：イメージがなければビルド → 一時コンテナで ComfyUI の取得（あれば指定バージョンへ切り替え）、venv の作成、PyTorch（`--index-url https://download.pytorch.org/whl/<cu130|cu126|cpu>`）、`requirements.txt` → 後処理（pip キャッシュのボリューム、置き換えた古い venv とイメージ、このアプリのラベルの付いたタグなしイメージ、ビルドのキャッシュ（アプリ専用のセッションの VM の中で `docker builder prune`。wslc に `builder prune` はない））。wslc のコマンドにはすべて `--session latent-studio` を付ける（「wslc のセッションとボリュームの修正」）。
 - 再セットアップが必要になる条件：未セットアップ、イメージのタグが変わった（アプリの更新で Dockerfile が変わった）、ComfyUI のバージョンか PyTorch の種類を変えた。
 - 設定画面（タイトルバーの「Backend」）：モデルフォルダ（SM の Models フォルダか ComfyUI の models フォルダの構成を選ぶ。※のちに ComfyUI の構成だけにし、画面を分けた。下の「バックエンドの画面の整理」）、PyTorch の種類、ポート、GPU の使用、アプリと同時に起動、ComfyUI のバージョン、追加の引数。セットアップの実行と中止、起動・停止、ログ、出力フォルダを開く、wslc 内のデータの削除（設定、モデル、出力は残す）。
 - 初回起動時は設定画面を開く。セットアップ済みで「Start with the app」が有効なら起動し、準備ができたら接続する。
@@ -432,7 +432,7 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
   - セットアップの失敗・中止のときに、pip のダウンロードのキャッシュのボリュームと、新しく作り始めた venv のボリュームを消す。インストール済みの venv は消さない。イメージは残す。やり直すときは、PyTorch などを再びダウンロードする。
 - モデル画面の「Get info from Civitai」：まだ調べていないモデルのうち、情報かプレビューのないものだけを調べる（`.cm-info.json` とプレビュー画像がそろっているモデルは調べない）。
 - モデル画面の「Open on Civitai」が反応しない：URL を開く許可の範囲（scope）がなく、`openUrl` が拒否されていた（エラーは画面に出ていなかった）。`https://civitai.com/*` だけを許可した。ボタン名は「Civitai ↗」。開けないときと「Show in folder」が失敗したときはエラーを表示する。
-- config、output（既定）、Dockerfile の置き場所を `%APPDATA%\LatentStudio` から `ドキュメント\LatentStudio`（`Config`、`Output`、`wslc`）に移した。モデルフォルダ（`Models`）と同じ場所。設定とキャッシュは `%APPDATA%`・`%LOCALAPPDATA%` に残す。古い場所のファイルは移さない（リリース前のため）。Linux でドキュメントフォルダが決まっていないときは `~/Documents` を使う。
+- config、output（既定）、Dockerfile の置き場所を `%APPDATA%\LatentStudio` から `ドキュメント\LatentStudio`（`Config`、`Output`、`wslc`）に移した。（Dockerfile は後に `%LOCALAPPDATA%\LatentStudio\wslc-build` に移した）モデルフォルダ（`Models`）と同じ場所。設定とキャッシュは `%APPDATA%`・`%LOCALAPPDATA%` に残す。古い場所のファイルは移さない（リリース前のため）。Linux でドキュメントフォルダが決まっていないときは `~/Documents` を使う。
 - ComfyUI が動いたままウィンドウを閉じると、wslc のコンテナが残る：
   - アプリの終了時に止める処理（`RunEvent::Exit`）はあったが、利用者の環境では残った。原因は Windows 実機で確認していない（不明）。
   - 修正：ComfyUI が起動中・起動途中のときは、Rust 側でウィンドウを閉じるのを止め（`CloseRequested` の `prevent_close`）、画面に確認を出す（`CloseDialog.tsx`）。
@@ -501,6 +501,31 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
   - Steps をすべてオンにした生成を、実際の ComfyUI で（模擬の生成では Steps の処理はしない）。
   - Windows 実機の WebView2 での、エクスプローラーからの画像のドロップと、画面の中のドラッグ（`dragDropEnabled: false` で動くこと）。
   - 実際の ComfyUI が `Image\Output` に保存すること。
+
+### wslc のセッションとボリュームの修正（実装済み・Windows 実機での確認は未）
+
+- アプリ専用の wslc のセッション（`session.rs`）：
+  - wslc はイメージ、コンテナ、ボリュームをセッションごとに持ち、セッションごとに VM とディスク（VHD）が別になる。`--session` なしの wslc は利用者の既定のセッション（`wslc-cli-<ユーザー名>`）を使う。以前の版はそこにインストールしていた。
+  - wslc の CLI は既存のセッションを `--session <名前>` で開けるだけで、名前付きのセッションを作れない（`session enter` は対話シェル付きの一時セッション）。そこで WSL Containers SDK（`wslcsdk.dll`、MIT。nuget.org の `Microsoft.WSL.Containers` 3.1.0）の `WslcCreateSession` で `latent-studio` を作る。ディスクは `%LOCALAPPDATA%\LatentStudio\wslc\session`。設定は wslc の既定のセッションに合わせた（CPU はすべての論理プロセッサ、メモリは搭載量の半分、ディスクは最大 1 TB、GPU を使う。SDK の既定は CPU 2、メモリ 2 GB、ディスク 32 GB で、ComfyUI には小さい）。
+  - SDK はセッションを作るのにだけ使い、ビルド・起動・停止などは以前どおり wslc の CLI に `--session latent-studio` を付けて実行する（SDK にはイメージのビルドがない）。
+  - SDK で作るセッションは、開いているプロセスがある間だけ続く。アプリは最初の wslc の操作で作って終了時に閉じる。COM のオブジェクトなので、専用のスレッド（マルチスレッドのアパートメント）で扱う。セッションが外から終了されたときは（終了のイベントで）作り直す。同じ名前のセッションがすでにある（「ComfyUI を動かしたまま終了」で `wslc run` が開いたまま）ときは、それを CLI でそのまま使う。
+  - DLL：`scripts/fetch-wslcsdk.mjs` が nuget.org から取得し、パッケージと DLL の SHA-256 を確かめて `src-tauri/wslcsdk/`（git には入れない）に置く。Tauri の `beforeBuildCommand`・`beforeDevCommand` で、対象が Windows のときだけ実行する。`build.rs` が DLL と `NOTICE.txt` をアプリに埋め込み、実行時に `%LOCALAPPDATA%\LatentStudio\wslc\sdk\` に書き出して読み込む（ポータブル版も exe 1 つのまま）。DLL のない Windows ビルド（CI のテストなど）は、セッションを作るときにその旨のエラーになる。
+  - 以前の版のインストール（既定のセッション）からの移行：セットアップの状態に、インストールしたセッションを記録する（以前の状態は既定のセッション扱い）。既定のセッションにインストールされていると「セットアップが必要」になり、新しいセッションへのセットアップの成功後に、既定のセッションからこのアプリのもの（名前とラベルで特定したコンテナ、ボリューム、イメージ）を消す。
+  - Uninstall：セッションを閉じて、ディスク（`wslc\session`）ごと消す。消せないとき（ほかのプロセスが開いている）は、中のイメージとボリュームを消す。既定のセッションにも残っていればそれも消す。
+- ボリューム：`~/.cache` の `latent-studio-cache` ボリュームをやめ、イメージで `/root/.cache` を `/app/.cache`（app ボリューム）へのシンボリックリンクにした。ボリュームは app と venv の 2 つ（セットアップ中だけ pipcache）。Dockerfile が変わるので、セットアップのやり直しが必要（セッションの移行でどのみち必要）。
+- 容量の確認と削除（`StorageSection.tsx`、`backend_storage_usage`、`backend_clean_storage`）：バックエンドの画面に「Storage in WSL」を足した。「Show sizes」を押したときだけ、`/app` 全体、`/app/.cache`、`/app/input/latent-studio`、`/app/custom_nodes/comfyui_controlnet_aux/ckpts`、`/venv` の大きさ（`du -skx`）と、セッションのディスクの VHD のファイルの大きさを表示する（ComfyUI が動いていればそのコンテナで `exec`、止まっていれば一時的なコンテナ）。消せるのは中の 3 つ（ダウンロードのキャッシュ、送った入力画像、前処理のモデル）で、チェックして「Remove checked」で中身を消す（ComfyUI が止まっているときだけ。前処理のモデルは大きいので既定ではチェックしない）。消すフォルダはアプリが決めた一覧からだけ選ぶ（画面から渡す ID で絞る）。
+- イメージの確認：Docker でビルドして中を見た。apt のキャッシュと一覧、`/tmp`、`/root/.cache` は消えていて、大きな無駄はなかった（`/var/cache` 1.6 MB、`/usr/share/doc` 6.7 MB）。apt のログ（`/var/log/apt`、`dpkg.log`）も消すようにした。
+  - 無駄だったのはビルドのキャッシュ（BuildKit）で、以前の版の後処理の `builder prune -f` は wslc にないコマンドのため消せていなかった（失敗はログに出さない作りだった）。手元の Docker では、このイメージのビルドで約 0.9 GB のキャッシュが残った。いまはセットアップの成功後に `wslc --session latent-studio system session run /usr/bin/docker builder prune -a -f`（セッションの VM の中の Docker）で消す。アプリ専用のセッションなので、利用者のほかのビルドのキャッシュは消さない。
+- イメージのビルドに使う Dockerfile を `ドキュメント\LatentStudio\wslc\` から、キャッシュのフォルダ（`%LOCALAPPDATA%\LatentStudio\wslc-build\`）に移し、ビルドの後に消すようにした。以前の `wslc\Dockerfile` は起動時に消す（`wslc` フォルダは空なら消す）。
+- 確認済み（Linux）：
+  - Rust の単体テスト（セッションの保存先とメモリの計算とエラーの文、コマンドに `--session` が付かない既定の動作、以前のセットアップ状態の読み込みとセットアップが必要になること、容量のコマンドで消せないフォルダが選ばれないこと、容量と削除のスクリプトを手元のフォルダで実行、古い Dockerfile の削除）、clippy（Linux と Windows 向け）、Windows 向けの `cargo check` で DLL が埋め込まれること。
+  - Docker を wslc の代わりにして：イメージのビルド、`~/.cache` が app ボリュームの `.cache` に入ること、容量の確認（各フォルダの大きさ）、削除（チェックしたものだけ消え、Python packages は選んでも消えない）。
+  - ブラウザで Tauri の API を模擬して：「Storage in WSL」の表示、チェックの既定、確認の文、削除の後の表示、ComfyUI の起動中は削除できないこと、以前の版のインストール（セットアップが必要）でも Uninstall を押せること。
+- 未確認（Windows 実機が必要）：
+  - SDK でのセッションの作成（`wslcsdk.dll` の読み込み、COM、インストール済みの WSL と SDK 3.1.0 の組み合わせ）と、`wslc --session latent-studio` でのビルド・起動・GPU・ポートの公開・Windows のフォルダのマウント。
+  - `system session run /usr/bin/docker builder prune -a -f` が VM の中で動くこと（引数の渡り方、Docker の接続先）。失敗してもログに出るだけで、セットアップは成功扱い。
+  - 既定のセッションからの移行と、Uninstall でのディスクの削除。
+  - 「ComfyUI を動かしたまま終了」の後の再起動でのセッションの扱い。
 
 ## 7. 動作確認の分担
 

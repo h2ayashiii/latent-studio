@@ -30,6 +30,10 @@ export interface BackendInfo {
   settings: BackendSettings;
   wslc: string | null;
   dataDir: string;
+  /** The wslc session the backend runs in (null: wslc's default session) */
+  session: string | null;
+  /** A setup ran (it may be out of date): there is something to uninstall */
+  hasSetup: boolean;
   outputDir: string;
   /** The output folder the running ComfyUI saves to (mounted when it started) */
   mountedOutputDir: string | null;
@@ -49,6 +53,21 @@ export interface Check {
   label: string;
   status: CheckStatus;
   detail: string;
+}
+
+/** A folder in the backend's volumes (src-tauri/src/backend/plan.rs, STORAGE_FOLDERS) */
+export interface FolderUsage {
+  id: string;
+  bytes: number;
+  /** Downloaded or sent again when needed, so it can be emptied */
+  removable: boolean;
+}
+
+export interface StorageUsage {
+  folders: FolderUsage[];
+  /** What the wslc session's storage (its VHD) takes on the Windows disk */
+  diskBytes: number | null;
+  diskPath: string | null;
 }
 
 /** Installed: ComfyUI is set up in WSL (it can start) */
@@ -125,6 +144,8 @@ export function useBackend() {
       start: () => invoke<string>("backend_start"),
       stop: () => invoke<void>("backend_stop"),
       remove: () => invoke<void>("backend_remove"),
+      storageUsage: () => invoke<StorageUsage>("backend_storage_usage"),
+      cleanStorage: (ids: string[]) => invoke<StorageUsage>("backend_clean_storage", { ids }),
       openOutput: () => invoke<void>("backend_open_output"),
       clearLogs: () => setLogs([]),
     }),

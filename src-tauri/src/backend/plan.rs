@@ -1,8 +1,8 @@
 //! What to run in wslc: the image, the names of containers and volumes, and the command lines.
 //!
 //! Pure functions only, so the commands can be checked by unit tests without wslc.
-//! The wslc CLI is assumed to take Docker's arguments (`build`, `run`, `stop`, `rm -f`,
-//! `volume rm`, `image inspect`, `image rm`, `image prune`, `builder prune`).
+//! The wslc CLI takes Docker's arguments (`build`, `run`, `exec`, `stop`, `rm -f`, `volume rm`,
+//! `image inspect`, `image rm`, `image prune`); the app adds `--session latent-studio` to each.
 
 use std::path::Path;
 
@@ -15,10 +15,13 @@ pub const IMAGE_NAME: &str = "latent-studio-comfyui";
 pub const IMAGE_LABEL: &str = "latent-studio=comfyui";
 pub const RUN_CONTAINER: &str = "latent-studio-comfyui";
 pub const SETUP_CONTAINER: &str = "latent-studio-setup";
-/// ComfyUI source, its custom_nodes, input and user folders
+/// ComfyUI source, its custom_nodes, input and user folders, and `.cache` (`~/.cache` links there:
+/// files that custom nodes download, from Hugging Face and others)
 pub const APP_VOLUME: &str = "latent-studio-app";
-/// `~/.cache`: files that custom nodes download (Hugging Face and others)
-pub const CACHE_VOLUME: &str = "latent-studio-cache";
+/// `~/.cache` had a volume of its own before it moved into the app volume; removed with the old setup
+pub const LEGACY_CACHE_VOLUME: &str = "latent-studio-cache";
+/// Temporary container that reads or frees space in the volumes
+pub const STORAGE_CONTAINER: &str = "latent-studio-storage";
 /// pip's download cache during setup, removed when setup succeeds
 pub const PIP_CACHE_VOLUME: &str = "latent-studio-pipcache";
 
@@ -37,12 +40,14 @@ LABEL {IMAGE_LABEL}
 # git: fetching ComfyUI
 # libgl1, libglib2.0-0: opencv
 # build-essential, python3-dev: Python packages built from source, triton
+# ~/.cache links into the app volume, so downloads by custom nodes stay there (and can be removed)
 RUN export DEBIAN_FRONTEND=noninteractive \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
     ca-certificates git python3 python3-venv python3-dev build-essential libgl1 libglib2.0-0 \
  && apt-get clean \
- && rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache
+ && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /tmp/* /root/.cache \
+ && ln -s /app/.cache /root/.cache
 
 WORKDIR /app
 EXPOSE {CONTAINER_PORT}
@@ -87,7 +92,7 @@ if [ -d /app/.git ]; then
 else
   git clone --depth 1 --branch "$COMFYUI_VERSION" "$COMFYUI_REPOSITORY" /app
 fi
-mkdir -p /app/output
+mkdir -p /app/output /app/.cache
 echo "== Python venv"
 if [ ! -x /venv/bin/python ]; then
   python3 -m venv /venv
@@ -148,7 +153,6 @@ pub fn setup_args(settings: &BackendSettings, tag: &str) -> Vec<String> {
     let mut args: Vec<String> = vec!["run".into(), "--rm".into(), "--name".into(), SETUP_CONTAINER.into()];
     args.extend(mount(APP_VOLUME, "/app"));
     args.extend(mount(&venv_volume(tag, settings.torch), "/venv"));
-    args.extend(mount(CACHE_VOLUME, "/root/.cache"));
     args.extend(mount(PIP_CACHE_VOLUME, "/pipcache"));
     for (key, value) in [
         ("PIP_CACHE_DIR", "/pipcache"),
@@ -175,11 +179,10 @@ pub fn run_args(settings: &BackendSettings, tag: &str, paths: &HostPaths) -> Vec
     args.extend(["-p".into(), format!("127.0.0.1:{}:{CONTAINER_PORT}", settings.port)]);
     args.extend(mount(APP_VOLUME, "/app"));
     args.extend(mount(&venv_volume(tag, settings.torch), "/venv"));
-    args.extend(mount(CACHE_VOLUME, "/root/.cache"));
     args.extend(mount(&path_str(paths.config_dir), "/config"));
     args.extend(mount(&path_str(paths.output_dir), "/app/output"));
     args.extend(mount(&path_str(paths.models_dir), "/models"));
-    // Packages that custom nodes install at runtime do not grow the cache volume
+    // Packages that custom nodes install at runtime do not grow the cache in the app volume
     for (key, value) in [("PIP_CACHE_DIR", "/tmp/pip-cache"), ("UV_CACHE_DIR", "/tmp/uv-cache")] {
         args.push("-e".into());
         args.push(format!("{key}={value}"));
@@ -344,7 +347,8 @@ pub fn extra_model_paths() -> String {
 }
 
 /// Commands that remove what setup no longer needs. Failures are only logged.
-pub fn cleanup_after_setup(tag: &str, replaced: Option<(&str, &str)>) -> Vec<Vec<String>> {
+/// `own_session`: wslc runs in the app's own session, where the build cache is only this app's.
+pub fn cleanup_after_setup(tag: &str, replaced: Option<(&str, &str)>, own_session: bool) -> Vec<Vec<String>> {
     let mut commands: Vec<Vec<String>> = vec![
         vec!["rm".into(), "-f".into(), SETUP_CONTAINER.into()],
         vec!["volume".into(), "rm".into(), PIP_CACHE_VOLUME.into()],
@@ -361,7 +365,10 @@ pub fn cleanup_after_setup(tag: &str, replaced: Option<(&str, &str)>) -> Vec<Vec
     // but an old base does not stay behind once the Dockerfile moves to another one.
     commands.push(vec!["image".into(), "rm".into(), BASE_IMAGE.into()]);
     commands.push(vec!["image".into(), "prune".into(), "-f".into(), "--filter".into(), format!("label={IMAGE_LABEL}")]);
-    commands.push(vec!["builder".into(), "prune".into(), "-f".into()]);
+    // The build cache (BuildKit in the session's VM). wslc has no `builder prune`; Docker in the VM has.
+    if own_session {
+        commands.push(["system", "session", "run", "/usr/bin/docker", "builder", "prune", "-a", "-f"].map(String::from).to_vec());
+    }
     commands
 }
 
@@ -384,8 +391,9 @@ pub fn remove_all(tag: Option<&str>, venv: Option<&str>) -> Vec<Vec<String>> {
     let mut commands: Vec<Vec<String>> = vec![
         vec!["rm".into(), "-f".into(), RUN_CONTAINER.into()],
         vec!["rm".into(), "-f".into(), SETUP_CONTAINER.into()],
+        vec!["rm".into(), "-f".into(), STORAGE_CONTAINER.into()],
         vec!["volume".into(), "rm".into(), APP_VOLUME.into()],
-        vec!["volume".into(), "rm".into(), CACHE_VOLUME.into()],
+        vec!["volume".into(), "rm".into(), LEGACY_CACHE_VOLUME.into()],
         vec!["volume".into(), "rm".into(), PIP_CACHE_VOLUME.into()],
     ];
     if let Some(venv) = venv {
@@ -396,6 +404,87 @@ pub fn remove_all(tag: Option<&str>, venv: Option<&str>) -> Vec<Vec<String>> {
     }
     commands.push(vec!["image".into(), "prune".into(), "-f".into(), "--filter".into(), format!("label={IMAGE_LABEL}")]);
     commands
+}
+
+/// Folders in the volumes whose size the backend window shows. `removable`: what is in them is
+/// downloaded or sent again when needed, so it can be deleted.
+pub struct StorageFolder {
+    pub id: &'static str,
+    pub path: &'static str,
+    pub removable: bool,
+}
+
+pub const STORAGE_FOLDERS: &[StorageFolder] = &[
+    // Everything in the app volume: ComfyUI, the extra nodes, and the folders below
+    StorageFolder { id: "app", path: "/app", removable: false },
+    // ~/.cache: downloads by custom nodes (Hugging Face and others)
+    StorageFolder { id: "cache", path: "/app/.cache", removable: true },
+    // Images the app uploads for Image to Image, ControlNet and IPAdapter (sent again with each generation)
+    StorageFolder { id: "inputs", path: "/app/input/latent-studio", removable: true },
+    // ControlNet preprocessor models that comfyui_controlnet_aux downloads ("./ckpts" by default)
+    StorageFolder { id: "preprocessors", path: "/app/custom_nodes/comfyui_controlnet_aux/ckpts", removable: true },
+    // The venv volume: PyTorch and the other packages
+    StorageFolder { id: "packages", path: "/venv", removable: false },
+];
+
+/// Prints `<KiB> <path>` for each folder given; `-x` stays in the volume (not the output folder mounted in it)
+const USAGE_SCRIPT: &str = r#"for p in "$@"; do
+  if [ -d "$p" ]; then echo "$(du -skx "$p" 2>/dev/null | cut -f1) $p"; else echo "0 $p"; fi
+done"#;
+
+/// Deletes what is in each folder given, keeping the folder
+const CLEAN_SCRIPT: &str = r#"for p in "$@"; do
+  if [ -d "$p" ]; then find "$p" -mindepth 1 -delete; echo "Emptied $p"; fi
+done"#;
+
+fn storage_paths() -> impl Iterator<Item = String> {
+    STORAGE_FOLDERS.iter().map(|f| f.path.to_string())
+}
+
+/// Sizes, read in the running ComfyUI container
+pub fn usage_exec_args() -> Vec<String> {
+    let mut args: Vec<String> = ["exec", RUN_CONTAINER, "sh", "-c", USAGE_SCRIPT, "sh"].map(String::from).to_vec();
+    args.extend(storage_paths());
+    args
+}
+
+/// Sizes, read in a temporary container while ComfyUI is stopped
+pub fn usage_run_args(tag: &str, venv: &str) -> Vec<String> {
+    let mut args: Vec<String> = vec!["run".into(), "--rm".into(), "--name".into(), STORAGE_CONTAINER.into()];
+    args.extend(mount(APP_VOLUME, "/app"));
+    args.extend(mount(venv, "/venv"));
+    args.extend(["-w".into(), "/".into(), image_ref(tag), "sh".into(), "-c".into(), USAGE_SCRIPT.into(), "sh".into()]);
+    args.extend(storage_paths());
+    args
+}
+
+/// Empties the removable folders among `ids` in a temporary container (ComfyUI must be stopped).
+/// None when no id names a removable folder.
+pub fn clean_args(tag: &str, ids: &[String]) -> Option<Vec<String>> {
+    let paths: Vec<String> = STORAGE_FOLDERS
+        .iter()
+        .filter(|f| f.removable && ids.iter().any(|id| id == f.id))
+        .map(|f| f.path.to_string())
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    let mut args: Vec<String> = vec!["run".into(), "--rm".into(), "--name".into(), STORAGE_CONTAINER.into()];
+    args.extend(mount(APP_VOLUME, "/app"));
+    args.extend(["-w".into(), "/".into(), image_ref(tag), "sh".into(), "-c".into(), CLEAN_SCRIPT.into(), "sh".into()]);
+    args.extend(paths);
+    Some(args)
+}
+
+/// `<KiB> <path>` lines → bytes by folder id
+pub fn parse_usage(text: &str) -> Vec<(&'static str, u64)> {
+    text.lines()
+        .filter_map(|line| {
+            let (kib, path) = line.trim().split_once(' ')?;
+            let folder = STORAGE_FOLDERS.iter().find(|f| f.path == path.trim())?;
+            Some((folder.id, kib.parse::<u64>().ok()? * 1024))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -503,7 +592,7 @@ mod tests {
 
     #[test]
     fn cleanup_removes_replaced_image_and_venv() {
-        let commands: Vec<String> = cleanup_after_setup("new", Some(("old", "latent-studio-venv-old-cu130")))
+        let commands: Vec<String> = cleanup_after_setup("new", Some(("old", "latent-studio-venv-old-cu130")), true)
             .iter()
             .map(|c| joined(c))
             .collect();
@@ -512,8 +601,78 @@ mod tests {
         assert!(commands.contains(&"image rm latent-studio-comfyui:old".to_string()));
         assert!(commands.contains(&"image prune -f --filter label=latent-studio=comfyui".to_string()));
         assert!(commands.contains(&format!("image rm {BASE_IMAGE}")));
-        let same: Vec<String> = cleanup_after_setup("new", None).iter().map(|c| joined(c)).collect();
+        assert!(commands.contains(&"system session run /usr/bin/docker builder prune -a -f".to_string()));
+        let same: Vec<String> = cleanup_after_setup("new", None, false).iter().map(|c| joined(c)).collect();
         assert!(!same.iter().any(|c| c.starts_with("image rm latent-studio")));
+        // Without a session of its own (Docker in tests): no build cache pruning in someone else's VM
+        assert!(!same.iter().any(|c| c.contains("builder")));
+    }
+
+    #[test]
+    fn cache_lives_in_the_app_volume() {
+        assert!(dockerfile().contains("ln -s /app/.cache /root/.cache"));
+        assert!(SETUP_SCRIPT.contains("mkdir -p /app/output /app/.cache"));
+        let config = PathBuf::from(r"C:\Data\config");
+        let run = joined(&run_args(&settings(), "abc", &HostPaths { config_dir: &config, output_dir: &config, models_dir: &config }));
+        let setup = joined(&setup_args(&settings(), "abc"));
+        for line in [run, setup] {
+            assert!(!line.contains(LEGACY_CACHE_VOLUME), "{line}");
+            assert!(!line.contains(":/root/.cache"), "{line}");
+        }
+        // The old cache volume goes with the rest
+        let all: Vec<String> = remove_all(Some("t"), Some("v")).iter().map(|c| joined(c)).collect();
+        assert!(all.contains(&"volume rm latent-studio-cache".to_string()));
+        assert!(all.contains(&"volume rm latent-studio-app".to_string()));
+    }
+
+    #[test]
+    fn storage_commands() {
+        let exec = usage_exec_args();
+        assert_eq!(exec[..4], ["exec", RUN_CONTAINER, "sh", "-c"].map(String::from));
+        assert!(exec.ends_with(&STORAGE_FOLDERS.iter().map(|f| f.path.to_string()).collect::<Vec<_>>()));
+        let run = joined(&usage_run_args("abc", "venv-x"));
+        assert!(run.starts_with("run --rm --name latent-studio-storage -v latent-studio-app:/app -v venv-x:/venv -w / latent-studio-comfyui:abc sh -c"));
+
+        // Only removable folders are emptied, whatever is asked
+        let ids: Vec<String> = ["cache", "packages", "app", "../etc", "preprocessors"].map(String::from).to_vec();
+        let clean = clean_args("abc", &ids).unwrap();
+        assert!(!joined(&clean).contains("/venv"));
+        assert_eq!(clean[clean.len() - 2..], ["/app/.cache", "/app/custom_nodes/comfyui_controlnet_aux/ckpts"].map(String::from));
+        assert!(clean_args("abc", &["packages".to_string()]).is_none());
+
+        let sizes = parse_usage("120 /app\n4 /app/.cache\nnoise\n0 /app/input/latent-studio\n7 /etc\n");
+        assert_eq!(sizes, vec![("app", 120 * 1024), ("cache", 4096), ("inputs", 0)]);
+    }
+
+    /// The scripts themselves, on folders here
+    #[cfg(unix)]
+    #[test]
+    fn storage_scripts_measure_and_empty_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let full = dir.path().join("full");
+        std::fs::create_dir_all(full.join("sub")).unwrap();
+        std::fs::write(full.join("sub/a.bin"), vec![1u8; 64 * 1024]).unwrap();
+        std::fs::write(full.join(".hidden"), "x").unwrap();
+        let missing = dir.path().join("missing");
+        let run = |script: &str| {
+            let output = std::process::Command::new("sh")
+                .args(["-c", script, "sh"])
+                .arg(&full)
+                .arg(&missing)
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let usage = run(USAGE_SCRIPT);
+        let lines: Vec<&str> = usage.lines().collect();
+        let kib: u64 = lines[0].split_once(' ').unwrap().0.parse().unwrap();
+        assert!(kib >= 64, "{usage}");
+        assert_eq!(lines[1], format!("0 {}", missing.display()));
+
+        run(CLEAN_SCRIPT);
+        assert!(full.is_dir(), "the folder stays");
+        assert_eq!(std::fs::read_dir(&full).unwrap().count(), 0);
+        assert!(!missing.exists());
     }
 
     #[test]

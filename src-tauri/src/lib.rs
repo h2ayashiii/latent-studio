@@ -77,6 +77,8 @@ pub fn run() {
             backend::backend_start,
             backend::backend_stop,
             backend::backend_remove,
+            backend::backend_storage_usage,
+            backend::backend_clean_storage,
             backend::backend_open_output,
             backend::backend_set_models_dir,
             backend::backend_checks,
