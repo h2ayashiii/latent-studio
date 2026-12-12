@@ -3,6 +3,7 @@
 //! - `plan`: the image, names and command lines
 //! - `settings`: settings and the state of the last setup (`backend.json` in the app data folder)
 //! - `process`: running wslc
+//! - `session`: the app's own wslc session (`latent-studio`)
 //! - `core`: setup, start, stop and removal
 //!
 //! The frontend calls the commands below and listens to `backend-status` and `backend-log`.
@@ -12,13 +13,14 @@ mod core;
 mod versions;
 pub mod plan;
 mod process;
+mod session;
 pub mod settings;
 
 use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
-pub use self::core::{Backend, BackendEvent, BackendInfo};
+pub use self::core::{Backend, BackendEvent, BackendInfo, StorageUsage};
 use self::settings::BackendSettings;
 
 pub const STATUS_EVENT: &str = "backend-status";
@@ -26,9 +28,9 @@ pub const LOG_EVENT: &str = "backend-log";
 
 pub struct BackendHandle(pub Arc<Backend>);
 
-/// The app's folder in the user's documents, `<Documents>/LatentStudio`: the models (by default), the output
-/// (by default), the config ComfyUI reads and the container image's build files. Settings and caches stay in
-/// the app data folders.
+/// The app's folder in the user's documents, `<Documents>/LatentStudio`: the models (by default), the images
+/// (by default) and the config ComfyUI reads. Settings, caches and the wslc session's storage stay in the app
+/// data folders.
 pub fn documents_home(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     // Windows always has a documents folder; on Linux it can be unset (no XDG user dirs)
     let documents = app
@@ -42,6 +44,12 @@ pub fn documents_home(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 /// Creates the backend with the app's data folder, sending its events to the window
 pub fn create(app: &AppHandle, home: std::path::PathBuf, output: Arc<crate::output::OutputDir>) -> Result<Backend, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let local_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    let wslc = process::find_wslc();
+    // The app's own session on Windows; wslc's default session for a stand-in CLI given for tests
+    let own_session = cfg!(windows) && wslc.is_some() && std::env::var_os(process::WSLC_ENV).is_none();
+    let session = own_session.then(|| Arc::new(session::Session::new(&local_dir)));
     let emitter = app.clone();
     let sink = Arc::new(move |event: BackendEvent| {
         let _ = match event {
@@ -49,7 +57,7 @@ pub fn create(app: &AppHandle, home: std::path::PathBuf, output: Arc<crate::outp
             BackendEvent::Log(line) => emitter.emit(LOG_EVENT, line),
         };
     });
-    let backend = Backend::new(data_dir, home, output, process::find_wslc(), sink);
+    let backend = Backend::new(data_dir, home, cache_dir, output, wslc, session, sink);
     if let Err(e) = backend.ensure_default_models_dir() {
         eprintln!("{e}");
     }
@@ -141,6 +149,20 @@ pub async fn backend_stop(backend: State<'_, BackendHandle>) -> Result<(), Strin
 pub async fn backend_remove(backend: State<'_, BackendHandle>) -> Result<(), String> {
     let backend = backend.0.clone();
     backend.remove().await
+}
+
+/// Sizes of the folders in the backend's volumes and of the session's storage
+#[tauri::command]
+pub async fn backend_storage_usage(backend: State<'_, BackendHandle>) -> Result<StorageUsage, String> {
+    let backend = backend.0.clone();
+    backend.storage_usage().await
+}
+
+/// Deletes what is in the chosen folders (downloads and uploads that come back when needed)
+#[tauri::command]
+pub async fn backend_clean_storage(backend: State<'_, BackendHandle>, ids: Vec<String>) -> Result<StorageUsage, String> {
+    let backend = backend.0.clone();
+    backend.clean_storage(ids).await
 }
 
 /// Checks before setup (Windows, WSL, wslc, GPU and driver, disk space) for the PyTorch build chosen

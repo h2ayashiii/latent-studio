@@ -2126,6 +2126,7 @@ dependencies = [
  "tokio-tungstenite",
  "trash",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

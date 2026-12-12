@@ -117,6 +117,10 @@ pub struct SetupState {
     /// `plan::custom_nodes_fingerprint()` at setup; empty for setups from before custom nodes
     #[serde(default)]
     pub custom_nodes: String,
+    /// The wslc session it was installed in; empty: wslc's default session (setups from before the
+    /// app had a session of its own)
+    #[serde(default)]
+    pub session: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -148,12 +152,15 @@ impl SavedBackend {
         std::fs::rename(&temp, &file).map_err(|e| e.to_string())
     }
 
-    /// Why setup has to run (again) before ComfyUI can start, or None when it is up to date
-    pub fn setup_needed(&self, current_tag: &str) -> Option<&'static str> {
+    /// Why setup has to run (again) before ComfyUI can start, or None when it is up to date.
+    /// `session`: the wslc session the backend uses ("" for the default session).
+    pub fn setup_needed(&self, current_tag: &str, session: &str) -> Option<&'static str> {
         let Some(setup) = &self.setup else {
             return Some("ComfyUI is not installed yet");
         };
-        if setup.image_tag != current_tag {
+        if setup.session != session {
+            Some("The backend moves to a wslc session of its own (latent-studio). Run setup again; the old files are removed after it")
+        } else if setup.image_tag != current_tag {
             Some("The container image changed with this version of the app")
         } else if setup.comfyui_version != self.settings.comfyui_version {
             Some("The ComfyUI version changed")
@@ -187,21 +194,30 @@ mod tests {
     #[test]
     fn setup_needed_on_changes() {
         let mut saved = SavedBackend::default();
-        assert!(saved.setup_needed("t").is_some());
+        assert!(saved.setup_needed("t", "s").is_some());
         saved.setup = Some(SetupState {
             image_tag: "t".into(),
             venv_volume: "v".into(),
             comfyui_version: DEFAULT_COMFYUI_VERSION.into(),
             torch: TorchVariant::Cu130,
             custom_nodes: super::super::plan::custom_nodes_fingerprint(),
+            session: "s".into(),
         });
-        assert!(saved.setup_needed("t").is_none());
+        assert!(saved.setup_needed("t", "s").is_none());
+        // A setup in the default session (before the app had its own) has to run again
+        assert!(saved.setup_needed("t", "").unwrap().contains("session of its own"));
         saved.setup.as_mut().unwrap().custom_nodes = String::new();
-        assert_eq!(saved.setup_needed("t"), Some("The extra nodes changed"));
+        assert_eq!(saved.setup_needed("t", "s"), Some("The extra nodes changed"));
         saved.setup.as_mut().unwrap().custom_nodes = super::super::plan::custom_nodes_fingerprint();
-        assert!(saved.setup_needed("other").is_some());
+        assert!(saved.setup_needed("other", "s").is_some());
         saved.settings.torch = TorchVariant::Cpu;
-        assert!(saved.setup_needed("t").is_some());
+        assert!(saved.setup_needed("t", "s").is_some());
+        // Saved before the session field: the default session
+        let old: SetupState = serde_json::from_str(
+            r#"{"imageTag":"t","venvVolume":"v","comfyuiVersion":"v1","torch":"cu130","customNodes":""}"#,
+        )
+        .unwrap();
+        assert_eq!(old.session, "");
     }
 
     #[test]

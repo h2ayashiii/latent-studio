@@ -9,12 +9,15 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 │                                                                      │
 │  [Latent Studio.exe]  (Tauri アプリ: 画面 + Rust)                    │
 │     │                                                                │
-│     │ (1) wslc.exe を呼ぶ: セットアップ / 起動 / 停止 / 削除         │
-│     │ (2) HTTP / WebSocket で ComfyUI に接続: 127.0.0.1:8188         │
+│     │ (1) wslcsdk.dll でアプリ専用のセッション latent-studio を作る  │
+│     │ (2) wslc.exe --session latent-studio ... を呼ぶ:               │
+│     │     セットアップ / 起動 / 停止 / 削除 / 容量の確認と削除       │
+│     │ (3) HTTP / WebSocket で ComfyUI に接続: 127.0.0.1:8188         │
 │     ▼                                                                │
 │  [wslc.exe]  %ProgramFiles%\WSL\wslc.exe                             │
 │     │                                                                │
-│  ┌──▼─ WSL の VM (wslc が管理) ──────────────────────────────────┐   │
+│  ┌──▼─ セッション latent-studio の VM (wslc が管理) ─────────────┐   │
+│  │   ディスク: %LOCALAPPDATA%\LatentStudio\wslc\session          │   │
 │  │                                                               │   │
 │  │  コンテナ latent-studio-comfyui                               │   │
 │  │   └ ComfyUI (python main.py --port 8188)                      │   │
@@ -22,9 +25,9 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 │  │                                                               │   │
 │  │  イメージとボリューム (VM のディスク内)                       │   │
 │  │   ├ image  latent-studio-comfyui:<タグ>  CUDA, Python, git    │   │
-│  │   ├ volume latent-studio-app     → /app   ComfyUI 本体        │   │
-│  │   ├ volume latent-studio-venv-*  → /venv  PyTorch など        │   │
-│  │   └ volume latent-studio-cache   → /root/.cache               │   │
+│  │   ├ volume latent-studio-app     → /app   ComfyUI 本体と      │   │
+│  │   │                         .cache (~/.cache のリンク先)      │   │
+│  │   └ volume latent-studio-venv-*  → /venv  PyTorch など        │   │
 │  └───────────────────────────────────────────────────────────────┘   │
 │        ▲ マウント (Windows のフォルダをコンテナから見せる)           │
 │        │                                                             │
@@ -41,7 +44,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | 要素 | 役割 |
 |---|---|
 | Latent Studio（このアプリ） | 画面、生成のパラメータ、ギャラリー、モデル管理。画像は自分では生成せず、ComfyUI にワークフロー（API 形式のグラフ）を送って結果を受け取る |
-| wslc | コンテナの実行環境。アプリは wslc を通して、ComfyUI の入ったコンテナのセットアップ・起動・停止・削除をする |
+| wslc | コンテナの実行環境。アプリは wslc を通して、ComfyUI の入ったコンテナのセットアップ・起動・停止・削除をする。すべてアプリ専用のセッション `latent-studio` の中で行う（下の「wslc のセッション」） |
 | ComfyUI | コンテナの中で動く生成エンジン |
 
 自分で起動した別の ComfyUI に接続する場合、wslc は使わない（アプリと ComfyUI の 2 つで動く）。
@@ -51,13 +54,13 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | 場所 | 中身 | 作るもの |
 |---|---|---|
 | アプリのインストール先 | `Latent Studio.exe` など。インストール版は NSIS のインストーラーの既定で `C:\Program Files\Latent Studio`（全ユーザー用。インストールに管理者の権限が要る。実機で未確認）。ポータブル版は zip を展開した場所 | インストーラー |
-| `ドキュメント\LatentStudio\` | 利用者が触るもの：モデル、生成画像、ComfyUI が読む設定ファイル、イメージのビルドに使う Dockerfile（下の表） | アプリ、ComfyUI、利用者 |
+| `ドキュメント\LatentStudio\` | 利用者が触るもの：モデル、生成画像、ComfyUI が読む設定ファイル（下の表） | アプリ、ComfyUI、利用者 |
 | `%APPDATA%\LatentStudio\` | 設定などのアプリのデータ（下の表） | アプリ |
-| `%LOCALAPPDATA%\LatentStudio\` | 作り直せるキャッシュ（下の表）と、WebView2 のデータ（`EBWebView`）。画面の保存データ（接続先の URL、Styles）は WebView2 の localStorage にあり、ここに入る | アプリ、WebView2 |
+| `%LOCALAPPDATA%\LatentStudio\` | 作り直せるキャッシュ、wslc のセッションのディスク（下の表）と、WebView2 のデータ（`EBWebView`）。画面の保存データ（接続先の URL、Styles）は WebView2 の localStorage にあり、ここに入る | アプリ、wslc、WebView2 |
 | output フォルダ | 生成画像（Images 画面で見るフォルダ）。既定は `ドキュメント\LatentStudio\Image` で、新しい画像はその中の `Output` に入る。Images 画面の設定で変えられる | ComfyUI、アプリ |
 | モデルフォルダ | モデル。既定は `ドキュメント\LatentStudio\Models`（ComfyUI の models フォルダの構成。既定のときはアプリが空のサブフォルダを作る）。アプリはモデルを読むだけで、書き込み・移動・削除はしない | 利用者（サブフォルダはアプリ） |
 | ごみ箱 | ギャラリーで削除した画像（ごみ箱へ移動する） | アプリ |
-| wslc の VM のディスク | コンテナのイメージとボリューム。Windows のどのファイルにあたるかは不明（WSL が管理する） | wslc |
+| wslc のセッションのディスク | コンテナのイメージとボリューム。`%LOCALAPPDATA%\LatentStudio\wslc\session\` の VHD（最大 1 TB まで、使った分だけ大きくなる）。中のファイルを消しても、VHD のファイル自体が小さくなるかは不明 | wslc |
 
 - 以前の版は、フォルダ名が `dev.h2ayashiii.latentstudio`（Tauri の identifier）だった。いまは `tauri.conf.json` の `appDirectoriesOverride` でアプリ名にしている（identifier はインストーラーが同じアプリとして上書きできるように変えていない）。古いフォルダは移さない（リリース前のため。必要なら手で移すか消す）。
 
@@ -70,7 +73,8 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `Models\` | モデルフォルダの既定の場所（下の「モデルの置き場所」） |
 | `Image\` | 生成画像の既定の置き場所（Images 画面で見るフォルダ）。新しい画像は `Image\Output\` に入る。ほかのフォルダは Images 画面で作り、画像をドラッグして移せる（下の「生成画像の置き場所」） |
 | `Config\extra_model_paths.yaml` | ComfyUI に `/models` のサブフォルダを伝えるファイル（ComfyUI の起動のたびにアプリが書く） |
-| `wslc\Dockerfile` | コンテナのイメージのビルドに使う Dockerfile（セットアップのときにアプリが書く） |
+
+- 以前の版は、イメージのビルドに使う Dockerfile を `wslc\Dockerfile` に書いていた。いまはキャッシュのフォルダに書いてビルド後に消す。古い `wslc\Dockerfile` はアプリの起動時に消す（`wslc` フォルダはほかに何もなければ消す）。
 
 ### `%APPDATA%\LatentStudio\` の中身（設定と、利用者が作ったもの）
 
@@ -89,27 +93,61 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 |---|---|
 | `gallery\` | ギャラリーの索引（`index.json`。各画像のパラメータを読んだ結果）、サムネイル（`thumbs\`） |
 | `models\` | モデルの索引（`index.json`。ファイルのハッシュ）、Civitai から取得した情報（`civitai\`）、サムネイル（`thumbs\`） |
+| `wslc\session\` | wslc のセッション `latent-studio` のディスク（VHD）。イメージ、ボリューム、ビルドのキャッシュが入る。バックエンドの「Uninstall」で消える。**消すとセットアップのやり直しになる** |
+| `wslc\sdk\` | WSL Containers SDK（`wslcsdk.dll`、MIT ライセンス。`NOTICE.txt` を同梱）。アプリに埋め込んであり、セッションを作るときにここに書き出して読み込む |
+| `wslc-build\` | イメージのビルド中だけ置く Dockerfile（ビルドが終わると消す） |
 | `EBWebView\` | WebView2 のデータ（画面の localStorage を含む） |
 
-- キャッシュを消しても、次に開いたときに作り直す（モデルのハッシュの計算と Civitai からの取得はやり直しになる）。
+- キャッシュ（`gallery\`、`models\`）を消しても、次に開いたときに作り直す（モデルのハッシュの計算と Civitai からの取得はやり直しになる）。
 - 以前の版は、これらのキャッシュも `%APPDATA%` に置いていた。古いキャッシュは移さない（新しい場所で作り直す）。
 
-## wslc 側（VM の中）に置かれるもの
+## wslc のセッション
+
+wslc はイメージ、コンテナ、ボリュームをセッションごとに持つ。セッションごとに VM とディスク（VHD）が別になる。`--session` を付けずに `wslc` を実行すると、利用者の既定のセッション（`wslc-cli-<ユーザー名>`、管理者として実行したときは `wslc-cli-admin-<ユーザー名>`）が使われる。
+
+- アプリは自分専用のセッション `latent-studio` を作り、バックエンドのすべての wslc コマンドに `--session latent-studio` を付ける。利用者が自分で使う wslc（既定のセッション）のイメージ、コンテナ、ボリュームには触れない。
+- wslc の CLI は、すでにあるセッションを `--session` で開けるだけで、名前付きのセッションを作れない。そのため、セッションは WSL Containers SDK（`wslcsdk.dll`。nuget.org の `Microsoft.WSL.Containers` 3.1.0。ビルド時に `scripts/fetch-wslcsdk.mjs` が SHA-256 を確かめて取得し、アプリに埋め込む）の `WslcCreateSession` で作る。
+- セッションの設定は、wslc の既定のセッションに合わせた：CPU はすべての論理プロセッサ、メモリは搭載量の半分、ディスクは最大 1 TB（使った分だけ大きくなる）、GPU を使う。ディスクは `%LOCALAPPDATA%\LatentStudio\wslc\session\`。
+- セッションは、それを開いているプロセスがある間だけ続く（SDK で作るセッションは永続しない）。アプリは最初の wslc の操作（セットアップ、起動、容量の確認など）でセッションを作り、終了時に閉じる。中で何も動いていない間は、wslc が VM を止める。ディスクの中身（イメージ、ボリューム）は残るので、次にセッションを作ったときにそのまま使える。
+- 「ComfyUI を動かしたまま終了」したときは、ComfyUI を動かしている `wslc run` のプロセスがセッションを開いたままにする。次にアプリを起動したとき、同じ名前のセッションがあれば（作成が「すでにある」で失敗したら）それをそのまま使う。
+- セッション名はマシン全体で共通（ほかの Windows ユーザーからも名前が見える）。ほかのユーザーが同じ名前のセッションを開いていると、アプリはセッションを使えない（エラーで知らせる）。
+- 以前の版は既定のセッションにインストールしていた。その状態でこの版を起動するとセットアップが必要になり、新しいセッションへのセットアップが成功した後に、既定のセッションからこのアプリのもの（名前が `latent-studio-` で始まるコンテナとボリューム、ラベル `latent-studio=comfyui` のイメージ）を消す。セットアップをせずに「Uninstall」したときも同じものを消す。
+
+## wslc 側（セッション latent-studio の中）に置かれるもの
 
 | 名前 | コンテナ内 | 中身 |
 |---|---|---|
-| イメージ `latent-studio-comfyui:<タグ>` | | `nvidia/cuda:13.0.0-base-ubuntu24.04` に git、Python、ビルドツール。タグは Dockerfile の内容のハッシュ |
-| ボリューム `latent-studio-app` | `/app` | ComfyUI のソース、`custom_nodes`、`input`（アップロードした入力画像）、`user` |
+| イメージ `latent-studio-comfyui:<タグ>` | | `nvidia/cuda:13.0.0-base-ubuntu24.04` に git、Python、ビルドツール。タグは Dockerfile の内容のハッシュ。`/root/.cache` は `/app/.cache` へのシンボリックリンク |
+| ボリューム `latent-studio-app` | `/app` | ComfyUI のソース、`custom_nodes`、`input`（アップロードした入力画像）、`user`、`.cache`（カスタムノードがダウンロードするファイル。Hugging Face のキャッシュなど） |
 | ボリューム `latent-studio-venv-<タグ>-<cu130 など>` | `/venv` | Python の venv（PyTorch、ComfyUI とカスタムノードの依存） |
-| ボリューム `latent-studio-cache` | `/root/.cache` | カスタムノードがダウンロードするファイル（Hugging Face のキャッシュなど） |
 | ボリューム `latent-studio-pipcache` | `/pipcache` | セットアップ中の pip と uv のキャッシュ。セットアップが終わると（失敗・中止でも）削除 |
 | コンテナ `latent-studio-comfyui` | | 起動中だけ存在する（`--rm` で起動するので、停止すると消える） |
 | コンテナ `latent-studio-setup` | | セットアップ中だけ存在する |
+| コンテナ `latent-studio-storage` | | 容量の確認と削除の間だけ存在する |
 
 - ComfyUI のソースは Windows のフォルダには置かない。
-- 土台のイメージ `nvidia/cuda:13.0.0-base-ubuntu24.04` はビルドのときに取得し、セットアップの成功後にタグを外す（レイヤーは上のイメージが使うので残る）。セットアップの後にはビルドのキャッシュも消す。
+- 以前の版は `~/.cache` を別のボリューム `latent-studio-cache` にしていた。いまは app ボリュームの `.cache` にまとめた（イメージが変わるので、セットアップのやり直しが必要）。古いボリュームは「Uninstall」と、既定のセッションからの移行のときに消す。
+- 土台のイメージ `nvidia/cuda:13.0.0-base-ubuntu24.04` はビルドのときに取得し、セットアップの成功後にタグを外す（レイヤーは上のイメージが使うので残る）。
+- ビルドのキャッシュ（セッションの VM の中の BuildKit のキャッシュ）は、セットアップの成功後に `wslc --session latent-studio system session run /usr/bin/docker builder prune -a -f` で消す。wslc には `builder prune` がないため、VM の中の Docker を使う（アプリ専用のセッションなので、ほかのビルドのキャッシュは消さない）。以前の版の `builder prune -f` は wslc にないコマンドで、消せていなかった。
+- イメージの中身：apt のキャッシュと一覧、`/tmp`、`/root/.cache` はビルドの中で消している。ほかに大きな無駄はない（Docker で確認した範囲：`/var/cache` 1.6 MB、`/usr/share/doc` 6.7 MB）。
 - セットアップが失敗・中止したときは、新しく作り始めた venv のボリュームも消す（インストール済みの venv とイメージは残す）。
-- バックエンドの画面（タイトルバーの歯車）の「Uninstall…」で、上のイメージとボリュームを消す（Windows 側の設定、モデル、生成画像は残る）。
+- バックエンドの画面（タイトルバーの歯車）の「Uninstall」で、セッションを閉じてそのディスク（`wslc\session\`）ごと消す（Windows 側の設定、モデル、生成画像は残る）。セッションがほかのプロセスに開かれていてディスクを消せないときは、上のイメージとボリュームを消す。
+
+### 容量の確認と削除（バックエンドの画面の「Storage in WSL」）
+
+「Show sizes」で、次のフォルダの大きさと、セッションのディスク（VHD）のファイルの大きさを表示する。ComfyUI が動いているときはそのコンテナの中で、止まっているときは一時的なコンテナ（`latent-studio-storage`）で `du` を実行する。
+
+| 表示 | 場所 | 消せるか |
+|---|---|---|
+| ComfyUI volume | `/app` 全体（下の 3 つを含む） | いいえ |
+| Download cache | `/app/.cache` | はい。必要になったときに再ダウンロードされる |
+| Sent images | `/app/input/latent-studio` | はい。生成のたびに送り直すので影響はない |
+| Preprocessor models | `/app/custom_nodes/comfyui_controlnet_aux/ckpts`（comfyui_controlnet_aux の既定の保存先） | はい。次に前処理を使うときに再ダウンロードされる（大きいので既定ではチェックしない） |
+| Python packages | `/venv` | いいえ（「Uninstall」で消える） |
+
+- 消すのは ComfyUI が止まっているときだけ（生成中の入力画像を消さないため）。チェックしたフォルダの中身を一時的なコンテナで消す（フォルダ自体は残す）。
+- ほかのカスタムノード（Impact-Pack など）が上以外の場所にダウンロードするかは確認していない。そうしたファイルはこの操作では消えない。
+- 消した分の空きはセッションのディスクの中で再利用される。VHD のファイルが小さくなるかは不明。
 
 ## モデルの置き場所
 
@@ -144,7 +182,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 
 ## 通信と起動の流れ
 
-1. アプリの起動時（「Start with the app」が有効なとき）に、`wslc run --rm --name latent-studio-comfyui --gpus all -p 127.0.0.1:<ポート>:8188 -v ... latent-studio-comfyui:<タグ> /venv/bin/python main.py ...` でコンテナを起動する。
+1. アプリの起動時（「Start with the app」が有効なとき）に、セッション `latent-studio` を作り（なければ）、`wslc --session latent-studio run --rm --name latent-studio-comfyui --gpus all -p 127.0.0.1:<ポート>:8188 -v ... latent-studio-comfyui:<タグ> /venv/bin/python main.py ...` でコンテナを起動する。
 2. `/system_stats` が応答したら準備完了として接続する。
 3. 生成時は、アプリがワークフローを ComfyUI の `/prompt` に送り、進捗とプレビューを WebSocket で受け取る。通信は Rust 側で中継し、接続先はループバック（127.0.0.1 など）に限る。
-4. アプリの終了時に `wslc stop` でコンテナを止める（コンテナは消える。イメージとボリュームは残るので、次回はすぐ起動できる）。
+4. アプリの終了時に `wslc --session latent-studio stop` でコンテナを止め、セッションを閉じる（コンテナは消える。イメージとボリュームはセッションのディスクに残るので、次回はすぐ起動できる）。

@@ -1540,6 +1540,61 @@ button.backend-pill {
   color: var(--text-muted);
 }
 
+.storage-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.storage-box {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #1b1b1b;
+  font-size: 12px;
+}
+
+.storage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.storage-item {
+  display: grid;
+  grid-template-columns: 18px 150px minmax(0, 1fr) 72px;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.storage-item input {
+  margin: 0;
+}
+
+.storage-item.child .storage-label {
+  padding-left: 12px;
+}
+
+.storage-detail {
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.storage-size {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-disk {
+  margin: 4px 0 0;
+}
+
+.storage-remove {
+  margin-top: 6px;
+}
+
 .backend-dialog > .backend-log {
   flex: 1 1 0;
   min-height: 80px;

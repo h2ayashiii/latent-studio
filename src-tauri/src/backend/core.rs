@@ -13,9 +13,10 @@ use serde::Serialize;
 use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
 
 use super::plan::{self, HostPaths};
-use crate::output::OutputDir;
-use super::process;
+use super::process::{self, Wslc};
+use super::session::{Opened, Session, SESSION_NAME};
 use super::settings::{BackendSettings, SavedBackend, SetupState};
+use crate::output::OutputDir;
 
 const LOG_LINES: usize = 3000;
 const START_TIMEOUT: Duration = Duration::from_secs(600);
@@ -52,6 +53,24 @@ pub enum BackendEvent {
 
 pub type EventSink = Arc<dyn Fn(BackendEvent) + Send + Sync>;
 
+/// Size of a folder in the volumes (`plan::STORAGE_FOLDERS`)
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderUsage {
+    pub id: &'static str,
+    pub bytes: u64,
+    pub removable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageUsage {
+    pub folders: Vec<FolderUsage>,
+    /// What the session's storage (its VHD) takes on the Windows disk
+    pub disk_bytes: Option<u64>,
+    pub disk_path: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackendInfo {
@@ -59,6 +78,10 @@ pub struct BackendInfo {
     pub settings: BackendSettings,
     pub wslc: Option<String>,
     pub data_dir: String,
+    /// The wslc session the backend runs in (None: wslc's default session)
+    pub session: Option<String>,
+    /// A setup ran (it may be out of date, or in wslc's default session): there is something to uninstall
+    pub has_setup: bool,
     pub output_dir: String,
     /// The output folder the running ComfyUI saves to (it was mounted when it started)
     pub mounted_output_dir: Option<String>,
@@ -93,11 +116,15 @@ struct Shared {
 
 pub struct Backend {
     data_dir: PathBuf,
+    /// For the image's build files, removed after the build
+    cache_dir: PathBuf,
     output: Arc<OutputDir>,
     /// `<Documents>/LatentStudio/Models`, used when no models folder is chosen
     default_models: PathBuf,
     home: PathBuf,
     wslc: Option<PathBuf>,
+    /// The app's own wslc session (None: wslc's default session, as in tests with Docker)
+    session: Option<Arc<Session>>,
     sink: EventSink,
     shared: Arc<Mutex<Shared>>,
     /// One of setup, start, stop and remove at a time
@@ -107,14 +134,26 @@ pub struct Backend {
 }
 
 impl Backend {
-    /// `home`: the app's folder in the user's documents, for the default models folder, the config and the build files
-    pub fn new(data_dir: PathBuf, home: PathBuf, output: Arc<OutputDir>, wslc: Option<PathBuf>, sink: EventSink) -> Self {
+    /// `home`: the app's folder in the user's documents, for the default models folder and the config.
+    /// `cache_dir`: the app's cache folder, for the image's build files.
+    pub fn new(
+        data_dir: PathBuf,
+        home: PathBuf,
+        cache_dir: PathBuf,
+        output: Arc<OutputDir>,
+        wslc: Option<PathBuf>,
+        session: Option<Arc<Session>>,
+        sink: EventSink,
+    ) -> Self {
+        remove_old_build_dir(&home);
         let backend = Self {
             data_dir,
+            cache_dir,
             output,
             default_models: home.join("Models"),
             home,
             wslc,
+            session,
             sink,
             shared: Arc::new(Mutex::new(Shared {
                 status: BackendStatus { phase: Phase::Unsupported, message: String::new(), url: None },
@@ -177,6 +216,8 @@ impl Backend {
             settings: self.saved().settings,
             wslc: self.wslc.as_ref().map(|p| p.to_string_lossy().into_owned()),
             data_dir: self.data_dir.to_string_lossy().into_owned(),
+            session: self.session.as_ref().map(|_| SESSION_NAME.to_string()),
+            has_setup: self.saved().setup.is_some(),
             output_dir: self.output_dir().to_string_lossy().into_owned(),
             mounted_output_dir: shared.mounted_output.as_ref().map(|p| p.to_string_lossy().into_owned()),
             models_dir: self.models_dir().to_string_lossy().into_owned(),
@@ -199,7 +240,7 @@ impl Backend {
                 url: None,
             };
         }
-        match self.saved().setup_needed(&plan::image_tag()) {
+        match self.setup_needed(&self.saved()) {
             Some(reason) => BackendStatus {
                 phase: Phase::NeedsSetup,
                 message: if message.is_empty() { reason.into() } else { message },
@@ -242,6 +283,49 @@ impl Backend {
         self.wslc.as_ref().ok_or_else(|| "WSL Containers (wslc.exe) was not found".to_string())
     }
 
+    /// The session the backend is installed in: "latent-studio", or "" for wslc's default session
+    fn session_name(&self) -> &'static str {
+        if self.session.is_some() {
+            SESSION_NAME
+        } else {
+            ""
+        }
+    }
+
+    fn setup_needed(&self, saved: &SavedBackend) -> Option<&'static str> {
+        saved.setup_needed(&plan::image_tag(), self.session_name())
+    }
+
+    /// The last setup, if it was in the session in use
+    fn current_setup(&self, saved: &SavedBackend) -> Option<SetupState> {
+        saved.setup.clone().filter(|s| s.session == self.session_name())
+    }
+
+    /// wslc in the app's session; creates the session when it is not open
+    async fn cli(&self) -> Result<Wslc, String> {
+        let exe = self.wslc()?.clone();
+        let Some(session) = &self.session else {
+            return Ok(Wslc::new(exe, None));
+        };
+        match session.ensure().await? {
+            Opened::Created => self.logger()(format!(
+                "Opened the wslc session {SESSION_NAME} (storage: {})",
+                session.storage_dir().display()
+            )),
+            Opened::Held => {}
+            Opened::Elsewhere => {
+                self.logger()(format!("The wslc session {SESSION_NAME} is open in another process; using it"))
+            }
+        }
+        Ok(Wslc::new(exe, Some(SESSION_NAME)))
+    }
+
+    /// wslc in the app's session, without creating it (for a container that runs in it already)
+    fn cli_existing(&self) -> Option<Wslc> {
+        let session = self.session.as_ref().map(|_| SESSION_NAME);
+        self.wslc.clone().map(|exe| Wslc::new(exe, session))
+    }
+
     fn is_busy(&self) -> bool {
         !matches!(self.status().phase, Phase::Unsupported | Phase::NeedsSetup | Phase::Stopped)
     }
@@ -263,17 +347,17 @@ impl Backend {
         if self.is_busy() {
             return Err("Stop ComfyUI before running setup".into());
         }
-        let wslc = self.wslc()?.clone();
+        self.wslc()?;
         let saved = self.saved();
         saved.settings.validate()?;
         let new_venv = plan::venv_volume(&plan::image_tag(), saved.settings.torch);
-        let installed_venv = saved.setup.as_ref().map(|s| s.venv_volume.clone());
+        let installed_venv = self.current_setup(&saved).map(|s| s.venv_volume);
         let cancel = Arc::new(Notify::new());
         self.shared.lock().unwrap().setup_cancel = Some(cancel.clone());
         self.set_phase(Phase::SettingUp, "Preparing the container image");
 
         let result = tokio::select! {
-            result = self.run_setup(&wslc, saved) => result,
+            result = self.run_setup(saved) => result,
             _ = cancel.notified() => Err("Setup was cancelled".to_string()),
         };
         self.shared.lock().unwrap().setup_cancel = None;
@@ -285,6 +369,7 @@ impl Backend {
                 // A cancelled run leaves the container behind; the download cache and a new venv go too,
                 // so a setup that is not run again does not keep several GB in WSL
                 log("Removing temporary files".into());
+                let wslc = self.cli_existing().expect("wslc was found");
                 for args in plan::cleanup_after_failed_setup(&new_venv, installed_venv.as_deref()) {
                     if !process::run_quiet(&wslc, &args).await {
                         log(format!("(not removed: {})", process::describe(&args)));
@@ -302,18 +387,22 @@ impl Backend {
         }
     }
 
-    async fn run_setup(&self, wslc: &PathBuf, mut saved: SavedBackend) -> Result<(), String> {
+    async fn run_setup(&self, mut saved: SavedBackend) -> Result<(), String> {
         let log = self.logger();
+        let wslc = &self.cli().await?;
         let tag = plan::image_tag();
         let image = plan::image_ref(&tag);
 
         if process::run_quiet(wslc, &["image".into(), "inspect".into(), image.clone()]).await {
             log(format!("Image {image} is already built"));
         } else {
-            let context = self.home.join("wslc");
+            // The build files only matter during the build: the app's cache folder, removed after
+            let context = self.cache_dir.join("wslc-build");
             std::fs::create_dir_all(&context).map_err(|e| e.to_string())?;
             std::fs::write(context.join("Dockerfile"), plan::dockerfile()).map_err(|e| e.to_string())?;
-            let status = process::run_logged(wslc, &plan::build_args(&tag, &context), log.clone()).await?;
+            let status = process::run_logged(wslc, &plan::build_args(&tag, &context), log.clone()).await;
+            let _ = std::fs::remove_dir_all(&context);
+            let status = status?;
             if !status.success() {
                 return Err(format!("Building the container image failed ({status})"));
             }
@@ -327,28 +416,46 @@ impl Backend {
         }
 
         let venv = plan::venv_volume(&tag, saved.settings.torch);
-        let replaced = saved
-            .setup
-            .as_ref()
+        let replaced = self
+            .current_setup(&saved)
             .filter(|old| old.venv_volume != venv)
             .map(|old| (old.image_tag.clone(), old.venv_volume.clone()));
+        // A setup from before the app had its own session: in wslc's default session
+        let old_default = saved.setup.clone().filter(|old| old.session != self.session_name());
         saved.setup = Some(SetupState {
             image_tag: tag.clone(),
             venv_volume: venv,
             comfyui_version: saved.settings.comfyui_version.clone(),
             torch: saved.settings.torch,
             custom_nodes: plan::custom_nodes_fingerprint(),
+            session: self.session_name().to_string(),
         });
         saved.save(&self.data_dir)?;
 
         self.set_phase(Phase::SettingUp, "Removing temporary files");
         let replaced_ref = replaced.as_ref().map(|(tag, venv)| (tag.as_str(), venv.as_str()));
-        for args in plan::cleanup_after_setup(&tag, replaced_ref) {
+        for args in plan::cleanup_after_setup(&tag, replaced_ref, self.session.is_some()) {
             if !process::run_quiet(wslc, &args).await {
                 log(format!("(not removed: {})", process::describe(&args)));
             }
         }
+        if let Some(old) = old_default {
+            self.remove_from_default_session(&old).await;
+        }
         Ok(())
+    }
+
+    /// Removes a backend installed in wslc's default session (by an earlier version of the app):
+    /// only this app's container, volumes and images, by their names and label
+    async fn remove_from_default_session(&self, old: &SetupState) {
+        let Some(exe) = self.wslc.clone() else { return };
+        let wslc = Wslc::new(exe, None);
+        let log = self.logger();
+        log("Removing the old backend from wslc's default session".into());
+        for args in plan::remove_all(Some(&old.image_tag), Some(&old.venv_volume)) {
+            log(format!("> {}", process::describe(&args)));
+            process::run_quiet(&wslc, &args).await;
+        }
     }
 
     /// Starts ComfyUI and waits until its API answers. Returns its URL.
@@ -361,7 +468,7 @@ impl Backend {
             Phase::NeedsSetup => return Err(format!("Run setup first: {}", status.message)),
             _ => return Err(status.message),
         }
-        let wslc = self.wslc()?.clone();
+        self.wslc()?;
         let saved = self.saved();
         saved.settings.validate()?;
         let settings = saved.settings;
@@ -381,6 +488,13 @@ impl Backend {
         }
 
         self.set_phase(Phase::Starting, "Starting ComfyUI");
+        let wslc = match self.cli().await {
+            Ok(wslc) => wslc,
+            Err(error) => {
+                self.set_status(self.idle_status(error.clone()));
+                return Err(error);
+            }
+        };
         let log = self.logger();
         process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]).await;
         let config_dir = self.config_dir();
@@ -465,7 +579,7 @@ impl Backend {
         let shared = self.shared.clone();
         let sink = self.sink.clone();
         let log = self.logger();
-        let needs_setup = self.saved().setup_needed(&plan::image_tag()).is_some();
+        let needs_setup = self.setup_needed(&self.saved()).is_some();
         tokio::spawn(async move {
             let status = tokio::select! {
                 status = child.wait() => status.ok(),
@@ -514,7 +628,7 @@ impl Backend {
     /// At launch: takes over a ComfyUI container that an earlier run of the app left running, when the port
     /// answers and wslc knows the container. Quick when the port is free (the usual case).
     pub async fn adopt_running(&self) {
-        let Some(wslc) = self.wslc.clone() else { return };
+        let Some(wslc) = self.cli_existing() else { return };
         if self.status().phase != Phase::Stopped {
             return;
         }
@@ -544,7 +658,7 @@ impl Backend {
 
     pub async fn stop(&self) -> Result<(), String> {
         let _operation = self.operation.lock().await;
-        let wslc = self.wslc()?.clone();
+        let wslc = self.cli_existing().ok_or("WSL Containers (wslc.exe) was not found")?;
         let (running, adopted) = {
             let shared = self.shared.lock().unwrap();
             (shared.run.is_some(), shared.adopted)
@@ -565,7 +679,7 @@ impl Backend {
     }
 
     /// `wslc stop`, then kill the wslc process if the container has not exited
-    async fn stop_inner(&self, wslc: &PathBuf) {
+    async fn stop_inner(&self, wslc: &Wslc) {
         let handle = {
             let mut shared = self.shared.lock().unwrap();
             shared.stopping = true;
@@ -585,7 +699,7 @@ impl Backend {
     }
 
     /// Stops a container without a wslc process of this app
-    async fn stop_adopted(&self, wslc: &PathBuf) {
+    async fn stop_adopted(&self, wslc: &Wslc) {
         let log = self.logger();
         let stop_args: Vec<String> = vec!["stop".into(), plan::RUN_CONTAINER.into()];
         log(format!("> {}", process::describe(&stop_args)));
@@ -594,24 +708,49 @@ impl Backend {
         self.shared.lock().unwrap().adopted = false;
     }
 
-    /// Removes the container image and volumes: ComfyUI, its packages and caches.
+    /// Removes the container image and volumes: ComfyUI, its packages and caches. With the app's own
+    /// session, the session ends and its storage (the VHD) is deleted.
     /// Settings, the models folder and the output folder are kept.
     pub async fn remove(&self) -> Result<(), String> {
         let _operation = self.operation.lock().await;
         if self.is_busy() {
             return Err("Stop ComfyUI first".into());
         }
-        let wslc = self.wslc()?.clone();
+        self.wslc()?;
         let mut saved = self.saved();
         let log = self.logger();
         let setup = saved.setup.take();
+        let current = setup.clone().filter(|s| s.session == self.session_name());
         let commands = plan::remove_all(
-            setup.as_ref().map(|s| s.image_tag.as_str()),
-            setup.as_ref().map(|s| s.venv_volume.as_str()),
+            current.as_ref().map(|s| s.image_tag.as_str()),
+            current.as_ref().map(|s| s.venv_volume.as_str()),
         );
-        for args in commands {
-            log(format!("> {}", process::describe(&args)));
-            process::run_quiet(&wslc, &args).await;
+        match &self.session {
+            Some(session) => {
+                session.terminate().await;
+                match session.remove_storage() {
+                    Ok(()) => log(format!("Ended the wslc session {SESSION_NAME} and removed its storage")),
+                    Err(error) => {
+                        // Open in another process: remove what is in it instead
+                        log(error);
+                        let wslc = self.cli().await?;
+                        for args in commands {
+                            log(format!("> {}", process::describe(&args)));
+                            process::run_quiet(&wslc, &args).await;
+                        }
+                    }
+                }
+            }
+            None => {
+                let wslc = self.cli().await?;
+                for args in commands {
+                    log(format!("> {}", process::describe(&args)));
+                    process::run_quiet(&wslc, &args).await;
+                }
+            }
+        }
+        if let Some(old) = setup.filter(|s| s.session != self.session_name()) {
+            self.remove_from_default_session(&old).await;
         }
         saved.save(&self.data_dir)?;
         log("Removed the backend data".into());
@@ -619,18 +758,102 @@ impl Backend {
         Ok(())
     }
 
+    /// Sizes of the folders in the volumes, and of the session's storage on the Windows disk.
+    /// Read in the running ComfyUI container, or in a temporary one while it is stopped.
+    pub async fn storage_usage(&self) -> Result<StorageUsage, String> {
+        let saved = self.saved();
+        let setup = self.current_setup(&saved).ok_or("The backend is not set up")?;
+        let running = {
+            let shared = self.shared.lock().unwrap();
+            shared.adopted || (shared.run.is_some() && shared.status.phase == Phase::Running)
+        };
+        let text = if running {
+            let wslc = self.cli_existing().ok_or("WSL Containers (wslc.exe) was not found")?;
+            process::run_output(&wslc, &plan::usage_exec_args()).await?
+        } else {
+            let _operation = self.operation.lock().await;
+            if self.status().phase != Phase::Stopped {
+                return Err("The backend is busy".into());
+            }
+            let wslc = self.cli().await?;
+            process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::STORAGE_CONTAINER.into()]).await;
+            process::run_output(&wslc, &plan::usage_run_args(&setup.image_tag, &setup.venv_volume)).await?
+        };
+        let sizes = plan::parse_usage(&text);
+        let folders = plan::STORAGE_FOLDERS
+            .iter()
+            .map(|folder| FolderUsage {
+                id: folder.id,
+                bytes: sizes.iter().find(|(id, _)| *id == folder.id).map(|(_, b)| *b).unwrap_or(0),
+                removable: folder.removable,
+            })
+            .collect();
+        let disk = self.session.as_ref().map(|s| s.storage_dir().to_path_buf());
+        Ok(StorageUsage {
+            folders,
+            disk_bytes: disk.as_deref().map(dir_size),
+            disk_path: disk.map(|d| d.to_string_lossy().into_owned()),
+        })
+    }
+
+    /// Empties the removable folders among `ids` (what is downloaded or sent again when needed).
+    /// ComfyUI has to be stopped. Returns the sizes after.
+    pub async fn clean_storage(&self, ids: Vec<String>) -> Result<StorageUsage, String> {
+        {
+            let _operation = self.operation.lock().await;
+            if self.status().phase != Phase::Stopped {
+                return Err("Stop ComfyUI first".into());
+            }
+            let setup = self.current_setup(&self.saved()).ok_or("The backend is not set up")?;
+            let args = plan::clean_args(&setup.image_tag, &ids).ok_or("Nothing to remove")?;
+            let wslc = self.cli().await?;
+            process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::STORAGE_CONTAINER.into()]).await;
+            let status = process::run_logged(&wslc, &args, self.logger()).await?;
+            if !status.success() {
+                return Err(format!("Removing the files failed ({status}). See the log."));
+            }
+        }
+        self.storage_usage().await
+    }
+
     /// For app exit: stop without waiting for other operations, unless the user chose to leave ComfyUI running
     pub async fn shutdown(&self) {
-        let Some(wslc) = self.wslc.clone() else { return };
+        let Some(wslc) = self.cli_existing() else { return };
         self.cancel_setup();
         if self.keep_on_exit.load(Ordering::SeqCst) {
+            // The wslc process of the container holds the session, so it stays
             return;
         }
         self.stop_inner(&wslc).await;
         if self.shared.lock().unwrap().adopted {
             self.stop_adopted(&wslc).await;
         }
+        if let Some(session) = &self.session {
+            session.terminate().await;
+        }
     }
+}
+
+/// `<Documents>/LatentStudio/wslc`: where earlier versions wrote the image's build files
+fn remove_old_build_dir(home: &Path) {
+    let dir = home.join("wslc");
+    if std::fs::remove_file(dir.join("Dockerfile")).is_ok() {
+        // Only when nothing else is in it
+        let _ = std::fs::remove_dir(&dir);
+    }
+}
+
+/// Total size of the files in a folder (the session's storage: a few files)
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => dir_size(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
 }
 
 #[cfg(test)]
@@ -647,7 +870,8 @@ mod tests {
         });
         let home = data_dir.join("Documents/LatentStudio");
         let output = Arc::new(OutputDir::load(&data_dir, home.join("Output")));
-        (Backend::new(data_dir, home, output, wslc, sink), phases)
+        let cache = data_dir.join("cache");
+        (Backend::new(data_dir, home, cache, output, wslc, None, sink), phases)
     }
 
     #[test]
@@ -718,10 +942,50 @@ mod tests {
                 comfyui_version: settings.comfyui_version.clone(),
                 torch: settings.torch,
                 custom_nodes: plan::custom_nodes_fingerprint(),
+                session: String::new(),
             }),
             settings,
         };
         saved.save(data_dir).unwrap();
+    }
+
+    /// A setup in wslc's default session (earlier versions) has to run again in the app's own session;
+    /// sizes and cleanup need a setup in the session in use
+    #[tokio::test]
+    async fn setup_in_the_default_session_needs_setup_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("wslc");
+        std::fs::write(&fake, "").unwrap();
+        installed(dir.path(), 8188);
+        let (plain, _) = backend(dir.path().into(), Some(fake.clone()));
+        assert_eq!(plain.status().phase, Phase::Stopped);
+
+        let sink: EventSink = Arc::new(|_| {});
+        let home = dir.path().join("Documents/LatentStudio");
+        let output = Arc::new(OutputDir::load(dir.path(), home.join("Output")));
+        let session = Arc::new(Session::new(&dir.path().join("local")));
+        let own = Backend::new(dir.path().into(), home, dir.path().join("cache"), output, Some(fake), Some(session), sink);
+        assert_eq!(own.status().phase, Phase::NeedsSetup);
+        assert!(own.status().message.contains("session of its own"), "{}", own.status().message);
+        assert_eq!(own.info().session.as_deref(), Some(SESSION_NAME));
+        assert_eq!(own.storage_usage().await.unwrap_err(), "The backend is not set up");
+        assert_eq!(own.clean_storage(vec!["cache".into()]).await.unwrap_err(), "Stop ComfyUI first");
+    }
+
+    #[test]
+    fn old_build_folder_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("wslc");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("Dockerfile"), "FROM x").unwrap();
+        remove_old_build_dir(dir.path());
+        assert!(!old.exists());
+        // A folder with other files in it stays
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("Dockerfile"), "FROM x").unwrap();
+        std::fs::write(old.join("mine.txt"), "x").unwrap();
+        remove_old_build_dir(dir.path());
+        assert!(old.join("mine.txt").exists() && !old.join("Dockerfile").exists());
     }
 
     /// A ComfyUI left running by an earlier run is taken over at launch and can be stopped
@@ -777,6 +1041,67 @@ mod tests {
         backend.keep_running_on_exit();
         backend.shutdown().await;
         assert!(!calls.exists());
+    }
+
+    /// The image's ~/.cache link, and reading and freeing space in the volumes, with a real wslc
+    /// (or a Docker-compatible CLI) given in LATENT_STUDIO_WSLC. Builds the image; downloads little.
+    #[tokio::test]
+    #[ignore = "needs wslc or Docker"]
+    async fn storage_usage_and_cleanup() {
+        let exe = process::find_wslc().expect("set LATENT_STUDIO_WSLC");
+        let wslc = Wslc::new(exe.clone(), None);
+        let dir = tempfile::tempdir().unwrap();
+        let tag = plan::image_tag();
+        let context = dir.path().join("build");
+        std::fs::create_dir_all(&context).unwrap();
+        std::fs::write(context.join("Dockerfile"), plan::dockerfile()).unwrap();
+        let status = process::run_logged(&wslc, &plan::build_args(&tag, &context), |l| println!("{l}")).await.unwrap();
+        assert!(status.success());
+
+        let venv = "latent-studio-venv-test";
+        // Files where ComfyUI and the custom nodes would put them; ~/.cache must land in the app volume
+        let fill = "mkdir -p /app/input/latent-studio /app/custom_nodes/comfyui_controlnet_aux/ckpts /venv/lib \
+            && test \"$(readlink /root/.cache)\" = /app/.cache && mkdir -p /app/.cache \
+            && mkdir -p /root/.cache/huggingface && head -c 300000 /dev/zero > /root/.cache/huggingface/model.bin \
+            && head -c 200000 /dev/zero > /app/input/latent-studio/abc.png \
+            && head -c 100000 /dev/zero > /app/custom_nodes/comfyui_controlnet_aux/ckpts/x.pth \
+            && head -c 50000 /dev/zero > /venv/lib/torch.so";
+        let mut args: Vec<String> = vec!["run".into(), "--rm".into()];
+        args.extend(plan::mount(plan::APP_VOLUME, "/app"));
+        args.extend(plan::mount(venv, "/venv"));
+        args.extend([plan::image_ref(&tag), "sh".into(), "-c".into(), fill.into()]);
+        let status = process::run_logged(&wslc, &args, |l| println!("{l}")).await.unwrap();
+        assert!(status.success(), "~/.cache is not the app volume's .cache");
+
+        installed(dir.path(), 8188);
+        let mut saved = SavedBackend::load(dir.path());
+        saved.setup.as_mut().unwrap().venv_volume = venv.into();
+        saved.save(dir.path()).unwrap();
+        let (backend, _) = backend(dir.path().into(), Some(exe));
+        let size = |usage: &StorageUsage, id: &str| usage.folders.iter().find(|f| f.id == id).unwrap().bytes;
+
+        let before = backend.storage_usage().await.unwrap();
+        println!("{before:?}");
+        assert!(size(&before, "cache") >= 300_000);
+        assert!(size(&before, "inputs") >= 200_000);
+        assert!(size(&before, "preprocessors") >= 100_000);
+        assert!(size(&before, "packages") >= 50_000);
+        assert!(size(&before, "app") >= 600_000);
+
+        let after = backend.clean_storage(vec!["cache".into(), "inputs".into(), "packages".into()]).await.unwrap();
+        println!("{after:?}");
+        assert!(size(&after, "cache") < 16_384);
+        assert!(size(&after, "inputs") < 16_384);
+        assert!(size(&after, "preprocessors") >= 100_000, "not asked for");
+        assert!(size(&after, "packages") >= 50_000, "not removable");
+
+        for args in [
+            vec!["volume".to_string(), "rm".into(), plan::APP_VOLUME.into()],
+            vec!["volume".into(), "rm".into(), venv.into()],
+            vec!["image".into(), "rm".into(), plan::image_ref(&tag)],
+        ] {
+            process::run_quiet(&wslc, &args).await;
+        }
     }
 
     /// Setup, start, a request to ComfyUI, stop, and removal, with a real wslc
