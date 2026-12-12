@@ -15,7 +15,6 @@ fn setup() -> (tempfile::TempDir, tempfile::TempDir, ModelManager, Arc<Mutex<Vec
     let saved = SavedBackend {
         settings: BackendSettings {
             models_dir: Some(models.path().to_string_lossy().into_owned()),
-            model_layout: ModelLayout::StabilityMatrix,
             ..BackendSettings::default()
         },
         setup: None,
@@ -23,7 +22,7 @@ fn setup() -> (tempfile::TempDir, tempfile::TempDir, ModelManager, Arc<Mutex<Vec
     saved.save(data.path()).unwrap();
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
-    let manager = ModelManager::new(data.path().into(), &data.path().join("local"), Arc::new(move |p| seen.lock().unwrap().push(p)));
+    let manager = ModelManager::new(data.path().into(), &data.path().join("local"), data.path().join("Models"), Arc::new(move |p| seen.lock().unwrap().push(p)));
     (data, models, manager, events)
 }
 
@@ -85,10 +84,10 @@ async fn mock_civitai(known_sha: String) -> (String, Arc<Mutex<Vec<String>>>) {
 #[tokio::test]
 async fn lists_hashes_and_looks_up_on_civitai() {
     let (data, models, manager, events) = setup();
-    touch(&models.path().join("Lora/SDXL/detail.safetensors"), b"detail");
-    touch(&models.path().join("Lora/unknown.safetensors"), b"unknown");
-    touch(&models.path().join("StableDiffusion/base.safetensors"), b"base");
-    touch(&models.path().join("StableDiffusion/base.preview.png"), &png(100, 200));
+    touch(&models.path().join("loras/SDXL/detail.safetensors"), b"detail");
+    touch(&models.path().join("loras/unknown.safetensors"), b"unknown");
+    touch(&models.path().join("checkpoints/base.safetensors"), b"base");
+    touch(&models.path().join("checkpoints/base.preview.png"), &png(100, 200));
 
     let list = manager.list();
     assert_eq!(list.entries.len(), 3);
@@ -152,10 +151,10 @@ async fn lists_hashes_and_looks_up_on_civitai() {
 #[tokio::test]
 async fn reads_stability_matrix_files_and_their_hash() {
     let (_data, models, manager, _) = setup();
-    touch(&models.path().join("Lora/a.safetensors"), b"a");
+    touch(&models.path().join("loras/a.safetensors"), b"a");
     let sha = "b".repeat(64);
     touch(
-        &models.path().join("Lora/a.cm-info.json"),
+        &models.path().join("loras/a.cm-info.json"),
         format!(r#"{{"ModelName":"From SM","TrainedWords":["w"],"Hashes":{{"SHA256":"{}"}}}}"#, sha.to_uppercase()).as_bytes(),
     );
     let list = manager.list();
@@ -171,7 +170,7 @@ async fn reads_stability_matrix_files_and_their_hash() {
 #[test]
 fn without_a_models_folder_the_list_is_empty() {
     let data = tempfile::tempdir().unwrap();
-    let manager = ModelManager::new(data.path().into(), &data.path().join("local"), Arc::new(|_| {}));
+    let manager = ModelManager::new(data.path().into(), &data.path().join("local"), data.path().join("Models"), Arc::new(|_| {}));
     let list = manager.list();
     assert!(list.models_dir.is_none() && list.entries.is_empty());
 }

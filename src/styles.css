@@ -1243,6 +1243,94 @@ button.backend-pill {
   background: #4ade80;
 }
 
+/* Installed but not running: a green ring */
+.backend-pill.backend-stopped .dot,
+.dialog-status.backend-stopped .dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px #4ade80;
+}
+
+.backend-pill.backend-needsSetup,
+.backend-pill.backend-unsupported {
+  color: #fca5a5;
+}
+
+.backend-lamp {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+button.backend-pill:disabled {
+  cursor: default;
+}
+
+.settings-dialog {
+  width: min(620px, 94vw);
+}
+
+.settings-dialog .model-section-label {
+  margin-top: 14px;
+}
+
+.settings-dialog .settings-grid {
+  margin-top: 6px;
+}
+
+.check-list {
+  list-style: none;
+  margin: 6px 0 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #1b1b1b;
+  font-size: 12px;
+}
+
+.check-item {
+  display: grid;
+  grid-template-columns: 18px 150px 1fr;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 0;
+}
+
+.check-mark {
+  display: inline-flex;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  color: #111;
+}
+
+.check-ok .check-mark {
+  background: #4ade80;
+}
+
+.check-warning .check-mark {
+  background: #facc15;
+}
+
+.check-error .check-mark {
+  background: #f87171;
+}
+
+.check-info .check-mark {
+  background: #60a5fa;
+}
+
+.check-label {
+  color: var(--text);
+}
+
+.check-detail {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .backend-pill.backend-settingUp .dot,
 .backend-pill.backend-starting .dot,
 .backend-pill.backend-stopping .dot,

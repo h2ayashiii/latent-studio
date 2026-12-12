@@ -7,6 +7,7 @@
 //!
 //! The frontend calls the commands below and listens to `backend-status` and `backend-log`.
 
+mod checks;
 mod core;
 mod versions;
 pub mod plan;
@@ -25,6 +26,11 @@ pub const LOG_EVENT: &str = "backend-log";
 
 pub struct BackendHandle(pub Arc<Backend>);
 
+/// The models folder when none is chosen: `<Documents>/LatentStudio/Models` (ComfyUI's layout)
+pub fn default_models_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("LatentStudio").join("Models"))
+}
+
 /// Creates the backend with the app's data folder, sending its events to the window
 pub fn create(app: &AppHandle, output: Arc<crate::output::OutputDir>) -> Result<Backend, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -35,7 +41,11 @@ pub fn create(app: &AppHandle, output: Arc<crate::output::OutputDir>) -> Result<
             BackendEvent::Log(line) => emitter.emit(LOG_EVENT, line),
         };
     });
-    Ok(Backend::new(data_dir, output, process::find_wslc(), sink))
+    let backend = Backend::new(data_dir, output, default_models_dir(app)?, process::find_wslc(), sink);
+    if let Err(e) = backend.ensure_default_models_dir() {
+        eprintln!("{e}");
+    }
+    Ok(backend)
 }
 
 #[tauri::command]
@@ -50,6 +60,29 @@ pub fn backend_save_settings(
 ) -> Result<BackendInfo, String> {
     backend.0.save_settings(settings)?;
     Ok(backend.0.info())
+}
+
+/// Chooses the models folder (None: the default) and watches it for the model list
+#[tauri::command]
+pub fn backend_set_models_dir(
+    app: AppHandle,
+    backend: State<'_, BackendHandle>,
+    models: State<'_, crate::models::ModelHandle>,
+    path: Option<String>,
+) -> Result<BackendInfo, String> {
+    backend.0.set_models_dir(path)?;
+    models.0.watch(&app);
+    Ok(backend.0.info())
+}
+
+/// Opens the models folder in the system's file manager
+#[tauri::command]
+pub fn backend_open_models(backend: State<'_, BackendHandle>) -> Result<(), String> {
+    let dir = backend.0.models_dir();
+    if !dir.is_dir() {
+        return Err(format!("Models folder not found: {}", dir.display()));
+    }
+    crate::open_in_file_manager(&dir)
 }
 
 #[tauri::command]
@@ -79,6 +112,17 @@ pub async fn backend_stop(backend: State<'_, BackendHandle>) -> Result<(), Strin
 pub async fn backend_remove(backend: State<'_, BackendHandle>) -> Result<(), String> {
     let backend = backend.0.clone();
     backend.remove().await
+}
+
+/// Checks before setup (Windows, WSL, wslc, GPU and driver, disk space) for the PyTorch build chosen
+#[tauri::command]
+pub async fn backend_checks(
+    app: AppHandle,
+    backend: State<'_, BackendHandle>,
+    torch: settings::TorchVariant,
+) -> Result<Vec<checks::Check>, String> {
+    let disk_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    Ok(checks::run_all(backend.0.wslc_path(), torch, &disk_dir).await)
 }
 
 /// ComfyUI's release tags on GitHub, newest first

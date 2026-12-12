@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use super::settings::{BackendSettings, ModelLayout, TorchVariant};
+use super::settings::{BackendSettings, TorchVariant};
 
 /// Prefix of every image, container and volume this app creates
 pub const PREFIX: &str = "latent-studio";
@@ -127,6 +127,8 @@ pub struct HostPaths<'a> {
     pub config_dir: &'a Path,
     /// ComfyUI's output folder, mounted at /app/output
     pub output_dir: &'a Path,
+    /// The models folder, mounted at /models
+    pub models_dir: &'a Path,
 }
 
 fn path_str(path: &Path) -> String {
@@ -172,9 +174,7 @@ pub fn run_args(settings: &BackendSettings, tag: &str, paths: &HostPaths) -> Vec
     args.extend(mount(CACHE_VOLUME, "/root/.cache"));
     args.extend(mount(&path_str(paths.config_dir), "/config"));
     args.extend(mount(&path_str(paths.output_dir), "/app/output"));
-    if let Some(models) = settings.models_dir.as_deref().filter(|dir| !dir.is_empty()) {
-        args.extend(mount(models, "/models"));
-    }
+    args.extend(mount(&path_str(paths.models_dir), "/models"));
     // Packages that custom nodes install at runtime do not grow the cache volume
     for (key, value) in [("PIP_CACHE_DIR", "/tmp/pip-cache"), ("UV_CACHE_DIR", "/tmp/uv-cache")] {
         args.push("-e".into());
@@ -195,9 +195,7 @@ pub fn comfyui_args(settings: &BackendSettings) -> Vec<String> {
         "--port".into(),
         CONTAINER_PORT.to_string(),
     ];
-    if settings.models_dir.as_deref().is_some_and(|dir| !dir.is_empty()) {
-        args.extend(["--extra-model-paths-config".into(), "/config/extra_model_paths.yaml".into()]);
-    }
+    args.extend(["--extra-model-paths-config".into(), "/config/extra_model_paths.yaml".into()]);
     if !settings.gpu {
         args.push("--cpu".into());
     }
@@ -239,67 +237,47 @@ pub fn split_args(text: &str) -> Vec<String> {
     args
 }
 
-/// Model folders for each ComfyUI folder name, relative to the models folder
-pub fn model_folders(layout: ModelLayout) -> &'static [(&'static str, &'static [&'static str])] {
-    match layout {
-        // The Models folder of Stability Matrix
-        ModelLayout::StabilityMatrix => &[
-            ("checkpoints", &["StableDiffusion"]),
-            ("diffusers", &["Diffusers"]),
-            ("loras", &["Lora", "LyCORIS"]),
-            ("text_encoders", &["TextEncoders"]),
-            ("clip_vision", &["ClipVision"]),
-            ("embeddings", &["Embeddings"]),
-            ("vae", &["VAE"]),
-            ("vae_approx", &["ApproxVAE"]),
-            ("controlnet", &["ControlNet", "T2IAdapter"]),
-            ("gligen", &["GLIGEN"]),
-            ("upscale_models", &["ESRGAN", "RealESRGAN", "SwinIR"]),
-            ("hypernetworks", &["Hypernetwork"]),
-            ("diffusion_models", &["DiffusionModels"]),
-            ("style_models", &["StyleModels"]),
-            ("ipadapter", &["IpAdapter", "IpAdapters15", "IpAdaptersXl"]),
-            ("ultralytics", &["Ultralytics"]),
-            ("sams", &["Sams"]),
-        ],
-        // ComfyUI's own models folder
-        ModelLayout::Comfyui => &[
-            ("checkpoints", &["checkpoints"]),
-            ("configs", &["configs"]),
-            ("diffusers", &["diffusers"]),
-            ("loras", &["loras"]),
-            ("text_encoders", &["text_encoders", "clip"]),
-            ("clip_vision", &["clip_vision"]),
-            ("embeddings", &["embeddings"]),
-            ("vae", &["vae"]),
-            ("vae_approx", &["vae_approx"]),
-            ("controlnet", &["controlnet", "t2i_adapter"]),
-            ("gligen", &["gligen"]),
-            ("upscale_models", &["upscale_models"]),
-            ("latent_upscale_models", &["latent_upscale_models"]),
-            ("hypernetworks", &["hypernetworks"]),
-            ("diffusion_models", &["diffusion_models", "unet"]),
-            ("style_models", &["style_models"]),
-            ("photomaker", &["photomaker"]),
-            ("model_patches", &["model_patches"]),
-            ("ipadapter", &["ipadapter"]),
-            ("ultralytics", &["ultralytics"]),
-            ("sams", &["sams"]),
-        ],
-    }
+/// Model folders for each ComfyUI folder name, relative to the models folder (ComfyUI's own
+/// layout: checkpoints, loras, vae, ...)
+pub fn model_folders() -> &'static [(&'static str, &'static [&'static str])] {
+    &[
+        ("checkpoints", &["checkpoints"]),
+        ("configs", &["configs"]),
+        ("diffusers", &["diffusers"]),
+        ("loras", &["loras"]),
+        ("text_encoders", &["text_encoders", "clip"]),
+        ("clip_vision", &["clip_vision"]),
+        ("embeddings", &["embeddings"]),
+        ("vae", &["vae"]),
+        ("vae_approx", &["vae_approx"]),
+        ("controlnet", &["controlnet", "t2i_adapter"]),
+        ("gligen", &["gligen"]),
+        ("upscale_models", &["upscale_models"]),
+        ("latent_upscale_models", &["latent_upscale_models"]),
+        ("hypernetworks", &["hypernetworks"]),
+        ("diffusion_models", &["diffusion_models", "unet"]),
+        ("style_models", &["style_models"]),
+        ("photomaker", &["photomaker"]),
+        ("model_patches", &["model_patches"]),
+        ("ipadapter", &["ipadapter"]),
+        ("ultralytics", &["ultralytics"]),
+        ("sams", &["sams"]),
+    ]
 }
 
 /// Folders that only ComfyUI needs to be told about: Impact Subpack lists `bbox/` and `segm/` models
 /// from these keys. The model browser does not scan them, as they are inside `ultralytics`.
-fn config_only_folders(layout: ModelLayout) -> &'static [(&'static str, &'static str)] {
-    match layout {
-        ModelLayout::StabilityMatrix => &[("ultralytics_bbox", "Ultralytics/bbox"), ("ultralytics_segm", "Ultralytics/segm")],
-        ModelLayout::Comfyui => &[
-            ("ultralytics_bbox", "ultralytics/bbox"),
-            ("ultralytics_segm", "ultralytics/segm"),
-            ("layer_model", "layer_model"),
-        ],
+const CONFIG_ONLY_FOLDERS: [(&str, &str); 3] =
+    [("ultralytics_bbox", "ultralytics/bbox"), ("ultralytics_segm", "ultralytics/segm"), ("layer_model", "layer_model")];
+
+/// Creates the usual subfolders in a models folder (for the default folder, which the app makes)
+pub fn create_model_folders(dir: &Path) -> Result<(), String> {
+    let main = model_folders().iter().map(|(_, folders)| folders[0]);
+    let extra = CONFIG_ONLY_FOLDERS.iter().map(|(_, folder)| *folder);
+    for folder in main.chain(extra) {
+        std::fs::create_dir_all(dir.join(folder)).map_err(|e| format!("Cannot create {}: {e}", dir.join(folder).display()))?;
     }
+    Ok(())
 }
 
 /// Custom nodes the setup installs: folder name, repository, commit. Pinned, so a setup gets the
@@ -343,9 +321,9 @@ pub fn custom_nodes_fingerprint() -> String {
 }
 
 /// `extra_model_paths.yaml` for the models folder mounted at /models
-pub fn extra_model_paths(layout: ModelLayout) -> String {
+pub fn extra_model_paths() -> String {
     let mut yaml = String::from("# Written by Latent Studio. The models folder is mounted at /models.\nlatent_studio:\n    base_path: /models\n");
-    for (name, folders) in model_folders(layout) {
+    for (name, folders) in model_folders() {
         if folders.len() == 1 {
             yaml.push_str(&format!("    {name}: {}\n", folders[0]));
         } else {
@@ -355,7 +333,7 @@ pub fn extra_model_paths(layout: ModelLayout) -> String {
             }
         }
     }
-    for (name, folder) in config_only_folders(layout) {
+    for (name, folder) in CONFIG_ONLY_FOLDERS {
         yaml.push_str(&format!("    {name}: {folder}\n"));
     }
     yaml
@@ -426,7 +404,8 @@ mod tests {
     fn run_publishes_on_loopback_and_mounts_everything() {
         let config = PathBuf::from(r"C:\Data\config");
         let output = PathBuf::from(r"C:\Data\output");
-        let args = run_args(&settings(), "abc", &HostPaths { config_dir: &config, output_dir: &output });
+        let models = PathBuf::from(r"D:\Models");
+        let args = run_args(&settings(), "abc", &HostPaths { config_dir: &config, output_dir: &output, models_dir: &models });
         let line = joined(&args);
         assert!(line.starts_with("run --rm --name latent-studio-comfyui --gpus all -p 127.0.0.1:8188:8188"));
         assert!(line.contains(r"-v D:\Models:/models"));
@@ -440,16 +419,14 @@ mod tests {
     }
 
     #[test]
-    fn run_without_gpu_or_models() {
+    fn run_without_gpu() {
         let mut s = BackendSettings { gpu: false, port: 8190, ..BackendSettings::default() };
         s.extra_args = r#"--preview-method latent2rgb --output-directory "/app/my out""#.into();
         let config = PathBuf::from("/data/config");
-        let args = run_args(&s, "abc", &HostPaths { config_dir: &config, output_dir: &config });
+        let args = run_args(&s, "abc", &HostPaths { config_dir: &config, output_dir: &config, models_dir: &config });
         let line = joined(&args);
         assert!(!line.contains("--gpus"));
         assert!(line.contains("-p 127.0.0.1:8190:8188"));
-        assert!(!line.contains(":/models"));
-        assert!(!line.contains("--extra-model-paths-config"));
         assert!(line.contains("--cpu"));
         assert!(!line.contains("--preview-method auto"));
         assert!(args.contains(&"/app/my out".to_string()));
@@ -475,17 +452,22 @@ mod tests {
 
     #[test]
     fn extra_model_paths_lists_folders() {
-        let yaml = extra_model_paths(ModelLayout::StabilityMatrix);
+        let yaml = extra_model_paths();
         assert!(yaml.contains("    base_path: /models\n"));
-        assert!(yaml.contains("    checkpoints: StableDiffusion\n"));
-        assert!(yaml.contains("    loras: |\n        Lora\n        LyCORIS\n"));
-        let yaml = extra_model_paths(ModelLayout::Comfyui);
         assert!(yaml.contains("    checkpoints: checkpoints\n"));
         assert!(yaml.contains("    diffusion_models: |\n        diffusion_models\n        unet\n"));
         assert!(yaml.contains("    ultralytics_bbox: ultralytics/bbox\n"));
-        let yaml = extra_model_paths(ModelLayout::StabilityMatrix);
-        assert!(yaml.contains("    ipadapter: |\n        IpAdapter\n        IpAdapters15\n        IpAdaptersXl\n"));
-        assert!(yaml.contains("    ultralytics_segm: Ultralytics/segm\n"));
+    }
+
+    #[test]
+    fn creates_model_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        create_model_folders(dir.path()).unwrap();
+        for folder in ["checkpoints", "loras", "vae", "embeddings", "ultralytics/bbox", "ultralytics/segm", "ipadapter"] {
+            assert!(dir.path().join(folder).is_dir(), "{folder}");
+        }
+        // Again: nothing changes
+        create_model_folders(dir.path()).unwrap();
     }
 
     #[test]
