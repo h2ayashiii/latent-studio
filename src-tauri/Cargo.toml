@@ -3,7 +3,8 @@ name = "latent-studio"
 version = "0.1.0"
 description = "Latent Studio"
 edition = "2021"
-license-file = "../LICENSE.md"
+# MIT with the Commons Clause; the full text is LICENSE at the repository root
+license = "LicenseRef-MIT-Commons-Clause"
 publish = false
 
 [lib]

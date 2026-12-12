@@ -50,8 +50,20 @@ npm run tauri dev
 
 ## ライセンス
 
-Copyright (c) 2026 h2ayashiii
+[Commons Clause License Condition v1.0](https://commonsclause.com/) を付した MIT ライセンスで公開しています。全文は [LICENSE](LICENSE) を参照してください。
 
-[PolyForm Strict License 1.0.0](LICENSE.md) で提供します。非商用の目的での利用のみ認め、改変・派生物の作成・再配布は認めません。
+| できること | できないこと |
+| --- | --- |
+| 個人・法人を問わず、業務でも自由に使う | 販売する（有償バンドル、SaaS 化、有償サポートを含む） |
+| ソースを改変する | 対価を得る形で提供する |
+| 改変版を**無償で**再配布・公開する | |
+
+MIT が与える権利から「Sell する権利」だけを取り除いたものです。使うこと自体は商用・非商用を問わず自由ですが、Latent Studio やその派生物の機能を実質的な価値の源泉として対価を得ることはできません。
+
+OSI 承認のオープンソースライセンスではないため、本プロジェクトは「オープンソース」ではなく**ソースコード公開（source-available）**と表現しています。
+
+配布物に含まれる第三者ソフトウェアのライセンス表示は [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) にあります（作り直し方は [docs/development.md](docs/development.md) の「第三者ソフトウェアのライセンス表示」）。`LICENSE` と `THIRD-PARTY-NOTICES` は、インストールしたアプリ（インストール先の `resources`）とポータブル版にも同梱します。
+
+ComfyUI と、セットアップ時に取得するカスタムノードはアプリに含みません（ライセンスは各リポジトリのもの）。
 
 このリポジトリのコードは独自に書いたものです。Stability Matrix（AGPL-3.0）のコードは取り込みません。

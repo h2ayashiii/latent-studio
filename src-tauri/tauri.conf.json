@@ -58,6 +58,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../THIRD-PARTY-NOTICES": "THIRD-PARTY-NOTICES"
+    },
     "windows": {
       "nsis": {
         "installMode": "perMachine"
