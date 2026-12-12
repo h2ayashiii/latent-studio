@@ -66,7 +66,11 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
 
 ## GitHub Actions
 
-- CI（`.github/workflows/ci.yml`）：PR の作成と push のたびに、型チェック、フロントエンドのビルド、単体テスト、Rust の clippy とテスト（Linux、Windows）を実行します。ComfyUI などが必要なテストは実行しません
+- CI（`.github/workflows/ci.yml`）：型チェック、フロントエンドのビルド、単体テスト、Rust の clippy とテスト（Linux、Windows）を実行します。ComfyUI などが必要なテストは実行しません
+  - 自動で動くのは PR の作成時（と再オープン時）だけです。PR に commit を push しても動きません
+  - 修正がまとまったら、PR にラベル `run-ci` を付けると実行します。ラベルは実行の開始時に外れるので、次に実行するときにまた付けます
+  - 結果は PR の最新の commit に commit status `ci` として付きます。main のブランチルールで `ci` を必須にしているので、最新の commit で `ci` が成功していないと merge できません（CI の後に push した commit も、`run-ci` で実行し直すまで merge できません）
+  - Actions の「CI」→「Run workflow」でも実行できます。この実行は `ci` を付けません
 - Windows のビルド（`.github/workflows/build-windows.yml`）：Actions の「Build Windows」→「Run workflow」で、インストーラー（`-setup.exe`）とポータブル版（`-portable.zip`）を作り、実行結果の Artifacts に置きます。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。ポータブル版も設定は `%APPDATA%\LatentStudio` に、モデルと生成画像は `ドキュメント\LatentStudio` に置きます
 
 ジョブの内容、成果物、確認済みの項目の詳細は [history/08-github-actions.md](history/08-github-actions.md) にあります。

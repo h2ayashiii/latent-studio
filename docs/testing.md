@@ -42,7 +42,7 @@ cd src-tauri && LATENT_STUDIO_WSLC=<wslc のパス> cargo test --lib full_lifecy
 
 ## GitHub Actions で実行するもの
 
-PR ごとに `.github/workflows/ci.yml` が、型チェック、フロントエンドのビルド、単体テスト、Rust の clippy とテスト（Linux、Windows）を実行します。ComfyUI・wslc・Civitai が必要なテストは実行しません。詳細は [development.md](development.md) と [history/08-github-actions.md](history/08-github-actions.md) にあります。
+PR の作成時と、PR にラベル `run-ci` を付けたときに、`.github/workflows/ci.yml` が型チェック、フロントエンドのビルド、単体テスト、Rust の clippy とテスト（Linux、Windows）を実行します。ComfyUI・wslc・Civitai が必要なテストは実行しません。詳細は [development.md](development.md) と [history/08-github-actions.md](history/08-github-actions.md) にあります。
 
 ## 動作確認の分担
 
@@ -51,6 +51,6 @@ PR ごとに `.github/workflows/ci.yml` が、型チェック、フロントエ�
 | 画面のビルド、型チェック、単体テスト | エージェントの環境（Linux） |
 | Rust のビルド | エージェントの環境（Linux、webkit2gtk を入れて確認） |
 | ワークフローの検証（ComfyUI の `/prompt` が受け付けるか） | エージェントの環境（CPU 版 ComfyUI、モデルはダミーのファイル） |
-| PR ごとの型チェック、単体テスト、Rust のテスト（Linux、Windows） | GitHub Actions（`ci.yml`） |
+| PR の型チェック、単体テスト、Rust のテスト（Linux、Windows） | GitHub Actions（`ci.yml`） |
 | Windows のインストーラーとポータブル版のビルド | GitHub Actions（`build-windows.yml`、手動） |
 | Windows での起動、実際の画像生成、wslc、GPU | 利用者の Windows 実機 |

@@ -29,6 +29,7 @@ cargo test --locked
 ```
 
 - Before you finish a change, run `npm run build`, `npm test`, clippy and `cargo test`. CI (`.github/workflows/ci.yml`) runs the same commands.
+- CI runs when a pull request is opened, not on later pushes. After you push more commits to an open pull request, add the label `run-ci` to run it again (the run removes the label). main requires the commit status `ci` to pass on the pull request's latest commit.
 - To build Rust on Linux, install the Tauri system libraries first: `libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`.
 - Tests that need ComfyUI, wslc or Civitai are `#[ignore]`d in Rust and kept in `tests/` for TypeScript (`npm run test:integration`). Don't run them unless the user asks. See `docs/testing.md`.
 

@@ -100,6 +100,7 @@ Latent Studio（Tauri）
 | [14-wslc-session.md](history/14-wslc-session.md) | wslc のセッションとボリュームの修正 |
 | [15-release-review.md](history/15-release-review.md) | v0.1.0 の前の見直し（ファイルの構成、ドキュメント、安全性） |
 | [16-license.md](history/16-license.md) | ライセンスの変更（MIT + Commons Clause）と第三者ソフトウェアのライセンス表示 |
+| [17-ci-trigger.md](history/17-ci-trigger.md) | CI を動かすタイミングの変更（PR の作成時とラベル `run-ci`） |
 
 ## 7. 動作確認の分担
 
