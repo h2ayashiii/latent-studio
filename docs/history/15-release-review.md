@@ -21,6 +21,12 @@
 - [CHANGELOG.md](../../CHANGELOG.md) を足した
 - Windows のポータブル版の `README.txt`（`build-windows.yml` が作る）の、データの置き場所の説明を今の構成に合わせた
 
+## AI エージェント向けのファイル
+
+- `AGENTS.md`（英語）：コマンド、構成、規約、安全性と性能の決まり、ドキュメントの更新の手順、してはいけないこと。Codex、Cursor、GitHub Copilot など `AGENTS.md` を読むツールでそのまま使える
+- `CLAUDE.md`：`@AGENTS.md` の 1 行だけ（Claude Code は `AGENTS.md` を直接読まないため、内容を二重に持たない）
+- `.editorconfig`：既存のファイルに合わせた基本の設定（UTF-8、LF、末尾の改行、インデント 2、Rust は 4）。整形ツールは入れていない
+
 ## 安全性
 
 調べたもの：Rust の `unsafe`（wslcsdk.dll の読み込みと呼び出しだけ）、プロセスの起動（引数の配列で渡し、シェルを通さない。ComfyUI は `127.0.0.1` だけに公開）、ファイルの削除（ごみ箱への移動、アプリのフォルダの中だけ）、パスの検査（output フォルダの外を指すパスを拒否）、ComfyUI の中継（ループバックだけ）、画面での HTML の埋め込み（`dangerouslySetInnerHTML` などはない）。システムを壊す、クラッシュさせる処理は見つからなかった。

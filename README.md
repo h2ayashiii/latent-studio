@@ -46,6 +46,7 @@ npm run tauri dev
 | [docs/plan.md](docs/plan.md) | 目的、範囲、設計方針、進み具合 |
 | [docs/history/](docs/history/) | 段階ごとの実装の記録（確認済み・未確認の項目） |
 | [CHANGELOG.md](CHANGELOG.md) | 版ごとの変更点 |
+| [AGENTS.md](AGENTS.md) | AI コーディングエージェント向けの指示（英語。`CLAUDE.md` はこれを読み込むだけ） |
 
 ## ライセンス
 
