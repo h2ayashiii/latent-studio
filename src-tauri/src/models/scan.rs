@@ -8,7 +8,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::backend::plan::model_folders;
-use crate::backend::settings::ModelLayout;
 
 /// ComfyUI's model file extensions, and .gguf that custom nodes load
 const MODEL_EXTENSIONS: &[&str] = &["safetensors", "ckpt", "pt", "pt2", "pth", "bin", "pkl", "sft", "gguf"];
@@ -51,9 +50,9 @@ fn find_preview(dir: &Path, stem: &str) -> Option<PathBuf> {
 }
 
 /// Every model file under the models folder, by ComfyUI folder name
-pub fn scan(models_dir: &Path, layout: ModelLayout) -> Vec<ModelFile> {
+pub fn scan(models_dir: &Path) -> Vec<ModelFile> {
     let mut files = Vec::new();
-    for (kind, folders) in model_folders(layout) {
+    for (kind, folders) in model_folders() {
         if *kind == "configs" {
             continue;
         }
@@ -143,20 +142,22 @@ mod tests {
     }
 
     #[test]
-    fn scans_by_layout_with_sidecars() {
+    fn scans_with_sidecars() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        touch(&root.join("StableDiffusion/SDXL/base.safetensors"), b"x");
-        touch(&root.join("StableDiffusion/SDXL/base.preview.jpeg"), b"x");
-        touch(&root.join("StableDiffusion/SDXL/base.cm-info.json"), b"{}");
-        touch(&root.join("StableDiffusion/notes.txt"), b"x");
-        touch(&root.join("StableDiffusion/.hidden/x.safetensors"), b"x");
-        touch(&root.join("Lora/detail.safetensors"), b"xy");
-        touch(&root.join("Lora/detail.png"), b"x");
-        touch(&root.join("LyCORIS/style.safetensors"), b"x");
-        touch(&root.join("LyCORIS/style.civitai.info"), b"{}");
+        touch(&root.join("checkpoints/SDXL/base.safetensors"), b"x");
+        touch(&root.join("checkpoints/SDXL/base.preview.jpeg"), b"x");
+        touch(&root.join("checkpoints/SDXL/base.cm-info.json"), b"{}");
+        touch(&root.join("checkpoints/notes.txt"), b"x");
+        touch(&root.join("checkpoints/.hidden/x.safetensors"), b"x");
+        touch(&root.join("loras/detail.safetensors"), b"xy");
+        touch(&root.join("loras/detail.png"), b"x");
+        touch(&root.join("loras/style.safetensors"), b"x");
+        touch(&root.join("loras/style.civitai.info"), b"{}");
+        // Stability Matrix's folders are not read
+        touch(&root.join("Lora/other.safetensors"), b"x");
 
-        let files = scan(root, ModelLayout::StabilityMatrix);
+        let files = scan(root);
         let names: Vec<(&str, &str)> = files.iter().map(|f| (f.kind.as_str(), f.comfy_name.as_str())).collect();
         assert_eq!(
             names,
@@ -167,12 +168,6 @@ mod tests {
         assert!(files[1].preview.as_ref().unwrap().ends_with("detail.png"));
         assert_eq!(files[1].size, 2);
         assert!(files[2].civitai_info.is_some());
-
-        // The ComfyUI layout reads other folders
-        touch(&root.join("loras/a.safetensors"), b"x");
-        let files = scan(root, ModelLayout::Comfyui);
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].comfy_name, "a.safetensors");
     }
 
     #[test]

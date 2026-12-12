@@ -52,7 +52,6 @@ export function triggerWords(entry: ModelEntry): string[] {
 
 export interface ModelList {
   modelsDir: string | null;
-  layout: "stabilityMatrix" | "comfyui";
   entries: ModelEntry[];
 }
 

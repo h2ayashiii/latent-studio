@@ -36,22 +36,12 @@ impl TorchVariant {
     }
 }
 
-/// How the models folder is organized
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ModelLayout {
-    /// Stability Matrix's Models folder (StableDiffusion, Lora, VAE, ...)
-    StabilityMatrix,
-    /// ComfyUI's models folder (checkpoints, loras, vae, ...)
-    Comfyui,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackendSettings {
-    /// Host folder with the models, mounted at /models. None: no models folder.
+    /// Host folder with the models in ComfyUI's layout, mounted at /models.
+    /// None: the default, `<Documents>/LatentStudio/Models`.
     pub models_dir: Option<String>,
-    pub model_layout: ModelLayout,
     /// Port on 127.0.0.1 that ComfyUI is published on
     pub port: u16,
     /// Pass the GPU to the container (`--gpus all`). Off: ComfyUI runs with `--cpu`.
@@ -68,7 +58,6 @@ impl Default for BackendSettings {
     fn default() -> Self {
         Self {
             models_dir: None,
-            model_layout: ModelLayout::StabilityMatrix,
             port: 8188,
             gpu: true,
             torch: TorchVariant::Cu130,
@@ -80,6 +69,11 @@ impl Default for BackendSettings {
 }
 
 impl BackendSettings {
+    /// The models folder: the chosen one, or `default`
+    pub fn models_dir_or(&self, default: &Path) -> PathBuf {
+        self.models_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map_or_else(|| default.to_path_buf(), PathBuf::from)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.port < 1024 {
             return Err("Use a port of 1024 or above".into());
@@ -184,7 +178,10 @@ mod tests {
         assert_eq!(saved.settings.torch, TorchVariant::Cu130);
         assert!(saved.setup.is_none());
         let text = serde_json::to_string(&saved).unwrap();
-        assert!(text.contains(r#""modelLayout":"stabilityMatrix""#));
+        assert!(text.contains(r#""modelsDir":null"#));
+        // Settings from before (with the folder layout) still load
+        let old: SavedBackend = serde_json::from_str(r#"{"settings":{"modelLayout":"stabilityMatrix"}}"#).unwrap();
+        assert_eq!(old.settings.port, 8188);
     }
 
     #[test]

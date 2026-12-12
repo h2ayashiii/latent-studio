@@ -31,6 +31,7 @@ png = "0.18"
 crc32fast = "1"
 notify = { version = "8", default-features = false }
 trash = "5"
+fs4 = "1.1.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -13,11 +13,10 @@ export interface BackendStatus {
 }
 
 export type TorchVariant = "cu130" | "cu126" | "cpu";
-export type ModelLayout = "stabilityMatrix" | "comfyui";
 
 export interface BackendSettings {
+  /** null: the default folder (`defaultModelsDir`) */
   modelsDir: string | null;
-  modelLayout: ModelLayout;
   port: number;
   gpu: boolean;
   torch: TorchVariant;
@@ -34,7 +33,27 @@ export interface BackendInfo {
   outputDir: string;
   /** The output folder the running ComfyUI saves to (mounted when it started) */
   mountedOutputDir: string | null;
+  /** The models folder in use: the chosen one or the default */
+  modelsDir: string;
+  defaultModelsDir: string;
+  /** The models folder the running ComfyUI reads (mounted when it started) */
+  mountedModelsDir: string | null;
   logs: string[];
+}
+
+export type CheckStatus = "ok" | "warning" | "error" | "info";
+
+/** One line of the requirements check before setup */
+export interface Check {
+  id: string;
+  label: string;
+  status: CheckStatus;
+  detail: string;
+}
+
+/** Installed: ComfyUI is set up in WSL (it can start) */
+export function isInstalled(phase: BackendPhase) {
+  return phase !== "unsupported" && phase !== "needsSetup" && phase !== "settingUp";
 }
 
 const MAX_LOG_LINES = 3000;
@@ -81,7 +100,18 @@ export function useBackend() {
 
   const saveSettings = useCallback(async (settings: BackendSettings) => {
     const i = await invoke<BackendInfo>("backend_save_settings", { settings });
+    keepBusy(i);
+  }, []);
+
+  const keepBusy = (i: BackendInfo) =>
     setInfo((old) => ({ ...i, status: old && isBusy(old.status.phase) ? old.status : i.status }));
+
+  const setModelsDir = useCallback(async (path: string | null) => {
+    keepBusy(await invoke<BackendInfo>("backend_set_models_dir", { path }));
+  }, []);
+
+  const reload = useCallback(async () => {
+    keepBusy(await invoke<BackendInfo>("backend_info"));
   }, []);
 
   return {
@@ -89,6 +119,11 @@ export function useBackend() {
     info,
     logs,
     saveSettings,
+    setModelsDir,
+    reload,
+    checks: (torch: TorchVariant) => invoke<Check[]>("backend_checks", { torch }),
+    versions: () => invoke<string[]>("backend_comfyui_versions"),
+    openModels: () => invoke<void>("backend_open_models"),
     setup: () => invoke<void>("backend_setup"),
     cancelSetup: () => invoke<void>("backend_cancel_setup"),
     start: () => invoke<string>("backend_start"),

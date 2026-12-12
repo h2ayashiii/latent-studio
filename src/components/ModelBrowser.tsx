@@ -26,7 +26,8 @@ interface Props {
   /** Kind to show when the view opens, e.g. checkpoints from the Model search button */
   kindRequest: { kind: string | null; at: number };
   onUse: (entry: ModelEntry, use: ModelUse) => void;
-  onOpenBackend: () => void;
+  /** Settings, where the models folder is chosen */
+  onOpenSettings: () => void;
   notify: (kind: "error" | "warning" | "info", message: string) => void;
 }
 
@@ -357,7 +358,7 @@ function Details({
 }
 
 /** Models in the models folder: search, information from Civitai, and use in the active project */
-export function ModelBrowser({ models, kindRequest, onUse, onOpenBackend, notify }: Props) {
+export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notify }: Props) {
   const [kind, setKind] = useState<string | null>(kindRequest.kind);
   const [query, setQuery] = useState("");
   const [baseModel, setBaseModel] = useState<string | null>(null);
@@ -402,8 +403,8 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenBackend, notify
   if (list && !list.modelsDir) {
     return (
       <div className="models-empty">
-        <p>No models folder is set.</p>
-        <button type="button" className="primary-button" onClick={onOpenBackend}>
+        <p>The models folder was not found.</p>
+        <button type="button" className="primary-button" onClick={onOpenSettings}>
           Choose the models folder
         </button>
       </div>
@@ -427,7 +428,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenBackend, notify
         <div className="models-folder" title={list?.modelsDir ?? ""}>
           <div className="model-section-label">Models folder</div>
           <div className="folder-path">{list?.modelsDir}</div>
-          <button type="button" className="link-button small" onClick={onOpenBackend}>
+          <button type="button" className="link-button small" onClick={onOpenSettings}>
             Change
           </button>
         </div>

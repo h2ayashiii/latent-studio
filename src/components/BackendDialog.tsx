@@ -1,20 +1,17 @@
-import { useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   isBusy,
+  isInstalled,
   PHASE_LABELS,
   type Backend,
-  type BackendSettings,
-  type ModelLayout,
+  type Check,
+  type CheckStatus,
   type TorchVariant,
 } from "../lib/backend";
 import { IconButton } from "./Controls";
 
 interface Props {
   backend: Backend;
-  onStart: () => void;
-  onStop: () => void;
   onClose: () => void;
   notify: (kind: "error" | "info", message: string) => void;
 }
@@ -25,44 +22,83 @@ const TORCH_LABELS: Record<TorchVariant, string> = {
   cpu: "CPU only",
 };
 
-const LAYOUT_LABELS: Record<ModelLayout, string> = {
-  stabilityMatrix: "Stability Matrix (StableDiffusion, Lora, VAE, ...)",
-  comfyui: "ComfyUI (checkpoints, loras, vae, ...)",
-};
+const STATUS_MARKS: Record<CheckStatus, string> = { ok: "✓", warning: "!", error: "✕", info: "i" };
 
-/** Settings, setup, start/stop and the log of ComfyUI in the WSL container */
-export function BackendDialog({ backend, onStart, onStop, onClose, notify }: Props) {
+/** Install, update and uninstall ComfyUI in the WSL container, with a requirements check */
+export function BackendDialog({ backend, onClose, notify }: Props) {
   const info = backend.info;
-  const [draft, setDraft] = useState<BackendSettings | null>(info?.settings ?? null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [torch, setTorch] = useState<TorchVariant | null>(info?.settings.torch ?? null);
+  const [version, setVersion] = useState<string | null>(info?.settings.comfyuiVersion ?? null);
   const [versions, setVersions] = useState<string[] | null>(null);
   const [loadingVersions, setLoadingVersions] = useState(false);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [checks, setChecks] = useState<Check[] | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const logRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
-    if (!draft && info) setDraft(info.settings);
-  }, [info, draft]);
+    if (!info) return;
+    setTorch((t) => t ?? info.settings.torch);
+    setVersion((v) => v ?? info.settings.comfyuiVersion);
+  }, [info]);
 
   useEffect(() => {
     const el = logRef.current;
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
   }, [backend.logs]);
 
-  if (!info || !draft) return null;
+  const runChecks = useCallback(
+    (variant: TorchVariant) => {
+      setChecking(true);
+      backend
+        .checks(variant)
+        .then(setChecks)
+        .catch((e) => notify("error", String(e)))
+        .finally(() => setChecking(false));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [backend.checks, notify],
+  );
+
+  // Check once when the dialog opens, and again when the PyTorch build changes
+  useEffect(() => {
+    if (torch) runChecks(torch);
+  }, [torch, runChecks]);
+
+  const loadVersions = useCallback(() => {
+    setLoadingVersions(true);
+    setVersionsError(null);
+    backend
+      .versions()
+      .then(setVersions)
+      .catch((e) => setVersionsError(String(e)))
+      .finally(() => setLoadingVersions(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backend.versions]);
+
+  // The release list from GitHub, read once when the dialog opens
+  useEffect(() => loadVersions(), [loadVersions]);
+
+  if (!info || !torch || !version) return null;
   const { phase, message } = info.status;
   const busy = isBusy(phase);
-  const changed = JSON.stringify(draft) !== JSON.stringify(info.settings);
-  const update = (patch: Partial<BackendSettings>) => setDraft({ ...draft, ...patch });
+  const installed = isInstalled(phase);
+  const blocked = checks?.some((c) => c.status === "error") ?? false;
+  const changed = torch !== info.settings.torch || version !== info.settings.comfyuiVersion;
+  const options = versions && !versions.includes(version) ? [version, ...versions] : (versions ?? [version]);
 
   const run = (action: () => Promise<unknown>) => {
     action().catch((e) => notify("error", String(e)));
   };
-  const save = () => backend.saveSettings(draft);
-
-  const pickFolder = async () => {
-    const dir = await open({ directory: true, defaultPath: draft.modelsDir ?? undefined });
-    if (typeof dir === "string") update({ modelsDir: dir });
-  };
+  const install = () =>
+    run(async () => {
+      if (changed) {
+        const gpu = torch === "cpu" ? false : info.settings.gpu || info.settings.torch === "cpu";
+        await backend.saveSettings({ ...info.settings, torch, comfyuiVersion: version, gpu });
+      }
+      await backend.setup();
+    });
 
   return (
     <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -74,223 +110,147 @@ export function BackendDialog({ backend, onStart, onStop, onClose, notify }: Pro
 
         <div className={`dialog-status backend-${phase}`}>
           <span className="dot" />
-          <span>{PHASE_LABELS[phase]}</span>
-          <span className="spacer" />
-          {phase === "needsSetup" || phase === "unsupported" ? null : phase === "running" || phase === "starting" ? (
-            <button type="button" className="secondary-button" disabled={phase === "starting"} onClick={onStop}>
-              Stop
+          <span>{installed ? `Installed: ${PHASE_LABELS[phase]}` : PHASE_LABELS[phase]}</span>
+        </div>
+        {message && <p className="backend-message">{message}</p>}
+
+        {phase === "unsupported" ? (
+          <p className="dialog-note">
+            WSL Containers (wslc.exe) was not found. Install or update WSL to a version that includes it, then restart
+            the app. Without it, you can still connect to a ComfyUI that you start yourself (Connection settings).
+          </p>
+        ) : (
+          !installed && (
+            <p className="dialog-note">
+              Setup builds the container image, downloads ComfyUI and PyTorch (several GB) and installs them in WSL. It
+              runs once. The models folder, port and other options can be changed later in Settings.
+            </p>
+          )
+        )}
+
+        <div className="log-header">
+          <span>Requirements</span>
+          <button type="button" className="link-button small" disabled={checking} onClick={() => runChecks(torch)}>
+            {checking ? "Checking..." : "Check again"}
+          </button>
+        </div>
+        <ul className="check-list" aria-busy={checking}>
+          {checks === null ? (
+            <li className="muted small">Checking...</li>
+          ) : (
+            checks.map((c) => (
+              <li key={c.id} className={`check-item check-${c.status}`}>
+                <span className="check-mark" aria-label={c.status}>
+                  {STATUS_MARKS[c.status]}
+                </span>
+                <span className="check-label">{c.label}</span>
+                <span className="check-detail">{c.detail}</span>
+              </li>
+            ))
+          )}
+        </ul>
+
+        <div className="settings-grid">
+          <label htmlFor="torch">PyTorch</label>
+          <select
+            id="torch"
+            className="text-input"
+            value={torch}
+            disabled={busy}
+            onChange={(e) => setTorch(e.target.value as TorchVariant)}
+          >
+            {(Object.keys(TORCH_LABELS) as TorchVariant[]).map((k) => (
+              <option key={k} value={k}>
+                {TORCH_LABELS[k]}
+              </option>
+            ))}
+          </select>
+
+          <label htmlFor="comfy-version">ComfyUI version</label>
+          <div className="dialog-row">
+            <select
+              id="comfy-version"
+              className="text-input"
+              value={version}
+              disabled={busy}
+              onChange={(e) => setVersion(e.target.value)}
+            >
+              {options.map((v, i) => (
+                <option key={v} value={v}>
+                  {versions && i === options.indexOf(versions[0]) ? `${v} (latest)` : v}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={loadingVersions || busy}
+              title="Read ComfyUI's releases from GitHub"
+              onClick={loadVersions}
+            >
+              {loadingVersions ? "Loading..." : "Reload"}
+            </button>
+          </div>
+        </div>
+        {versionsError && (
+          <p className="name-hint small error-text">Could not read ComfyUI releases: {versionsError}</p>
+        )}
+        {installed && changed && (
+          <p className="name-hint small">Run setup again to install this version or PyTorch build.</p>
+        )}
+
+        <div className="dialog-actions">
+          {phase === "settingUp" ? (
+            <button type="button" className="secondary-button" onClick={() => run(backend.cancelSetup)}>
+              Cancel setup
             </button>
           ) : (
             <button
               type="button"
-              className="primary-button"
-              disabled={phase !== "stopped" || changed}
-              title={changed ? "Save the settings first" : undefined}
-              onClick={onStart}
+              className={installed ? "secondary-button" : "primary-button"}
+              disabled={busy || phase === "running" || phase === "unsupported" || blocked}
+              title={
+                blocked
+                  ? "Fix the failed requirements first"
+                  : phase === "running"
+                    ? "Stop ComfyUI first"
+                    : "Build the image and install ComfyUI and PyTorch. Already installed parts are kept."
+              }
+              onClick={install}
             >
-              Start
+              {installed ? "Run setup again" : "Install"}
+            </button>
+          )}
+          <span className="spacer" />
+          {confirmRemove ? (
+            <>
+              <span className="danger-note">Remove ComfyUI, PyTorch and caches from WSL?</span>
+              <button
+                type="button"
+                className="danger-button"
+                onClick={() => {
+                  setConfirmRemove(false);
+                  run(backend.remove);
+                }}
+              >
+                Uninstall
+              </button>
+              <button type="button" className="link-button small" onClick={() => setConfirmRemove(false)}>
+                Keep
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="link-button small"
+              disabled={busy || phase === "running" || phase === "unsupported" || phase === "needsSetup"}
+              title={phase === "running" ? "Stop ComfyUI first" : "Models and images are kept"}
+              onClick={() => setConfirmRemove(true)}
+            >
+              Uninstall…
             </button>
           )}
         </div>
-
-        {message && <p className="backend-message">{message}</p>}
-
-        {phase === "unsupported" && (
-          <p className="dialog-note">
-            WSL Containers (wslc.exe) was not found. Install or update WSL to a version that includes it, then restart
-            the app. Without it, you can still connect to a ComfyUI that you start yourself (Connection settings), and
-            the Models view uses the models folder set here.
-          </p>
-        )}
-        <>
-            {phase === "needsSetup" && (
-              <p className="dialog-note">
-                First, choose your models folder and run setup. Setup builds the container image, downloads ComfyUI{" "}
-                {draft.comfyuiVersion} and PyTorch (several GB) and installs them in WSL. It runs once; afterwards
-                ComfyUI starts with the app.
-              </p>
-            )}
-
-            <div className="settings-grid">
-              <label htmlFor="models-dir">Models folder</label>
-              <div className="dialog-row">
-                <input
-                  id="models-dir"
-                  className="text-input"
-                  value={draft.modelsDir ?? ""}
-                  placeholder="Not set: ComfyUI's own (empty) models folder"
-                  spellCheck={false}
-                  onChange={(e) => update({ modelsDir: e.target.value || null })}
-                />
-                <button type="button" className="secondary-button" onClick={() => void pickFolder()}>
-                  Browse
-                </button>
-              </div>
-
-              <label htmlFor="model-layout">Folder layout</label>
-              <select
-                id="model-layout"
-                className="text-input"
-                value={draft.modelLayout}
-                onChange={(e) => update({ modelLayout: e.target.value as ModelLayout })}
-              >
-                {(Object.keys(LAYOUT_LABELS) as ModelLayout[]).map((k) => (
-                  <option key={k} value={k}>
-                    {LAYOUT_LABELS[k]}
-                  </option>
-                ))}
-              </select>
-
-              <label htmlFor="torch">PyTorch</label>
-              <select
-                id="torch"
-                className="text-input"
-                value={draft.torch}
-                onChange={(e) => {
-                  const torch = e.target.value as TorchVariant;
-                  update({ torch, gpu: torch === "cpu" ? false : draft.gpu || draft.torch === "cpu" });
-                }}
-              >
-                {(Object.keys(TORCH_LABELS) as TorchVariant[]).map((k) => (
-                  <option key={k} value={k}>
-                    {TORCH_LABELS[k]}
-                  </option>
-                ))}
-              </select>
-
-              <label htmlFor="port">Port</label>
-              <div className="dialog-row">
-                <input
-                  id="port"
-                  className="text-input narrow"
-                  type="number"
-                  min={1024}
-                  max={65535}
-                  value={draft.port}
-                  onChange={(e) => update({ port: Number(e.target.value) })}
-                />
-                <label className="check">
-                  <input type="checkbox" checked={draft.gpu} onChange={(e) => update({ gpu: e.target.checked })} />
-                  Use the GPU
-                </label>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={draft.autoStart}
-                    onChange={(e) => update({ autoStart: e.target.checked })}
-                  />
-                  Start with the app
-                </label>
-              </div>
-
-              <label htmlFor="comfy-version">ComfyUI version</label>
-              <div className="dialog-row">
-                <input
-                  id="comfy-version"
-                  className="text-input"
-                  value={draft.comfyuiVersion}
-                  spellCheck={false}
-                  list="comfy-versions"
-                  onChange={(e) => update({ comfyuiVersion: e.target.value.trim() })}
-                />
-                <datalist id="comfy-versions">
-                  {(versions ?? []).map((v) => (
-                    <option key={v} value={v} />
-                  ))}
-                </datalist>
-                <button
-                  type="button"
-                  className="secondary-button"
-                  disabled={loadingVersions}
-                  title="Read ComfyUI's release tags from GitHub"
-                  onClick={() => {
-                    setLoadingVersions(true);
-                    invoke<string[]>("backend_comfyui_versions")
-                      .then((list) => {
-                        setVersions(list);
-                        notify("info", `${list.length} versions; the newest is ${list[0] ?? "unknown"}. Pick one in the box.`);
-                      })
-                      .catch((e) => notify("error", String(e)))
-                      .finally(() => setLoadingVersions(false));
-                  }}
-                >
-                  {loadingVersions ? "Loading..." : "List versions"}
-                </button>
-              </div>
-
-              <label htmlFor="extra-args">Extra arguments</label>
-              <input
-                id="extra-args"
-                className="text-input"
-                value={draft.extraArgs}
-                placeholder="e.g. --lowvram"
-                spellCheck={false}
-                onChange={(e) => update({ extraArgs: e.target.value })}
-              />
-            </div>
-
-            <div className="dialog-actions">
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={!changed || busy}
-                onClick={() => run(save)}
-              >
-                Save
-              </button>
-              {phase === "settingUp" ? (
-                <button type="button" className="secondary-button" onClick={() => run(backend.cancelSetup)}>
-                  Cancel setup
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className={phase === "needsSetup" ? "primary-button" : "secondary-button"}
-                  disabled={busy || phase === "running" || phase === "unsupported"}
-                  title="Build the image and install ComfyUI and PyTorch. Already installed parts are kept."
-                  onClick={() =>
-                    run(async () => {
-                      if (changed) await save();
-                      await backend.setup();
-                    })
-                  }
-                >
-                  {changed ? "Save and run setup" : "Run setup"}
-                </button>
-              )}
-              <span className="spacer" />
-              <button type="button" className="link-button small" onClick={() => run(backend.openOutput)}>
-                Output folder
-              </button>
-              {confirmRemove ? (
-                <>
-                  <span className="danger-note">Remove ComfyUI, PyTorch and caches from WSL?</span>
-                  <button
-                    type="button"
-                    className="danger-button"
-                    onClick={() => {
-                      setConfirmRemove(false);
-                      run(backend.remove);
-                    }}
-                  >
-                    Remove
-                  </button>
-                  <button type="button" className="link-button small" onClick={() => setConfirmRemove(false)}>
-                    Keep
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="link-button small"
-                  disabled={busy || phase === "running" || phase === "unsupported"}
-                  onClick={() => setConfirmRemove(true)}
-                >
-                  Remove…
-                </button>
-              )}
-            </div>
-        </>
 
         <div className="log-header">
           <span>Log</span>

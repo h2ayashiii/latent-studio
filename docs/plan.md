@@ -66,6 +66,7 @@ Latent Studio（Tauri）
 - [x] 段階 7：やり残しのうち、実機なしで作れるものの対応（Windows 実機での確認は未）
 - [x] 段階 8：GitHub Actions（PR のテスト、Windows のインストーラーとポータブル版の手動ビルド）（ビルドした exe の実機での起動は未確認）
 - [x] アプリのデータフォルダの名前を `LatentStudio` に変更し、構成とファイルの置き場所を [architecture.md](architecture.md) にまとめた（Windows 実機での移動は未確認）
+- [x] バックエンドの画面の整理：タイトルバーのランプと歯車、インストール画面の必要なもののチェック、設定画面、モデルフォルダの既定をドキュメントに（Windows 実機での確認は未）
 
 ### 5.1 やり残し（終わった段階のうち、未対応・未確認のもの）
 
@@ -220,7 +221,7 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 - 停止：`wslc stop` → 20 秒待っても終わらなければ wslc のプロセスを終了 → `wslc rm -f`。アプリの終了時にも停止する。
 - セットアップ：イメージがなければビルド → 一時コンテナで ComfyUI の取得（あれば指定バージョンへ切り替え）、venv の作成、PyTorch（`--index-url https://download.pytorch.org/whl/<cu130|cu126|cpu>`）、`requirements.txt` → 後処理（pip キャッシュのボリューム、置き換えた古い venv とイメージ、このアプリのラベルの付いたタグなしイメージ、ビルドキャッシュ）。
 - 再セットアップが必要になる条件：未セットアップ、イメージのタグが変わった（アプリの更新で Dockerfile が変わった）、ComfyUI のバージョンか PyTorch の種類を変えた。
-- 設定画面（タイトルバーの「Backend」）：モデルフォルダ（SM の Models フォルダか ComfyUI の models フォルダの構成を選ぶ）、PyTorch の種類、ポート、GPU の使用、アプリと同時に起動、ComfyUI のバージョン、追加の引数。セットアップの実行と中止、起動・停止、ログ、出力フォルダを開く、wslc 内のデータの削除（設定、モデル、出力は残す）。
+- 設定画面（タイトルバーの「Backend」）：モデルフォルダ（SM の Models フォルダか ComfyUI の models フォルダの構成を選ぶ。※のちに ComfyUI の構成だけにし、画面を分けた。下の「バックエンドの画面の整理」）、PyTorch の種類、ポート、GPU の使用、アプリと同時に起動、ComfyUI のバージョン、追加の引数。セットアップの実行と中止、起動・停止、ログ、出力フォルダを開く、wslc 内のデータの削除（設定、モデル、出力は残す）。
 - 初回起動時は設定画面を開く。セットアップ済みで「Start with the app」が有効なら起動し、準備ができたら接続する。
 - wslc.exe は `%ProgramFiles%\WSL\wslc.exe`、なければ PATH から探す。環境変数 `LATENT_STUDIO_WSLC` で別の実行ファイルを指定できる（テスト用。Docker 互換の CLI を使う）。
 
@@ -478,6 +479,17 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
   - バックエンドは ComfyUI の起動のたびに output フォルダをマウントする（以前「セットアップのやり直しが必要」と書いたのは誤り）。起動中の ComfyUI が古いフォルダをマウントしているときは、設定画面に「Restart ComfyUI」を出す（`BackendInfo.mountedOutputDir` で判定）。
 - 確認済み（Linux）：単体テスト（output フォルダの選択・既定へ戻す・再起動後も保持・使えないフォルダの拒否と既定への戻し、フォルダを変えた後の一覧・保存・お気に入り）。画面：ブラウザで Tauri の API を模擬して、フォルダの選択、再起動の案内と「Restart ComfyUI」、既定へ戻すこと。
 - 未確認：Windows 実機での動作。特に、空白を含むパス（例：`D:\Pictures\Latent Studio`）を wslc の `-v` でマウントできるか、OneDrive の同期対象のフォルダを output にしたときの動作。
+
+### バックエンドの画面の整理（実装済み・Windows 実機での確認は未）
+
+- タイトルバーのランプ：未インストール（セットアップが必要、または wslc がない）は赤で「Install backend」。クリックでインストール画面を開く。インストール済みは緑（起動中は塗りつぶし、停止中は輪）で、停止中はクリックで起動、起動中はクリックで「Stop ComfyUI」のメニュー。横の歯車でインストール画面を開く。セットアップ・起動・停止の途中は黄色。
+- インストール画面（`BackendDialog.tsx`）：必要なもののチェック、PyTorch の種類、ComfyUI のバージョン、Install（再セットアップ）・Cancel・Uninstall、ログ。モデルフォルダ、ポート、GPU、自動起動、追加の引数は設定画面に移した（どれも ComfyUI の起動時に使うので、セットアップの前に決める必要がない）。
+- 必要なもののチェック（`src-tauri/src/backend/checks.rs`、`backend_checks`）：Windows のビルド（22000 以上を Windows 11 とする）、`wsl.exe --version`、wslc、`nvidia-smi` の GPU 名・メモリ・ドライバ、PyTorch の種類とドライバ（CUDA 13.0 はドライバ 580 以上、未満なら CUDA 12.6 を勧める警告）、空き容量（20 GB 未満で警告。目安の値）。wslc がないときだけエラーで、Install を押せない。各コマンドは 15 秒で打ち切り、コンソールの窓は出さない。
+- ComfyUI のバージョン：GitHub の `/tags`（名前順で 100 件までのため新しい版が漏れうる）から `/releases`（下書きとプレリリースを除く）に変えた。画面は入力欄と datalist（入力中の値で候補が絞られ、1 件しか出なかった）から select にし、画面を開いたときに読む。
+- 設定画面（`SettingsDialog.tsx`、⋮ →「Settings...」）：モデルフォルダ（Change...・Default・Open）、ポート、GPU の使用、アプリと同時に起動、追加の引数。起動中の ComfyUI が古いモデルフォルダや設定のままなら「Restart ComfyUI」を出す（`BackendInfo.mountedModelsDir` など）。Models 画面の「Change」も設定画面を開く。
+- モデルフォルダ：既定を `ドキュメント\LatentStudio\Models` にし、ComfyUI の models フォルダの構成だけにした（Stability Matrix の構成と、構成の選択を削除）。既定のときはサブフォルダを作る。ComfyUI の起動のたびにマウントするので、変えた後は再起動だけでよい。設定ファイルの古い `modelLayout` は読み飛ばす。
+- 確認済み（Linux）：Rust の単体テスト（既定のモデルフォルダとその変更、サブフォルダの作成、リリース一覧の読み取り、チェックの各判定）、clippy、Windows 向けの `cargo check`。画面：ブラウザで Tauri の API を模擬して、赤いランプからのインストール、バージョンの select、チェックの表示、歯車、設定画面のモデルフォルダの変更と再起動の案内、ランプからの停止。
+- 未確認：Windows 実機での `wsl.exe --version` と `nvidia-smi` の出力の読み取り、GitHub の releases の取得（この環境からは GitHub の API に届かない）、ドキュメントを OneDrive に移している環境でのモデルフォルダ。
 
 ## 7. 動作確認の分担
 
