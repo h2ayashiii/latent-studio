@@ -67,6 +67,7 @@ Latent Studio（Tauri）
 - [x] 段階 8：GitHub Actions（PR のテスト、Windows のインストーラーとポータブル版の手動ビルド）（ビルドした exe の実機での起動は未確認）
 - [x] アプリのデータフォルダの名前を `LatentStudio` に変更し、構成とファイルの置き場所を [architecture.md](architecture.md) にまとめた（Windows 実機での移動は未確認）
 - [x] バックエンドの画面の整理：タイトルバーのランプと歯車、インストール画面の必要なもののチェック、設定画面、モデルフォルダの既定をドキュメントに（Windows 実機での確認は未）
+- [x] 不具合の修正：ComfyUI のバージョン一覧の 403、バックエンドの画面のサイズとログの追従、シードの更新のタイミング、Ctrl+Enter での停止、wslc の後片付けの追加、Civitai の情報の取得対象と Civitai を開くボタン、config・output・Dockerfile をドキュメントに、終了時の確認、タイトルバーのボタンの形（Windows 実機での確認は未）
 
 ### 5.1 やり残し
 
@@ -411,6 +412,48 @@ SM フォークとの違い：ComfyUI のソースは Windows 側に置かず、
 - モデルフォルダ：既定を `ドキュメント\LatentStudio\Models` にし、ComfyUI の models フォルダの構成だけにした（Stability Matrix の構成と、構成の選択を削除）。既定のときはサブフォルダを作る。ComfyUI の起動のたびにマウントするので、変えた後は再起動だけでよい。設定ファイルの古い `modelLayout` は読み飛ばす。
 - 確認済み（Linux）：Rust の単体テスト（既定のモデルフォルダとその変更、サブフォルダの作成、リリース一覧の読み取り、チェックの各判定）、clippy、Windows 向けの `cargo check`。画面：ブラウザで Tauri の API を模擬して、赤いランプからのインストール、バージョンの select、チェックの表示、歯車、設定画面のモデルフォルダの変更と再起動の案内、ランプからの停止。
 - 未確認：Windows 実機での `wsl.exe --version` と `nvidia-smi` の出力の読み取り、GitHub の releases の取得（この環境からは GitHub の API に届かない）、ドキュメントを OneDrive に移している環境でのモデルフォルダ。
+
+### 不具合の修正（実装済み・Windows 実機での確認は未）
+
+- ComfyUI のバージョン一覧で、しばらくすると「GitHub answered 403 Forbidden」になる：
+  - 原因：インストール画面が、描画のたびに GitHub への問い合わせと必要なもののチェックを繰り返していた。`useBackend` が関数を描画ごとに作り直し、それに依存する effect が毎回走っていたため。ログが流れると描画されるので、ログ 300 行で 303 回になった（ブラウザで模擬して確認）。GitHub はサインインなしの問い合わせを 1 時間 60 回までに制限しているので、すぐに 403 になる。
+  - 修正：
+    - `useBackend` の関数を固定した。
+    - 一覧は画面を開いたときに 1 回だけ読む。
+    - Rust 側で読んだ一覧を 1 時間覚え、同時の呼び出しは 1 回の問い合わせにまとめる（`versions.rs`）。読めないときは前の一覧を使う。
+    - 制限に達したときは、あと何分で試せるかを表示する。
+- バックエンドの画面が、ログが流れると大きくなる：画面の高さを固定し、ログが残りの高さを使うようにした。
+- バックエンドの画面を開くとログが一番上になる：ターミナルのように、開いたときは一番下を表示し、新しい行に追従する。上にスクロールしている間は追従しない。下まで戻すと追従を再開する。
+- シード：ランダムにする設定のときは、生成の完了後ではなく、生成を始めるとき（繰り返しのときは毎回）に新しいシードにする。画面のシードは、生成中の画像のシードになる。
+- Ctrl+Enter：生成中に押すと停止する（Generate の画面で。押しっぱなしの繰り返しは無視する）。
+- wslc の後片付け（Stability Matrix フォークとの比較で足りなかったもの）：
+  - セットアップの成功後に、土台のイメージ（`nvidia/cuda:13.0.0-base-ubuntu24.04`）のタグを外す。いまは自分のイメージが同じレイヤーを使うので空きは増えないが、Dockerfile の土台を変えたときに古い土台を残さないため。
+  - セットアップの最後に `~/.cache` の pip と uv のキャッシュを消す。セットアップ中の uv のキャッシュも `/pipcache`（終われば消すボリューム）に向けた。
+  - セットアップの失敗・中止のときに、pip のダウンロードのキャッシュのボリュームと、新しく作り始めた venv のボリュームを消す。インストール済みの venv は消さない。イメージは残す。やり直すときは、PyTorch などを再びダウンロードする。
+- モデル画面の「Get info from Civitai」：まだ調べていないモデルのうち、情報かプレビューのないものだけを調べる（`.cm-info.json` とプレビュー画像がそろっているモデルは調べない）。
+- モデル画面の「Open on Civitai」が反応しない：URL を開く許可の範囲（scope）がなく、`openUrl` が拒否されていた（エラーは画面に出ていなかった）。`https://civitai.com/*` だけを許可した。ボタン名は「Civitai ↗」。開けないときと「Show in folder」が失敗したときはエラーを表示する。
+- config、output（既定）、Dockerfile の置き場所を `%APPDATA%\LatentStudio` から `ドキュメント\LatentStudio`（`Config`、`Output`、`wslc`）に移した。モデルフォルダ（`Models`）と同じ場所。設定とキャッシュは `%APPDATA%`・`%LOCALAPPDATA%` に残す。古い場所のファイルは移さない（リリース前のため）。Linux でドキュメントフォルダが決まっていないときは `~/Documents` を使う。
+- ComfyUI が動いたままウィンドウを閉じると、wslc のコンテナが残る：
+  - アプリの終了時に止める処理（`RunEvent::Exit`）はあったが、利用者の環境では残った。原因は Windows 実機で確認していない（不明）。
+  - 修正：ComfyUI が起動中・起動途中のときは、Rust 側でウィンドウを閉じるのを止め（`CloseRequested` の `prevent_close`）、画面に確認を出す（`CloseDialog.tsx`）。
+    - 選択肢は「Stop and quit」（既定。Enter で選ぶ）、「Cancel」（Esc でも可）、「Quit and leave it running」の 3 つ。
+    - 「Stop and quit」は、止め終わるまで確認の画面のまま「Stopping the backend... The app closes when it has stopped.」を表示する。止め終わったら終了する（`app_quit`）。
+  - 残したコンテナは、次の起動時に引き継ぐ（`adopt_running`）。ポートが使われていて、`wslc container inspect latent-studio-comfyui` が成功し、`/system_stats` が答えるときに、起動中として扱う。止めるときは `wslc stop` と `rm -f`。ポートが空いていれば wslc を呼ばない。
+- タイトルバーのバックエンドと ComfyUI のボタン：1 つのボタンに見えて、左から設定（歯車）、主な操作、（動いているときだけ）停止（電源）の部分に分かれている形にした（`SplitControl`）。部分ごとにクリックできる。
+  - バックエンド：歯車でインストール画面を開く。主な操作は、未インストールなら「Install backend」（インストール画面）、停止中なら「Start backend」。起動中は「Backend running」の表示と電源（停止）。
+  - ComfyUI：歯車で接続の設定を開く。主な操作は「Connect ComfyUI」。接続中は「ComfyUI connected」の表示と電源（切断）。以前の「Connect / Disconnect」ボタンと接続の表示はこれにまとめた。
+- 確認済み（Linux）：
+  - Rust の単体テスト（制限のメッセージ、失敗時の後片付けのコマンド、残したコンテナの引き継ぎと停止、空いたポートでは wslc を呼ばないこと、残すと選んだときに終了時に止めないこと）と clippy。
+  - ブラウザで模擬して、タイトルバーの各部分の動作（歯車、インストール・起動、電源での停止、接続の設定）と、終了の確認（Enter で「Stop and quit」、Esc で取り消し、止めている間の表示）。
+  - Xvfb でアプリを起動し、`~/Documents/LatentStudio` に `Models`（サブフォルダ付き）と `Output` ができ、アプリのデータフォルダに `output` ができないこと。
+  - ブラウザで模擬して、「Get info from Civitai」が情報かプレビューのないモデルだけを送ること、「Civitai ↗」と「Show in folder」がコマンドを呼ぶこと。許可の範囲 `https://civitai.com/*` が Civitai の URL に合い、ほかのホストに合わないこと（glob の照合で確認）。
+  - ブラウザで模擬して、画面のサイズが変わらないこと、ログの追従、問い合わせとチェックが 1 回ずつになること（修正前は 303 回）。
+  - 模擬の生成で、押したときにシードが変わることと Ctrl+Enter で止まること。
+- 未確認：
+  - Windows 実機の wslc で、使用中の土台のイメージの `image rm` がタグを外すだけで成功するか（失敗してもログに出るだけ）。
+  - 「Quit and leave it running」で、アプリの終了後もコンテナが動き続けるか（wslc の `run` のプロセスが終わったときの動作）。`wslc container inspect` が使えるか（使えなければ引き継がず、以前どおり「ポートが使用中」になる）。
+  - ウィンドウを閉じたときに、確認が出て、止め終わってから閉じること。
+  - GitHub の実際の制限での動作。
 
 ## 7. 動作確認の分担
 

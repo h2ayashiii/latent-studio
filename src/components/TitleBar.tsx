@@ -1,7 +1,7 @@
 import { KIND_LABELS } from "../defaults";
 import type { Project, ProjectKind } from "../types";
 import type { ComfyState } from "../lib/useComfy";
-import { isBusy, isInstalled, PHASE_LABELS, type BackendStatus } from "../lib/backend";
+import { isBusy, isInstalled, type BackendStatus } from "../lib/backend";
 import { IconButton, Menu } from "./Controls";
 import { Icon } from "./Icon";
 
@@ -31,13 +31,6 @@ interface Props {
 export type View = "generate" | "images" | "models";
 
 const VIEW_LABELS: Record<View, string> = { generate: "Generate", images: "Images", models: "Models" };
-
-const PILL_LABELS: Record<ComfyState["status"], string> = {
-  disconnected: "Not connected (simulated)",
-  connecting: "Connecting...",
-  connected: "ComfyUI connected",
-  error: "Connection failed",
-};
 
 export function TitleBar(props: Props) {
   const { projects, activeId, comfy } = props;
@@ -96,32 +89,14 @@ export function TitleBar(props: Props) {
       </div>
       <div className="title-actions">
         {props.backend && (
-          <BackendLamp
+          <BackendControl
             status={props.backend}
             onOpen={props.onOpenBackend}
             onStart={props.onStartBackend}
             onStop={props.onStopBackend}
           />
         )}
-        <button
-          type="button"
-          className={`backend-pill ${comfy.status}`}
-          title={comfy.message || comfy.url}
-          onClick={props.onOpenConnection}
-        >
-          <span className="dot" />
-          {PILL_LABELS[comfy.status]}
-        </button>
-        <button
-          type="button"
-          className="launch-button"
-          disabled={comfy.status === "connecting"}
-          title={connected ? `Disconnect from ${comfy.url}` : `Connect to ${comfy.url}`}
-          onClick={props.onConnectToggle}
-        >
-          <Icon name={connected ? "stop" : "rocket"} size={15} />
-          {connected ? "Disconnect" : "Connect"}
-        </button>
+        <ComfyControl comfy={comfy} onOpen={props.onOpenConnection} onToggle={props.onConnectToggle} />
         <IconButton icon="list" title="Queue" onClick={props.onOpenQueue} />
         <IconButton icon="help" title="Help" onClick={props.onOpenHelp} />
         <Menu
@@ -144,10 +119,82 @@ export function TitleBar(props: Props) {
 }
 
 /**
- * The backend lamp: red when ComfyUI is not installed in WSL (click to install), green when it is (click to start or
- * stop), yellow while busy. The gear next to it opens the install / uninstall screen.
+ * A control that looks like one button but has separate parts: the settings (gear) on the left, the main action
+ * in the middle, and, while the feature is on, a power button on the right that turns it off.
  */
-function BackendLamp({
+function SplitControl({
+  className,
+  settingsTitle,
+  onSettings,
+  label,
+  title,
+  onMain,
+  mainDisabled,
+  powerTitle,
+  onPower,
+  powerDisabled,
+}: {
+  className: string;
+  settingsTitle: string;
+  onSettings: () => void;
+  label: string;
+  title?: string;
+  /** Without it the middle part only shows the state */
+  onMain?: () => void;
+  mainDisabled?: boolean;
+  /** With it the control is "on" and shows the power button */
+  powerTitle?: string;
+  onPower?: () => void;
+  powerDisabled?: boolean;
+}) {
+  const on = Boolean(onPower);
+  return (
+    <div className={`split-control ${on ? "on" : "off"} ${className}`}>
+      <button type="button" className="split-part split-settings" title={settingsTitle} aria-label={settingsTitle} onClick={onSettings}>
+        <Icon name="settings" size={14} />
+      </button>
+      {onMain ? (
+        <button type="button" className="split-part split-main" title={title} disabled={mainDisabled} onClick={onMain}>
+          <span className="dot" />
+          {label}
+        </button>
+      ) : (
+        <span className="split-part split-main split-state" title={title}>
+          <span className="dot" />
+          {label}
+        </span>
+      )}
+      {on && (
+        <button
+          type="button"
+          className="split-part split-power"
+          title={powerTitle}
+          aria-label={powerTitle}
+          disabled={powerDisabled}
+          onClick={onPower}
+        >
+          <Icon name="power" size={14} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+const BACKEND_LABELS: Record<BackendStatus["phase"], string> = {
+  unsupported: "Backend not available",
+  needsSetup: "Install backend",
+  settingUp: "Installing backend...",
+  stopped: "Start backend",
+  starting: "Starting backend...",
+  running: "Backend running",
+  stopping: "Stopping backend...",
+};
+
+/**
+ * The backend (ComfyUI in WSL): gear → install / uninstall screen; middle → install or start; power → stop.
+ * Red: not installed, green: installed (a ring while stopped), yellow: busy.
+ */
+function BackendControl({
   status,
   onOpen,
   onStart,
@@ -159,41 +206,50 @@ function BackendLamp({
   onStop: () => void;
 }) {
   const { phase } = status;
-  if (!isInstalled(phase)) {
-    const label = phase === "unsupported" ? "Backend: Not available" : phase === "settingUp" ? "Backend: Installing..." : "Install backend";
-    return (
-      <button
-        type="button"
-        className={`backend-pill backend-${phase}`}
-        title={status.message || "Install ComfyUI in a WSL container"}
-        onClick={onOpen}
-      >
-        <span className="dot" />
-        {label}
-      </button>
-    );
-  }
-  const busy = isBusy(phase);
-  const pill = (onClick?: () => void) => (
-    <button
-      type="button"
-      className={`backend-pill backend-installed backend-${phase}`}
-      disabled={busy}
-      title={busy ? status.message : phase === "running" ? "ComfyUI is running" : "ComfyUI is installed. Click to start it."}
-      onClick={onClick}
-    >
-      <span className="dot" />
-      Backend: {PHASE_LABELS[phase]}
-    </button>
-  );
+  const on = phase === "starting" || phase === "running" || phase === "stopping";
+  const main = !isInstalled(phase) ? onOpen : phase === "stopped" ? onStart : undefined;
+  const hint: Partial<Record<BackendStatus["phase"], string>> = {
+    unsupported: "WSL Containers was not found. Click for details.",
+    needsSetup: "Install ComfyUI in a WSL container",
+    settingUp: "Show the setup log",
+    stopped: "Start ComfyUI in WSL",
+  };
   return (
-    <div className="backend-lamp">
-      {phase === "running" ? (
-        <Menu align="right" trigger={(open) => pill(open)} items={[{ label: "Stop ComfyUI", onSelect: onStop }]} />
-      ) : (
-        pill(onStart)
-      )}
-      <IconButton icon="settings" title="Backend: install / uninstall" onClick={onOpen} />
-    </div>
+    <SplitControl
+      className={`backend-${phase}`}
+      settingsTitle="Backend: install / uninstall"
+      onSettings={onOpen}
+      label={BACKEND_LABELS[phase]}
+      title={[hint[phase], status.message].filter(Boolean).join(" · ") || undefined}
+      onMain={main}
+      mainDisabled={isBusy(phase) && phase !== "settingUp"}
+      powerTitle={on ? "Stop the backend" : undefined}
+      onPower={on ? onStop : undefined}
+      powerDisabled={phase === "stopping"}
+    />
+  );
+}
+
+/** ComfyUI connection: gear → connection settings; middle → connect; power → disconnect */
+function ComfyControl({ comfy, onOpen, onToggle }: { comfy: ComfyState; onOpen: () => void; onToggle: () => void }) {
+  const connected = comfy.status === "connected";
+  return (
+    <SplitControl
+      className={comfy.status}
+      settingsTitle="ComfyUI connection settings"
+      onSettings={onOpen}
+      label={connected ? "ComfyUI connected" : comfy.status === "connecting" ? "Connecting..." : "Connect ComfyUI"}
+      title={
+        connected
+          ? comfy.url
+          : comfy.status === "error"
+            ? `${comfy.message || "Connection failed"} · Click to try again`
+            : `Connect to ${comfy.url}. Not connected: generation is simulated.`
+      }
+      onMain={connected ? undefined : onToggle}
+      mainDisabled={comfy.status === "connecting"}
+      powerTitle={connected ? `Disconnect from ${comfy.url}` : undefined}
+      onPower={connected ? onToggle : undefined}
+    />
   );
 }

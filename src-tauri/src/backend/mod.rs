@@ -26,13 +26,21 @@ pub const LOG_EVENT: &str = "backend-log";
 
 pub struct BackendHandle(pub Arc<Backend>);
 
-/// The models folder when none is chosen: `<Documents>/LatentStudio/Models` (ComfyUI's layout)
-pub fn default_models_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("LatentStudio").join("Models"))
+/// The app's folder in the user's documents, `<Documents>/LatentStudio`: the models (by default), the output
+/// (by default), the config ComfyUI reads and the container image's build files. Settings and caches stay in
+/// the app data folders.
+pub fn documents_home(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    // Windows always has a documents folder; on Linux it can be unset (no XDG user dirs)
+    let documents = app
+        .path()
+        .document_dir()
+        .or_else(|_| app.path().home_dir().map(|home| home.join("Documents")))
+        .map_err(|e| e.to_string())?;
+    Ok(documents.join("LatentStudio"))
 }
 
 /// Creates the backend with the app's data folder, sending its events to the window
-pub fn create(app: &AppHandle, output: Arc<crate::output::OutputDir>) -> Result<Backend, String> {
+pub fn create(app: &AppHandle, home: std::path::PathBuf, output: Arc<crate::output::OutputDir>) -> Result<Backend, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let emitter = app.clone();
     let sink = Arc::new(move |event: BackendEvent| {
@@ -41,11 +49,32 @@ pub fn create(app: &AppHandle, output: Arc<crate::output::OutputDir>) -> Result<
             BackendEvent::Log(line) => emitter.emit(LOG_EVENT, line),
         };
     });
-    let backend = Backend::new(data_dir, output, default_models_dir(app)?, process::find_wslc(), sink);
+    let backend = Backend::new(data_dir, home, output, process::find_wslc(), sink);
     if let Err(e) = backend.ensure_default_models_dir() {
         eprintln!("{e}");
     }
+    tauri::async_runtime::block_on(backend.adopt_running());
     Ok(backend)
+}
+
+/// Sent to the window when it is closed while ComfyUI runs: the window asks whether to stop it
+pub const CLOSE_EVENT: &str = "close-requested";
+
+/// Whether closing the window should ask first (ComfyUI is running or starting)
+pub fn should_ask_on_close(app: &AppHandle) -> bool {
+    app.try_state::<BackendHandle>().is_some_and(|b| b.0.has_container())
+}
+
+/// Quits the app from the close dialog: stops ComfyUI first, or leaves it running
+#[tauri::command]
+pub async fn app_quit(app: AppHandle, backend: State<'_, BackendHandle>, stop_backend: bool) -> Result<(), String> {
+    if stop_backend {
+        backend.0.shutdown().await;
+    } else {
+        backend.0.keep_running_on_exit();
+    }
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]

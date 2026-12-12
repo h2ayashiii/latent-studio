@@ -8,7 +8,10 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
-    "opener:allow-open-url",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://civitai.com/*" }]
+    },
     "opener:allow-reveal-item-in-dir"
   ]
 }

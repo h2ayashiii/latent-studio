@@ -8,7 +8,7 @@ mod wildcards;
 
 use std::sync::Arc;
 
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
 
 /// Opens a folder in the system's file manager
 pub(crate) fn open_in_file_manager(dir: &std::path::Path) -> Result<(), String> {
@@ -28,13 +28,23 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(comfy::ComfyState::default())
+        // Closing the window while ComfyUI runs: the window asks whether to stop it (app_quit)
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if backend::should_ask_on_close(window.app_handle()) {
+                    api.prevent_close();
+                    let _ = window.emit(backend::CLOSE_EVENT, ());
+                }
+            }
+        })
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
-            let output = Arc::new(output::OutputDir::load(&data_dir));
+            let home = backend::documents_home(app.handle())?;
+            let output = Arc::new(output::OutputDir::load(&data_dir, home.join("Output")));
             app.manage(output::OutputHandle(output.clone()));
-            let backend = backend::create(app.handle(), output.clone())?;
+            let backend = backend::create(app.handle(), home.clone(), output.clone())?;
             app.manage(backend::BackendHandle(Arc::new(backend)));
-            let models = models::create(app.handle(), backend::default_models_dir(app.handle())?)?;
+            let models = models::create(app.handle(), home.join("Models"))?;
             models.watch(app.handle());
             app.manage(models::ModelHandle(Arc::new(models)));
             let gallery = gallery::create(app.handle(), output.get())?;
@@ -54,6 +64,7 @@ pub fn run() {
             backend::backend_checks,
             backend::backend_open_models,
             backend::backend_comfyui_versions,
+            backend::app_quit,
             models::models_list,
             models::models_hash,
             models::models_fetch_civitai,

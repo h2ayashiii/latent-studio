@@ -2,7 +2,7 @@
 //! (`/releases`, newest first; drafts and pre-releases are left out) when the settings ask for
 //! them; the setup itself uses only the tag that was chosen.
 
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -40,7 +40,35 @@ pub fn release_tags(names: impl IntoIterator<Item = String>) -> Vec<String> {
     tags.into_iter().map(|t| t.3).collect()
 }
 
+/// How long a list read from GitHub is used before it is read again. GitHub allows 60 requests an hour
+/// without signing in, shared by everything on the same IP address.
+const CACHE_FOR: Duration = Duration::from_secs(60 * 60);
+
+struct Cached {
+    at: Instant,
+    tags: Vec<String>,
+}
+
+/// The last list read. The lock is held while reading, so calls at the same time make one request.
+static CACHE: tokio::sync::Mutex<Option<Cached>> = tokio::sync::Mutex::const_new(None);
+
+/// ComfyUI's release tags, newest first: from the list kept for an hour, else from GitHub.
+/// When GitHub cannot be read, an older list is used if there is one.
 pub async fn fetch() -> Result<Vec<String>, String> {
+    let mut cache = CACHE.lock().await;
+    if let Some(cached) = cache.as_ref().filter(|c| c.at.elapsed() < CACHE_FOR) {
+        return Ok(cached.tags.clone());
+    }
+    match fetch_from_github().await {
+        Ok(tags) => {
+            *cache = Some(Cached { at: Instant::now(), tags: tags.clone() });
+            Ok(tags)
+        }
+        Err(error) => cache.as_ref().map(|c| c.tags.clone()).ok_or(error),
+    }
+}
+
+async fn fetch_from_github() -> Result<Vec<String>, String> {
     let client = reqwest::Client::builder()
         .user_agent("LatentStudio")
         .connect_timeout(Duration::from_secs(10))
@@ -50,11 +78,20 @@ pub async fn fetch() -> Result<Vec<String>, String> {
     let response = client
         .get(RELEASES_URL)
         .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
         .await
         .map_err(|e| format!("Could not reach GitHub: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("GitHub answered {}", response.status()));
+    let status = response.status();
+    if !status.is_success() {
+        let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        return Err(error_message(
+            status.as_u16(),
+            header("x-ratelimit-remaining").as_deref(),
+            header("x-ratelimit-reset").as_deref(),
+            now,
+        ));
     }
     let body = response.text().await.map_err(|e| e.to_string())?;
     let tags = parse_releases(&body)?;
@@ -62,6 +99,21 @@ pub async fn fetch() -> Result<Vec<String>, String> {
         return Err("GitHub listed no ComfyUI releases".into());
     }
     Ok(tags)
+}
+
+/// The error for a failed request; GitHub's rate limit says when it can be tried again
+pub fn error_message(status: u16, remaining: Option<&str>, reset: Option<&str>, now: u64) -> String {
+    let limited = matches!(status, 403 | 429) && remaining == Some("0");
+    if !limited {
+        return format!("GitHub answered {status}");
+    }
+    let minutes = reset.and_then(|r| r.parse::<u64>().ok()).map(|r| r.saturating_sub(now).div_ceil(60).max(1));
+    match minutes {
+        Some(m) => format!(
+            "GitHub's limit for requests without signing in was reached (60 an hour for this network). Try again in {m} min."
+        ),
+        None => "GitHub's limit for requests without signing in was reached. Try again later.".into(),
+    }
 }
 
 #[cfg(test)]
@@ -72,6 +124,15 @@ mod tests {
     fn keeps_release_tags_newest_first() {
         let names = ["v0.3.9", "v0.48.1", "latest", "v0.48.0", "v0.10.0", "v1.0.0-rc1", "v0.4"];
         assert_eq!(release_tags(names.iter().map(|s| s.to_string())), ["v0.48.1", "v0.48.0", "v0.10.0", "v0.4", "v0.3.9"]);
+    }
+
+    #[test]
+    fn explains_the_rate_limit() {
+        assert_eq!(error_message(404, None, None, 0), "GitHub answered 404");
+        assert_eq!(error_message(403, Some("12"), Some("1000"), 0), "GitHub answered 403");
+        let limited = error_message(403, Some("0"), Some("1000"), 100);
+        assert!(limited.contains("Try again in 15 min"), "{limited}");
+        assert!(error_message(429, Some("0"), None, 0).contains("Try again later"));
     }
 
     #[test]

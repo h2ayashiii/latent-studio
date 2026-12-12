@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -114,24 +114,24 @@ export function useBackend() {
     keepBusy(await invoke<BackendInfo>("backend_info"));
   }, []);
 
-  return {
-    available,
-    info,
-    logs,
-    saveSettings,
-    setModelsDir,
-    reload,
-    checks: (torch: TorchVariant) => invoke<Check[]>("backend_checks", { torch }),
-    versions: () => invoke<string[]>("backend_comfyui_versions"),
-    openModels: () => invoke<void>("backend_open_models"),
-    setup: () => invoke<void>("backend_setup"),
-    cancelSetup: () => invoke<void>("backend_cancel_setup"),
-    start: () => invoke<string>("backend_start"),
-    stop: () => invoke<void>("backend_stop"),
-    remove: () => invoke<void>("backend_remove"),
-    openOutput: () => invoke<void>("backend_open_output"),
-    clearLogs: () => setLogs([]),
-  };
+  // Stable functions: dialogs use them in effects, and a new function on each render would run them again
+  const actions = useMemo(
+    () => ({
+      checks: (torch: TorchVariant) => invoke<Check[]>("backend_checks", { torch }),
+      versions: () => invoke<string[]>("backend_comfyui_versions"),
+      openModels: () => invoke<void>("backend_open_models"),
+      setup: () => invoke<void>("backend_setup"),
+      cancelSetup: () => invoke<void>("backend_cancel_setup"),
+      start: () => invoke<string>("backend_start"),
+      stop: () => invoke<void>("backend_stop"),
+      remove: () => invoke<void>("backend_remove"),
+      openOutput: () => invoke<void>("backend_open_output"),
+      clearLogs: () => setLogs([]),
+    }),
+    [],
+  );
+
+  return { available, info, logs, saveSettings, setModelsDir, reload, ...actions };
 }
 
 export type Backend = ReturnType<typeof useBackend>;

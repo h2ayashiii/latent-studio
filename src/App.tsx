@@ -3,6 +3,7 @@ import { BackendDialog } from "./components/BackendDialog";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { ConnectionDialog } from "./components/ConnectionDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { CloseDialog } from "./components/CloseDialog";
 import { Panel } from "./components/Controls";
 import { Gallery } from "./components/Gallery";
 import { GenerateBar } from "./components/GenerateBar";
@@ -49,6 +50,7 @@ export function App() {
   const [showConnection, setShowConnection] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [askClose, setAskClose] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [view, setView] = useState<View>("generate");
@@ -112,6 +114,13 @@ export function App() {
       void unlisten.then((f) => f());
     };
   }, [comfyConnected]);
+
+  // The window was closed while ComfyUI runs: ask whether to stop it (the Rust side kept the window open)
+  useEffect(() => {
+    if (!isTauri()) return;
+    const unlisten = listen("close-requested", () => setAskClose(true));
+    return () => void unlisten.then((f) => f());
+  }, []);
 
   // On launch: open setup the first time, otherwise start ComfyUI if the settings say so
   const launched = useRef(false);
@@ -220,6 +229,12 @@ export function App() {
 
     try {
       do {
+        // A new seed when Generate is pressed (and for each repeat), so the seed shown is the one being used
+        if (params.randomizeSeed) {
+          const seed = randomSeed();
+          params = { ...params, seed };
+          updateProject(project.id, (p) => ({ ...p, params: { ...p.params, seed } }));
+        }
         const callbacks = {
           signal: controller.signal,
           onProgress: (current: number, total: number, label: string) =>
@@ -272,15 +287,8 @@ export function App() {
         setPreviewUrl(null);
         if (controller.signal.aborted || produced.length === 0) break;
 
-        const nextSeed = params.randomizeSeed ? randomSeed() : null;
-        updateProject(project.id, (p) => ({
-          ...p,
-          outputs: produced,
-          selectedOutputId: produced[0].id,
-          params: nextSeed !== null ? { ...p.params, seed: nextSeed } : p.params,
-        }));
+        updateProject(project.id, (p) => ({ ...p, outputs: produced, selectedOutputId: produced[0].id }));
         gallery.addSession(produced.filter((image) => !image.galleryPath));
-        params = nextSeed !== null ? { ...params, seed: nextSeed } : params;
       } while (repeatRef.current && !controller.signal.aborted);
     } catch (e) {
       if (!(e instanceof GenerationCancelledError)) notify("error", e instanceof Error ? e.message : String(e));
@@ -354,20 +362,21 @@ export function App() {
       .catch((e) => notify("error", String(e)));
   };
 
-  // Ctrl+Enter generates from anywhere on the Generate view
+  // Ctrl+Enter generates from anywhere on the Generate view, and stops the generation while it runs
   const generateRef = useRef(generate);
   generateRef.current = generate;
-  const canGenerate = view === "generate" && !progress;
+  const onGenerateView = view === "generate";
   useEffect(() => {
+    if (!onGenerateView) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canGenerate) {
-        e.preventDefault();
-        void generateRef.current();
-      }
+      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.repeat) return;
+      e.preventDefault();
+      if (abortRef.current) abortRef.current.abort();
+      else void generateRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [canGenerate]);
+  }, [onGenerateView]);
 
   /** Renames saved images with the current file name format (date and time of the file) */
   const renameImages = async (items: GalleryItem[]) => {
@@ -516,6 +525,9 @@ export function App() {
           onClose={() => setShowBackend(false)}
           notify={notify}
         />
+      )}
+      {askClose && (
+        <CloseDialog onCancel={() => setAskClose(false)} onStopping={disconnectComfy} notify={notify} />
       )}
       {showSettings && (
         <SettingsDialog

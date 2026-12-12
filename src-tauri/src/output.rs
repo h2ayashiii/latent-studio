@@ -54,9 +54,8 @@ pub fn check(path: &Path) -> Result<(), String> {
 
 impl OutputDir {
     /// Reads the choice from `<data_dir>/output.json`. A saved folder that is no longer usable
-    /// (a removed drive, ...) falls back to the default.
-    pub fn load(data_dir: &Path) -> Self {
-        let default = data_dir.join("output");
+    /// (a removed drive, ...) falls back to `default`.
+    pub fn load(data_dir: &Path, default: PathBuf) -> Self {
         let file = data_dir.join("output.json");
         let saved: Saved = std::fs::read_to_string(&file)
             .ok()
@@ -109,7 +108,7 @@ mod tests {
     fn default_choose_and_reset() {
         let data = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
-        let output = OutputDir::load(data.path());
+        let output = OutputDir::load(data.path(), data.path().join("output"));
         assert_eq!(output.get(), data.path().join("output"));
         assert!(output.info().is_default);
         assert!(data.path().join("output").is_dir());
@@ -119,16 +118,16 @@ mod tests {
         assert!(chosen.is_dir());
         assert!(!output.info().is_default);
         // Kept for the next start
-        assert_eq!(OutputDir::load(data.path()).get(), chosen);
+        assert_eq!(OutputDir::load(data.path(), data.path().join("output")).get(), chosen);
 
         output.set(None).unwrap();
-        assert_eq!(OutputDir::load(data.path()).get(), data.path().join("output"));
+        assert_eq!(OutputDir::load(data.path(), data.path().join("output")).get(), data.path().join("output"));
     }
 
     #[test]
     fn rejects_unusable_folders() {
         let data = tempfile::tempdir().unwrap();
-        let output = OutputDir::load(data.path());
+        let output = OutputDir::load(data.path(), data.path().join("output"));
         assert!(output.set(Some("relative/folder")).is_err());
         let file = data.path().join("file.txt");
         std::fs::write(&file, "x").unwrap();
@@ -145,6 +144,6 @@ mod tests {
         let blocked = data.path().join("blocked");
         std::fs::write(&blocked, "x").unwrap();
         std::fs::write(data.path().join("output.json"), format!("{{\"path\":{:?}}}", blocked.to_str().unwrap())).unwrap();
-        assert_eq!(OutputDir::load(data.path()).get(), data.path().join("output"));
+        assert_eq!(OutputDir::load(data.path(), data.path().join("output")).get(), data.path().join("output"));
     }
 }

@@ -345,11 +345,20 @@ function Details({
       )}
       <div className="model-links">
         {info?.url && (
-          <button type="button" className="link-button small" onClick={() => void openUrl(info.url!)}>
-            Open on Civitai
+          <button
+            type="button"
+            className="link-button small"
+            title={`Open ${info.url} in the browser`}
+            onClick={() => openUrl(info.url!).catch((e) => notify("error", `Could not open the page: ${String(e)}`))}
+          >
+            Civitai ↗
           </button>
         )}
-        <button type="button" className="link-button small" onClick={() => void revealItemInDir(entry.path)}>
+        <button
+          type="button"
+          className="link-button small"
+          onClick={() => revealItemInDir(entry.path).catch((e) => notify("error", `Could not show the file: ${String(e)}`))}
+        >
           Show in folder
         </button>
       </div>
@@ -381,7 +390,9 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
     [entries, kind, query, baseModel, infoFilter],
   );
   const selected = entries.find((e) => e.path === selectedPath) ?? null;
-  const unchecked = shown.filter((e) => e.civitai === null);
+  // Not looked up yet, and missing information or a preview: models with both (from a .cm-info.json and an image
+  // next to the file, for example) are not looked up again
+  const missing = shown.filter((e) => e.civitai === null && (!e.info || !e.hasThumbnail));
 
   const run = (job: () => Promise<JobSummary>) => {
     job()
@@ -464,11 +475,11 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
           <button
             type="button"
             className="secondary-button"
-            disabled={models.busy || !unchecked.length}
-            title="Hash the files (if needed) and look them up on Civitai. Files already looked up are skipped."
-            onClick={() => run(() => models.fetchCivitai(unchecked.map((e) => e.path)))}
+            disabled={models.busy || !missing.length}
+            title="Hash the files (if needed) and look them up on Civitai: only models shown here without information or a preview. Files already looked up are skipped."
+            onClick={() => run(() => models.fetchCivitai(missing.map((e) => e.path)))}
           >
-            Get info from Civitai ({unchecked.length})
+            Get info from Civitai ({missing.length})
           </button>
           <IconButton
             icon="repeat"

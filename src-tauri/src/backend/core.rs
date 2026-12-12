@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -85,6 +86,9 @@ struct Shared {
     setup_cancel: Option<Arc<Notify>>,
     /// Set by stop, so an exit is not reported as a crash
     stopping: bool,
+    /// A container left running by an earlier run of the app (the app quit without stopping it):
+    /// running, but without a wslc process of this app
+    adopted: bool,
 }
 
 pub struct Backend {
@@ -92,19 +96,24 @@ pub struct Backend {
     output: Arc<OutputDir>,
     /// `<Documents>/LatentStudio/Models`, used when no models folder is chosen
     default_models: PathBuf,
+    home: PathBuf,
     wslc: Option<PathBuf>,
     sink: EventSink,
     shared: Arc<Mutex<Shared>>,
     /// One of setup, start, stop and remove at a time
     operation: AsyncMutex<()>,
+    /// The user chose to quit and leave ComfyUI running
+    keep_on_exit: AtomicBool,
 }
 
 impl Backend {
-    pub fn new(data_dir: PathBuf, output: Arc<OutputDir>, default_models: PathBuf, wslc: Option<PathBuf>, sink: EventSink) -> Self {
+    /// `home`: the app's folder in the user's documents, for the default models folder, the config and the build files
+    pub fn new(data_dir: PathBuf, home: PathBuf, output: Arc<OutputDir>, wslc: Option<PathBuf>, sink: EventSink) -> Self {
         let backend = Self {
             data_dir,
             output,
-            default_models,
+            default_models: home.join("Models"),
+            home,
             wslc,
             sink,
             shared: Arc::new(Mutex::new(Shared {
@@ -115,7 +124,9 @@ impl Backend {
                 mounted_models: None,
                 setup_cancel: None,
                 stopping: false,
+                adopted: false,
             })),
+            keep_on_exit: AtomicBool::new(false),
             operation: AsyncMutex::new(()),
         };
         let status = backend.idle_status(String::new());
@@ -152,7 +163,7 @@ impl Backend {
     }
 
     fn config_dir(&self) -> PathBuf {
-        self.data_dir.join("config")
+        self.home.join("Config")
     }
 
     fn saved(&self) -> SavedBackend {
@@ -255,6 +266,8 @@ impl Backend {
         let wslc = self.wslc()?.clone();
         let saved = self.saved();
         saved.settings.validate()?;
+        let new_venv = plan::venv_volume(&plan::image_tag(), saved.settings.torch);
+        let installed_venv = saved.setup.as_ref().map(|s| s.venv_volume.clone());
         let cancel = Arc::new(Notify::new());
         self.shared.lock().unwrap().setup_cancel = Some(cancel.clone());
         self.set_phase(Phase::SettingUp, "Preparing the container image");
@@ -269,8 +282,14 @@ impl Backend {
             Ok(()) => log("Setup finished".into()),
             Err(error) => {
                 log(format!("Setup failed: {error}"));
-                // A cancelled run leaves the container behind
-                process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::SETUP_CONTAINER.into()]).await;
+                // A cancelled run leaves the container behind; the download cache and a new venv go too,
+                // so a setup that is not run again does not keep several GB in WSL
+                log("Removing temporary files".into());
+                for args in plan::cleanup_after_failed_setup(&new_venv, installed_venv.as_deref()) {
+                    if !process::run_quiet(&wslc, &args).await {
+                        log(format!("(not removed: {})", process::describe(&args)));
+                    }
+                }
             }
         }
         self.set_status(self.idle_status(result.clone().err().unwrap_or_default()));
@@ -291,7 +310,7 @@ impl Backend {
         if process::run_quiet(wslc, &["image".into(), "inspect".into(), image.clone()]).await {
             log(format!("Image {image} is already built"));
         } else {
-            let context = self.data_dir.join("wslc");
+            let context = self.home.join("wslc");
             std::fs::create_dir_all(&context).map_err(|e| e.to_string())?;
             std::fs::write(context.join("Dockerfile"), plan::dockerfile()).map_err(|e| e.to_string())?;
             let status = process::run_logged(wslc, &plan::build_args(&tag, &context), log.clone()).await?;
@@ -481,10 +500,62 @@ impl Backend {
         });
     }
 
+    /// The ComfyUI container is there: running, starting, or left running by an earlier run of the app
+    pub fn has_container(&self) -> bool {
+        let shared = self.shared.lock().unwrap();
+        shared.run.is_some() || shared.adopted
+    }
+
+    /// Quitting without stopping ComfyUI: the exit hook leaves it running
+    pub fn keep_running_on_exit(&self) {
+        self.keep_on_exit.store(true, Ordering::SeqCst);
+    }
+
+    /// At launch: takes over a ComfyUI container that an earlier run of the app left running, when the port
+    /// answers and wslc knows the container. Quick when the port is free (the usual case).
+    pub async fn adopt_running(&self) {
+        let Some(wslc) = self.wslc.clone() else { return };
+        if self.status().phase != Phase::Stopped {
+            return;
+        }
+        let port = self.saved().settings.port;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        let inspect: Vec<String> = vec!["container".into(), "inspect".into(), plan::RUN_CONTAINER.into()];
+        let known = tokio::time::timeout(Duration::from_secs(10), process::run_quiet(&wslc, &inspect)).await;
+        if !matches!(known, Ok(true)) {
+            return;
+        }
+        let url = format!("http://127.0.0.1:{port}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap_or_default();
+        let answer = client.get(format!("{url}/system_stats")).timeout(Duration::from_secs(5)).send().await;
+        if !answer.is_ok_and(|r| r.status().is_success()) {
+            return;
+        }
+        self.shared.lock().unwrap().adopted = true;
+        self.logger()(format!("ComfyUI was left running by an earlier run of the app ({url}); using it"));
+        self.set_status(BackendStatus {
+            phase: Phase::Running,
+            message: "Left running when the app quit".into(),
+            url: Some(url),
+        });
+    }
+
     pub async fn stop(&self) -> Result<(), String> {
         let _operation = self.operation.lock().await;
         let wslc = self.wslc()?.clone();
-        if self.shared.lock().unwrap().run.is_none() {
+        let (running, adopted) = {
+            let shared = self.shared.lock().unwrap();
+            (shared.run.is_some(), shared.adopted)
+        };
+        if adopted && !running {
+            self.set_phase(Phase::Stopping, "Stopping ComfyUI");
+            self.stop_adopted(&wslc).await;
+            self.set_status(self.idle_status(String::new()));
+            return Ok(());
+        }
+        if !running {
             return Ok(());
         }
         self.set_phase(Phase::Stopping, "Stopping ComfyUI");
@@ -513,6 +584,16 @@ impl Backend {
         process::run_quiet(wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]).await;
     }
 
+    /// Stops a container without a wslc process of this app
+    async fn stop_adopted(&self, wslc: &PathBuf) {
+        let log = self.logger();
+        let stop_args: Vec<String> = vec!["stop".into(), plan::RUN_CONTAINER.into()];
+        log(format!("> {}", process::describe(&stop_args)));
+        let _ = tokio::time::timeout(STOP_TIMEOUT * 2, process::run_quiet(wslc, &stop_args)).await;
+        process::run_quiet(wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]).await;
+        self.shared.lock().unwrap().adopted = false;
+    }
+
     /// Removes the container image and volumes: ComfyUI, its packages and caches.
     /// Settings, the models folder and the output folder are kept.
     pub async fn remove(&self) -> Result<(), String> {
@@ -538,11 +619,16 @@ impl Backend {
         Ok(())
     }
 
-    /// For app exit: stop without waiting for other operations
+    /// For app exit: stop without waiting for other operations, unless the user chose to leave ComfyUI running
     pub async fn shutdown(&self) {
-        if let Some(wslc) = self.wslc.clone() {
-            self.cancel_setup();
-            self.stop_inner(&wslc).await;
+        let Some(wslc) = self.wslc.clone() else { return };
+        self.cancel_setup();
+        if self.keep_on_exit.load(Ordering::SeqCst) {
+            return;
+        }
+        self.stop_inner(&wslc).await;
+        if self.shared.lock().unwrap().adopted {
+            self.stop_adopted(&wslc).await;
         }
     }
 }
@@ -559,9 +645,9 @@ mod tests {
             BackendEvent::Status(status) => seen.lock().unwrap().push(status.phase),
             BackendEvent::Log(line) => println!("{line}"),
         });
-        let output = Arc::new(OutputDir::load(&data_dir));
-        let models = data_dir.join("Documents/LatentStudio/Models");
-        (Backend::new(data_dir, output, models, wslc, sink), phases)
+        let home = data_dir.join("Documents/LatentStudio");
+        let output = Arc::new(OutputDir::load(&data_dir, home.join("Output")));
+        (Backend::new(data_dir, home, output, wslc, sink), phases)
     }
 
     #[test]
@@ -611,6 +697,88 @@ mod tests {
         assert_eq!(backend.models_dir(), default);
     }
 
+    /// A fake wslc that records its arguments; "container inspect" succeeds
+    #[cfg(unix)]
+    fn recording_wslc(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let calls = dir.join("calls.txt");
+        let fake = dir.join("fake-wslc");
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (fake, calls)
+    }
+
+    /// Settings with a finished setup on `port`, so the backend is stopped rather than needing setup
+    fn installed(data_dir: &Path, port: u16) {
+        let settings = BackendSettings { port, ..BackendSettings::default() };
+        let saved = SavedBackend {
+            setup: Some(SetupState {
+                image_tag: plan::image_tag(),
+                venv_volume: "venv".into(),
+                comfyui_version: settings.comfyui_version.clone(),
+                torch: settings.torch,
+                custom_nodes: plan::custom_nodes_fingerprint(),
+            }),
+            settings,
+        };
+        saved.save(data_dir).unwrap();
+    }
+
+    /// A ComfyUI left running by an earlier run is taken over at launch and can be stopped
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adopts_a_container_left_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, calls) = recording_wslc(dir.path());
+        // Something answering /system_stats on the port
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                use std::io::{Read, Write};
+                let mut stream = stream;
+                let _ = stream.read(&mut [0u8; 1024]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            }
+        });
+        installed(dir.path(), port);
+        let (backend, _) = backend(dir.path().into(), Some(fake));
+        assert_eq!(backend.status().phase, Phase::Stopped);
+        assert!(!backend.has_container());
+
+        backend.adopt_running().await;
+        assert_eq!(backend.status().phase, Phase::Running);
+        assert_eq!(backend.status().url, Some(format!("http://127.0.0.1:{port}")));
+        assert!(backend.has_container());
+        assert_eq!(backend.start().await.unwrap(), format!("http://127.0.0.1:{port}"));
+
+        backend.stop().await.unwrap();
+        assert_eq!(backend.status().phase, Phase::Stopped);
+        assert!(!backend.has_container());
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(log.contains("container inspect latent-studio-comfyui"), "{log}");
+        assert!(log.contains("stop latent-studio-comfyui"), "{log}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adopts_nothing_on_a_free_port_and_keeps_running_on_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, calls) = recording_wslc(dir.path());
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        installed(dir.path(), port);
+        let (backend, _) = backend(dir.path().into(), Some(fake));
+        backend.adopt_running().await;
+        assert_eq!(backend.status().phase, Phase::Stopped);
+        assert!(!calls.exists(), "a free port needs no wslc call");
+
+        // Leaving ComfyUI running: the exit hook stops nothing
+        backend.shared.lock().unwrap().adopted = true;
+        backend.keep_running_on_exit();
+        backend.shutdown().await;
+        assert!(!calls.exists());
+    }
+
     /// Setup, start, a request to ComfyUI, stop, and removal, with a real wslc
     /// (or a Docker-compatible CLI) given in LATENT_STUDIO_WSLC.
     /// Optional: LATENT_STUDIO_MODELS (a ComfyUI-style models folder), LATENT_STUDIO_KEEP=1 to skip removal.
@@ -646,7 +814,7 @@ mod tests {
             .unwrap();
         println!("checkpoints: {body}");
         assert!(body.contains("ckpt_name"));
-        assert!(dir.path().join("config/extra_model_paths.yaml").is_file());
+        assert!(dir.path().join("Documents/LatentStudio/Config/extra_model_paths.yaml").is_file());
 
         backend.stop().await.unwrap();
         assert_eq!(backend.status().phase, Phase::Stopped);
