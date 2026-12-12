@@ -28,7 +28,9 @@ import {
   formatFileName,
   generatedFromItem,
   inputImageFromItem,
+  itemFromFile,
   itemFromGenerated,
+  type GalleryFile,
   useGallery,
   type GalleryItem,
 } from "./lib/gallery";
@@ -58,6 +60,8 @@ export function App() {
   const [kindRequest, setKindRequest] = useState<{ kind: string | null; at: number }>({ kind: null, at: 0 });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [fileOver, setFileOver] = useState(false);
+  const fileOverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const abortRef = useRef<AbortController | null>(null);
   const projectCounter = useRef(1);
 
@@ -421,6 +425,50 @@ export function App() {
     }
   };
 
+  /** An image file dropped on the Generate view: its parameters go into the active project */
+  const applyDroppedImage = async (file: File) => {
+    if (!/\.(png|jpe?g|webp)$/i.test(file.name) && !/^image\/(png|jpeg|webp)$/.test(file.type)) {
+      notify("warning", `${file.name} is not a PNG, JPEG or WebP image`);
+      return;
+    }
+    if (!isTauri()) {
+      notify("warning", "Reading the parameters of a file needs the desktop app");
+      return;
+    }
+    try {
+      type Meta = Omit<GalleryFile, "path" | "file" | "size" | "modified">;
+      const meta = await invoke<Meta>("image_metadata", new Uint8Array(await file.arrayBuffer()));
+      const item = itemFromFile({ ...meta, path: file.name, file: "", size: file.size, modified: file.lastModified });
+      if (!item.params && !item.recalled) {
+        notify("warning", `${file.name} has no parameters that the app can read`);
+        return;
+      }
+      useParameters(item);
+      if (item.params) notify("info", `Applied the parameters of ${file.name}`);
+    } catch (e) {
+      notify("error", `Could not read ${file.name}: ${String(e)}`);
+    }
+  };
+  /** Drag over the Generate view: the hint shows while files are dragged over it (not over an image drop area) */
+  const fileDropProps = {
+    onDragOver: (e: React.DragEvent) => {
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      setFileOver(true);
+      clearTimeout(fileOverTimer.current);
+      fileOverTimer.current = setTimeout(() => setFileOver(false), 200);
+    },
+    onDrop: (e: React.DragEvent) => {
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      clearTimeout(fileOverTimer.current);
+      setFileOver(false);
+      const file = e.dataTransfer.files[0];
+      if (file) void applyDroppedImage(file);
+    },
+  };
+
   /** Right-click menus of the Gallery panel and the Image Output panel */
   const openImageMenu = (item: GalleryItem, e: React.MouseEvent, inGallery: boolean) => {
     e.preventDefault();
@@ -482,7 +530,8 @@ export function App() {
           />
         </main>
       )}
-      <main className="workspace" hidden={view !== "generate"}>
+      <main className="workspace" hidden={view !== "generate"} {...fileDropProps}>
+        {fileOver && <div className="file-drop-hint">Drop a PNG to use its parameters in this project</div>}
         <ProjectTabs
           projects={projects}
           activeId={active.id}

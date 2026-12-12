@@ -1,5 +1,6 @@
 import type { GeneratedImage, GenerationProgress } from "../types";
 import { SAMPLERS } from "../defaults";
+import { ZoomImage } from "./ZoomImage";
 
 interface Props {
   outputs: GeneratedImage[];
@@ -20,7 +21,7 @@ export function ImageOutput({ outputs, selectedId, onSelect, progress, previewUr
         {progress && previewUrl ? (
           <img src={previewUrl} alt="Preview" className="live-preview" />
         ) : selected ? (
-          <img src={selected.url} alt="Generated" onContextMenu={(e) => onImageMenu?.(selected, e)} />
+          <ZoomImage src={selected.url} alt="Generated" onContextMenu={(e) => onImageMenu?.(selected, e)} />
         ) : (
           !progress && <div className="empty-hint">Generated images appear here</div>
         )}

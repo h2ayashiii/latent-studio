@@ -58,7 +58,7 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let home = backend::documents_home(app.handle())?;
-            let output = Arc::new(output::OutputDir::load(&data_dir, home.join("Output")));
+            let output = Arc::new(output::OutputDir::load(&data_dir, home.join("Image")));
             app.manage(output::OutputHandle(output.clone()));
             let backend = backend::create(app.handle(), home.clone(), output.clone())?;
             app.manage(backend::BackendHandle(Arc::new(backend)));
@@ -97,6 +97,9 @@ pub fn run() {
             gallery::gallery_store,
             gallery::gallery_delete,
             gallery::gallery_export,
+            gallery::gallery_move,
+            gallery::gallery_create_folder,
+            gallery::image_metadata,
             gallery::gallery_export_bytes,
             gallery::gallery_set_favorite,
             gallery::gallery_rename,

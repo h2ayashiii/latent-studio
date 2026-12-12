@@ -41,6 +41,8 @@ export interface GalleryFile {
 
 interface GalleryList {
   dir: string;
+  /** Folders below the output folder, `/` separated */
+  folders: string[];
   images: GalleryFile[];
 }
 
@@ -433,9 +435,9 @@ export const FOLDER_VARIABLES = [
   { name: "day", description: "Day", example: "11" },
 ] as const;
 
-export const DEFAULT_FOLDER_FORMAT = "{date}";
+export const DEFAULT_FOLDER_FORMAT = "Output";
 
-/** Folder for new images below LatentStudio/, in local time: `{date}` → `2026-12-10` */
+/** Folder for new images below the output folder, in local time: `Output/{date}` → `Output/2026-12-10` */
 export function formatFolder(format: string, date: Date): string {
   const vars: Record<string, string> = {
     date: dateText(date),
@@ -451,9 +453,9 @@ export function formatFolder(format: string, date: Date): string {
     .join("/");
 }
 
-/** ComfyUI's filename_prefix for new images: `LatentStudio/2026-12-10/img` */
+/** ComfyUI's filename_prefix for new images: `Output/img` */
 export function filenamePrefix(date = new Date(), folderFormat = DEFAULT_FOLDER_FORMAT): string {
-  return `LatentStudio/${formatFolder(folderFormat, date)}/img`;
+  return `${formatFolder(folderFormat, date)}/img`;
 }
 
 export function checkFolderFormat(format: string): string | null {
@@ -631,6 +633,8 @@ export interface OutputInfo {
 export interface Gallery {
   available: boolean;
   dir: string | null;
+  /** Folders below the output folder, `/` separated */
+  folders: string[];
   items: GalleryItem[];
   loading: boolean;
   error: string | null;
@@ -649,11 +653,15 @@ export interface Gallery {
   /** Images of this session that are not saved */
   addSession: (images: GeneratedImage[]) => void;
   remove: (items: GalleryItem[]) => Promise<number>;
+  /** Moves saved images to a folder below the output folder ("": the output folder); returns how many moved */
+  move: (items: GalleryItem[], folder: string) => Promise<number>;
+  createFolder: (path: string) => Promise<string>;
 }
 
 export function useGallery(): Gallery {
   const available = isTauri();
   const [dir, setDir] = useState<string | null>(null);
+  const [folders, setFolders] = useState<string[]>([]);
   const [files, setFiles] = useState<GalleryItem[]>([]);
   const [session, setSession] = useState<GalleryItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -665,6 +673,7 @@ export function useGallery(): Gallery {
     try {
       const list = await invoke<GalleryList>("gallery_list");
       setDir(list.dir);
+      setFolders(list.folders ?? []);
       setFiles(list.images.map((f) => itemFromFile(f, list.dir)));
       setError(null);
     } catch (e) {
@@ -788,6 +797,30 @@ export function useGallery(): Gallery {
     [],
   );
 
+  const move = useCallback(
+    async (list: GalleryItem[], folder: string) => {
+      const paths = list.flatMap((i) => (i.path ? [i.path] : []));
+      if (paths.length === 0) return 0;
+      const moved = await invoke<GalleryFile[]>("gallery_move", { paths, folder });
+      // The watcher reads the list again too; this updates it at once
+      await refresh();
+      return moved.length;
+    },
+    [refresh],
+  );
+
+  const createFolder = useCallback(
+    async (path: string) => {
+      const created = await invoke<string>("gallery_create_folder", { path });
+      // With its parent folders ("a/b" also makes "a"), as the next listing will have them
+      const parts = created.split("/");
+      const added = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+      setFolders((list) => [...new Set([...list, ...added])].sort());
+      return created;
+    },
+    [],
+  );
+
   const items = useMemo(
     () => [...session, ...files].sort((a, b) => b.createdAt - a.createdAt),
     [session, files],
@@ -796,6 +829,7 @@ export function useGallery(): Gallery {
   return {
     available,
     dir,
+    folders,
     items,
     loading,
     error,
@@ -809,5 +843,7 @@ export function useGallery(): Gallery {
     setOutput,
     addSession,
     remove,
+    move,
+    createFolder,
   };
 }

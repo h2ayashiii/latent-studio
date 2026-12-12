@@ -20,6 +20,15 @@ if (isTauri() && import.meta.env.PROD) {
   });
 }
 
+// Files dropped outside a drop area would open in the window (and replace the app): drop areas call
+// preventDefault themselves, everything else refuses the drop
+document.addEventListener("dragover", (e) => {
+  if (e.defaultPrevented || !e.dataTransfer) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "none";
+});
+document.addEventListener("drop", (e) => e.preventDefault());
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />

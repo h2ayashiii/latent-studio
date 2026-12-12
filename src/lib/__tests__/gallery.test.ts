@@ -118,7 +118,8 @@ describe("gallery items", () => {
   });
 
   it("names the day folder in local time", () => {
-    expect(filenamePrefix(new Date(2026, 0, 5, 23, 59))).toBe("LatentStudio/2026-01-05/img");
+    expect(filenamePrefix(new Date(2026, 0, 5, 23, 59))).toBe("Output/img");
+    expect(filenamePrefix(new Date(2026, 0, 5, 23, 59), "Output/{date}")).toBe("Output/2026-01-05/img");
   });
 });
 
@@ -145,7 +146,7 @@ describe("file name format", () => {
 
   it("names folders with the folder format", () => {
     const date = new Date(2026, 0, 5);
-    expect(filenamePrefix(date, "{year}/{month}")).toBe("LatentStudio/2026/01/img");
+    expect(filenamePrefix(date, "{year}/{month}")).toBe("2026/01/img");
     expect(formatFolder("{date} a:b", date)).toBe("2026-01-05 a_b");
     expect(checkFolderFormat("{year}/{month}/{day}")).toBeNull();
     expect(checkFolderFormat("{year}//x")).not.toBeNull();

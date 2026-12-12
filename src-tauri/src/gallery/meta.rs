@@ -9,7 +9,7 @@
 //! `prompt:` / `workflow:` in the EXIF Make / Model tags (its WebP nodes).
 
 use std::collections::HashMap;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader, Cursor, Seek};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -35,9 +35,8 @@ pub struct ImageMeta {
 }
 
 /// Text chunks of a PNG (tEXt, zTXt, iTXt) before the image data
-fn png_text(path: &Path) -> Result<(u32, u32, HashMap<String, String>), String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut decoder = png::Decoder::new(BufReader::new(file));
+fn png_text<R: BufRead + Seek>(source: R) -> Result<(u32, u32, HashMap<String, String>), String> {
+    let mut decoder = png::Decoder::new(source);
     decoder.set_ignore_text_chunk(false);
     let reader = decoder.read_info().map_err(|e| e.to_string())?;
     let info = reader.info();
@@ -355,7 +354,25 @@ pub fn read(path: &Path) -> Result<ImageMeta, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         return Ok(ImageMeta { width, height, ..exif_meta(&bytes) });
     }
-    let (width, height, text) = png_text(path)?;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    png_meta(png_text(BufReader::new(file))?)
+}
+
+/// The parameters of an image given as bytes (a file dropped on the window): PNG text chunks, or the EXIF of
+/// JPEG and WebP
+pub fn read_bytes(bytes: &[u8]) -> Result<ImageMeta, String> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return png_meta(png_text(Cursor::new(bytes))?);
+    }
+    let (width, height) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_dimensions()
+        .map_err(|e| format!("Not an image the app can read: {e}"))?;
+    Ok(ImageMeta { width, height, ..exif_meta(bytes) })
+}
+
+fn png_meta((width, height, text): (u32, u32, HashMap<String, String>)) -> Result<ImageMeta, String> {
     let latent_studio = text
         .get(LATENT_STUDIO_KEY)
         .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
@@ -407,6 +424,20 @@ pub mod tests {
         assert_eq!(meta.parameters.as_deref(), Some("a dog\nSteps: 20"));
         assert!(meta.comfy_graph);
         assert_eq!(meta.comfy_texts, vec!["a cat"]);
+    }
+
+    #[test]
+    fn reads_bytes_of_a_dropped_file() {
+        let png = png_with_text(5, 3, &[("parameters", "a dog\nSteps: 20")]);
+        let meta = read_bytes(&png).unwrap();
+        assert_eq!((meta.width, meta.height), (5, 3));
+        assert_eq!(meta.parameters.as_deref(), Some("a dog\nSteps: 20"));
+        // A JPEG without EXIF: the size, no parameters
+        let mut jpeg = Vec::new();
+        image::RgbImage::new(4, 2).write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+        let meta = read_bytes(&jpeg).unwrap();
+        assert_eq!((meta.width, meta.height, meta.parameters), (4, 2, None));
+        assert!(read_bytes(b"not an image").is_err());
     }
 
     #[test]
