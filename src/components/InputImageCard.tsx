@@ -47,12 +47,16 @@ export function ImageDrop({
         className={`drop-zone ${dragOver ? "drag-over" : ""} ${compact ? "compact" : ""}`}
         onClick={() => fileInput.current?.click()}
         onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          // Here the image is the input image, not a source of parameters for the whole project
           e.preventDefault();
+          e.stopPropagation();
           setDragOver(true);
         }}
         onDragLeave={() => setDragOver(false)}
         onDrop={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           setDragOver(false);
           void accept(e.dataTransfer.files[0]);
         }}

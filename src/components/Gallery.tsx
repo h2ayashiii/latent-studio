@@ -53,12 +53,17 @@ interface Props {
   onSendToImageToImage: (item: GalleryItem) => void;
   onDelete: (item: GalleryItem) => void;
   onBrowse: () => void;
+  /** Right click on an image */
+  onItemMenu: (item: GalleryItem, e: React.MouseEvent) => void;
 }
 
 const SHOWN = 200;
 
+/** Drag data of an image dragged from the Gallery panel: its gallery id */
+export const GALLERY_DRAG_TYPE = "application/x-latent-studio-gallery-item";
+
 /** Generated images, newest first (the output folder and unsaved images of this session) */
-export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, onDelete, onBrowse }: Props) {
+export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, onDelete, onBrowse, onItemMenu }: Props) {
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => filterItems(items, query), [items, query]);
 
@@ -76,7 +81,17 @@ export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, 
           <div className="empty-hint small">{items.length === 0 ? "No images yet" : "No matches"}</div>
         )}
         {filtered.slice(0, SHOWN).map((item) => (
-          <div key={item.id} className="gallery-item" title={item.prompt || item.path || ""}>
+          <div
+            key={item.id}
+            className="gallery-item"
+            title={item.prompt || item.path || ""}
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.setData(GALLERY_DRAG_TYPE, item.id);
+              e.dataTransfer.effectAllowed = "copy";
+            }}
+            onContextMenu={(e) => onItemMenu(item, e)}
+          >
             <div onClick={() => onOpen(item)}>
               <GalleryThumb item={item} />
             </div>

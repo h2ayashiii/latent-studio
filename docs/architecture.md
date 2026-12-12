@@ -31,7 +31,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 │  ・モデルフォルダ (設定で変更可)        → /models                    │
 │      既定: ドキュメント\LatentStudio\Models                         │
 │  ・output フォルダ (設定で変更可)       → /app/output                │
-│      既定: ドキュメント\LatentStudio\Output                         │
+│      既定: ドキュメント\LatentStudio\Image                          │
 │  ・ドキュメント\LatentStudio\Config     → /config                    │
 │                                                                      │
 │  GPU: --gpus all で Windows の NVIDIA ドライバ経由で使う             │
@@ -50,11 +50,11 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 
 | 場所 | 中身 | 作るもの |
 |---|---|---|
-| アプリのインストール先 | `Latent Studio.exe` など。インストール版は NSIS のインストーラー（現在のユーザー用）の既定の場所（実機で未確認）。ポータブル版は zip を展開した場所 | インストーラー |
+| アプリのインストール先 | `Latent Studio.exe` など。インストール版は NSIS のインストーラーの既定で `C:\Program Files\Latent Studio`（全ユーザー用。インストールに管理者の権限が要る。実機で未確認）。ポータブル版は zip を展開した場所 | インストーラー |
 | `ドキュメント\LatentStudio\` | 利用者が触るもの：モデル、生成画像、ComfyUI が読む設定ファイル、イメージのビルドに使う Dockerfile（下の表） | アプリ、ComfyUI、利用者 |
 | `%APPDATA%\LatentStudio\` | 設定などのアプリのデータ（下の表） | アプリ |
 | `%LOCALAPPDATA%\LatentStudio\` | 作り直せるキャッシュ（下の表）と、WebView2 のデータ（`EBWebView`）。画面の保存データ（接続先の URL、Styles）は WebView2 の localStorage にあり、ここに入る | アプリ、WebView2 |
-| output フォルダ | 生成画像。既定は `ドキュメント\LatentStudio\Output`。Images 画面の設定で変えられる | ComfyUI、アプリ |
+| output フォルダ | 生成画像（Images 画面で見るフォルダ）。既定は `ドキュメント\LatentStudio\Image` で、新しい画像はその中の `Output` に入る。Images 画面の設定で変えられる | ComfyUI、アプリ |
 | モデルフォルダ | モデル。既定は `ドキュメント\LatentStudio\Models`（ComfyUI の models フォルダの構成。既定のときはアプリが空のサブフォルダを作る）。アプリはモデルを読むだけで、書き込み・移動・削除はしない | 利用者（サブフォルダはアプリ） |
 | ごみ箱 | ギャラリーで削除した画像（ごみ箱へ移動する） | アプリ |
 | wslc の VM のディスク | コンテナのイメージとボリューム。Windows のどのファイルにあたるかは不明（WSL が管理する） | wslc |
@@ -68,7 +68,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | パス | 中身 |
 |---|---|
 | `Models\` | モデルフォルダの既定の場所（下の「モデルの置き場所」） |
-| `Output\` | 生成画像の既定の置き場所（下の「生成画像の置き場所」） |
+| `Image\` | 生成画像の既定の置き場所（Images 画面で見るフォルダ）。新しい画像は `Image\Output\` に入る。ほかのフォルダは Images 画面で作り、画像をドラッグして移せる（下の「生成画像の置き場所」） |
 | `Config\extra_model_paths.yaml` | ComfyUI に `/models` のサブフォルダを伝えるファイル（ComfyUI の起動のたびにアプリが書く） |
 | `wslc\Dockerfile` | コンテナのイメージのビルドに使う Dockerfile（セットアップのときにアプリが書く） |
 
@@ -81,6 +81,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `gallery\` | お気に入り（`favorites.json`）、ファイル名とフォルダの書式（`settings.json`） |
 | `models\` | モデル画面の設定（`settings.json`）、手入力の情報（`user.json`） |
 | `wildcards\*.txt` | ワイルドカードのファイル（`__名前__` → `名前.txt`） |
+| `.window-state.json` | ウィンドウの大きさ・位置・最大化（終了時に保存し、次の起動で戻す。tauri-plugin-window-state） |
 
 ### `%LOCALAPPDATA%\LatentStudio\` の中身（作り直せるもの）
 
@@ -135,8 +136,8 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 
 ## 生成画像の置き場所
 
-- output フォルダ：既定は `ドキュメント\LatentStudio\Output`。Images 画面の設定（歯車のボタン）の「Output folder」で、ピクチャやドキュメントなどほかのフォルダに変えられる（ドライブのルートは不可）。変えた後の新しい画像だけが新しいフォルダに入り、保存済みの画像は元のフォルダに残る（ギャラリーに出したいときは自分で移す）。お気に入りはフォルダ内のパスで覚えているので、同じ構成で移せば引き継がれる。
-- このアプリが起動した ComfyUI（wslc）：ComfyUI がコンテナ内の `/app/output/LatentStudio/<フォルダの書式（既定は日付）>/img_*.png` に保存する。これは Windows の output フォルダそのもの（ComfyUI の起動時にマウントする）。output フォルダを変えたときは ComfyUI の再起動が必要で、設定画面に「Restart ComfyUI」が出る（セットアップのやり直しは不要）。アプリはそのファイルに A1111 形式のパラメータを書き足し、設定したファイル名に変える（コピーは作らない）。
+- output フォルダ：既定は `ドキュメント\LatentStudio\Image`。Images 画面はこのフォルダとその中のフォルダを表示する。新しい画像の入るフォルダは Images 画面の設定の「Folder for new images」で決め、既定は `Output`（`Image\Output`）。`Output/{date}` にすると日付ごとのフォルダになる。Images 画面の設定（歯車のボタン）の「Output folder」で、ピクチャやドキュメントなどほかのフォルダに変えられる（ドライブのルートは不可）。変えた後の新しい画像だけが新しいフォルダに入り、保存済みの画像は元のフォルダに残る（ギャラリーに出したいときは自分で移す）。お気に入りはフォルダ内のパスで覚えているので、同じ構成で移せば引き継がれる。
+- このアプリが起動した ComfyUI（wslc）：ComfyUI がコンテナ内の `/app/output/<フォルダの書式（既定は Output）>/img_*.png` に保存する。これは Windows の output フォルダそのもの（ComfyUI の起動時にマウントする）。output フォルダを変えたときは ComfyUI の再起動が必要で、設定画面に「Restart ComfyUI」が出る（セットアップのやり直しは不要）。アプリはそのファイルに A1111 形式のパラメータを書き足し、設定したファイル名に変える（コピーは作らない）。
 - 別の ComfyUI に接続した場合：その ComfyUI の output と、このアプリの output フォルダの 2 か所に残る（アプリは ComfyUI から受け取った画像を自分の output フォルダに 1 回だけ書く）。
 - output フォルダにあるほかの画像（ComfyUI の画面で生成したものなど）もギャラリーに表示する。
 - i2i、ControlNet、IPAdapter の入力画像：ComfyUI の input にアップロードする（wslc ではボリューム内の `/app/input/latent-studio`。Windows のフォルダには出ない）。ギャラリーの画像を使うときは、アップロードせずに output のファイルを直接参照する。

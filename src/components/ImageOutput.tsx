@@ -1,5 +1,6 @@
 import type { GeneratedImage, GenerationProgress } from "../types";
 import { SAMPLERS } from "../defaults";
+import { ZoomImage } from "./ZoomImage";
 
 interface Props {
   outputs: GeneratedImage[];
@@ -7,27 +8,20 @@ interface Props {
   onSelect: (id: string) => void;
   progress: GenerationProgress | null;
   previewUrl: string | null;
-  fitToView: boolean;
-  gridView: boolean;
+  /** Right click on the image shown */
+  onImageMenu?: (image: GeneratedImage, e: React.MouseEvent) => void;
 }
 
-export function ImageOutput({ outputs, selectedId, onSelect, progress, previewUrl, fitToView, gridView }: Props) {
+export function ImageOutput({ outputs, selectedId, onSelect, progress, previewUrl, onImageMenu }: Props) {
   const selected = outputs.find((o) => o.id === selectedId) ?? outputs[0];
-  const showGrid = gridView && outputs.length > 1;
 
   return (
     <div className="image-output">
-      <div className={`image-stage ${fitToView ? "fit" : "actual"}`}>
+      <div className="image-stage fit">
         {progress && previewUrl ? (
           <img src={previewUrl} alt="Preview" className="live-preview" />
-        ) : showGrid ? (
-          <div className="image-grid">
-            {outputs.map((o) => (
-              <img key={o.id} src={o.url} alt="" onClick={() => onSelect(o.id)} />
-            ))}
-          </div>
         ) : selected ? (
-          <img src={selected.url} alt="Generated" />
+          <ZoomImage src={selected.url} alt="Generated" onContextMenu={(e) => onImageMenu?.(selected, e)} />
         ) : (
           !progress && <div className="empty-hint">Generated images appear here</div>
         )}
@@ -44,7 +38,7 @@ export function ImageOutput({ outputs, selectedId, onSelect, progress, previewUr
         )}
       </div>
 
-      {outputs.length > 1 && !showGrid && (
+      {outputs.length > 1 && (
         <div className="output-strip">
           {outputs.map((o) => (
             <img

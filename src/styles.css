@@ -73,16 +73,168 @@ button:disabled {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 380px minmax(420px, 0.9fr) minmax(360px, 1fr) 200px;
+  grid-template-columns: 30px 380px minmax(400px, 0.9fr) minmax(380px, 1fr) 200px;
   gap: 8px;
-  padding: 4px 8px 8px;
+  padding: 4px 8px 8px 4px;
 }
 
-.center-column {
+.workspace {
+  position: relative;
+}
+
+/* Files dragged over the Generate view */
+.file-drop-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: 8px;
+  background: rgba(20, 20, 20, 0.7);
+  color: var(--text);
+  font-size: 15px;
+  pointer-events: none;
+}
+
+/* Config and Prompt: one drop area for images whose parameters are used, on the workspace's columns */
+.params-area {
+  grid-column: span 2;
+  display: grid;
+  grid-template-columns: subgrid;
+  min-height: 0;
+  position: relative;
+}
+
+/* An image opened from the gallery, over the app */
+.viewer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.viewer {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #111;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+}
+
+.output-column {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
+}
+
+.output-panel {
+  flex: 1;
+}
+
+/* ---------- Project tabs (left edge of the Generate view) ---------- */
+
+.project-tabs {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-height: 0;
+  padding-top: 24px;
+}
+
+.project-tab-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.project-tab {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0 4px;
+  overflow: hidden;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.project-tab:hover {
+  background: #262626;
+}
+
+.project-tab.active {
+  background: #2c2c2c;
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* The text turned sideways, read from top to bottom; the name is cut when the tab gets short */
+.project-tab-text {
+  writing-mode: vertical-rl;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.project-tab .tab-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-tab .tab-kind {
+  flex: none;
+  padding: 4px 0;
+  border-radius: 3px;
+  background: #3a3a3a;
+  color: #bbb;
+  font-size: 10px;
+}
+
+.project-tabs .tab-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+}
+
+.project-tabs .tab-close:hover {
+  background: #444;
+}
+
+/* Many projects: smaller tabs without the type, and only the active tab keeps its close button */
+.project-tabs.compact .project-tab {
+  padding: 4px 0 2px;
+}
+
+.project-tabs.compact .tab-kind,
+.project-tabs.compact .project-tab:not(.active) .tab-close {
+  display: none;
+}
+
+.project-tabs > .menu-anchor {
+  display: flex;
+  justify-content: center;
+  flex: none;
 }
 
 .panel {
@@ -136,53 +288,6 @@ button:disabled {
   padding: 0 8px;
   background: var(--bg-title);
   border-bottom: 1px solid #111;
-}
-
-.tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.tab {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 8px 0 12px;
-  border-radius: 6px 6px 0 0;
-  font-size: 12px;
-  color: var(--text-muted);
-  cursor: pointer;
-  user-select: none;
-}
-
-.tab.active {
-  background: #2c2c2c;
-  color: var(--text);
-}
-
-.tab-kind {
-  font-size: 10px;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: #3a3a3a;
-  color: #bbb;
-}
-
-.tab-close {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-}
-
-.tab-close:hover {
-  background: #444;
 }
 
 .title-actions {
@@ -472,6 +577,28 @@ button:disabled {
   color: var(--text-muted);
 }
 
+/* A right-click menu at the mouse position */
+.context-menu {
+  position: fixed;
+  z-index: 100;
+  max-height: calc(100vh - 8px);
+}
+
+.menu-separator {
+  height: 1px;
+  margin: 4px 2px;
+  background: #444;
+}
+
+.menu-item.danger {
+  color: #fca5a5;
+}
+
+.menu-item:focus-visible {
+  outline: none;
+  background: #3a3a3a;
+}
+
 /* ---------- Config panel ---------- */
 
 .config-scroll {
@@ -495,15 +622,6 @@ button:disabled {
   grid-template-columns: 70px 1fr auto auto;
   align-items: center;
   gap: 8px;
-}
-
-.model-row + .model-row,
-.model-settings + .model-row {
-  margin-top: 8px;
-}
-
-.model-row:last-child {
-  grid-template-columns: 70px 1fr auto;
 }
 
 .model-settings {
@@ -829,19 +947,38 @@ button:disabled {
   height: 100%;
 }
 
-.image-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 6px;
-  width: 100%;
-  padding: 6px;
-  align-self: start;
+/* The generated image: fits the view, zooms in with the wheel */
+.zoom-view {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
 }
 
-.image-grid img {
+.zoom-view img {
   width: 100%;
-  cursor: pointer;
-  border-radius: 3px;
+  height: 100%;
+  object-fit: contain;
+  transform-origin: center;
+}
+
+.zoom-view.zoomed {
+  cursor: grab;
+}
+
+.zoom-view.zoomed:active {
+  cursor: grabbing;
+}
+
+.zoom-label {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(20, 20, 20, 0.8);
+  color: var(--text);
+  font-size: 12px;
 }
 
 .empty-hint {
@@ -944,6 +1081,8 @@ button:disabled {
 }
 
 .gallery-item {
+  /* Without this the items shrink to fit the list and the images get cut */
+  flex: none;
   position: relative;
   border-radius: var(--radius);
   background: #2b2b2b;
@@ -1457,7 +1596,6 @@ button.backend-pill {
   color: var(--text);
 }
 
-.tabs[hidden],
 .workspace[hidden] {
   display: none !important;
 }
@@ -1515,6 +1653,44 @@ button.backend-pill {
 .kind-item .count {
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.sidebar-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 26px;
+  margin-top: 8px;
+  padding: 0 4px 0 10px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.folder-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A folder that images are dragged over */
+.kind-item.drop-target {
+  background: #3a3a3a;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* Moving over the name and count would end the drag over the folder */
+.folder-item * {
+  pointer-events: none;
+}
+
+.new-folder-input {
+  margin: 2px 0;
 }
 
 .models-folder {

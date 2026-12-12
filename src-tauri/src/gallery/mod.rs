@@ -46,6 +46,8 @@ pub struct GalleryImage {
 #[serde(rename_all = "camelCase")]
 pub struct GalleryList {
     pub dir: String,
+    /// Folders below the output folder (`/` separated), including empty ones; hidden folders are skipped
+    pub folders: Vec<String>,
     /// Newest first
     pub images: Vec<GalleryImage>,
 }
@@ -126,8 +128,8 @@ fn relative_name(path: &Path) -> String {
     path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
-/// Files under `dir`, skipping hidden entries
-fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf, std::fs::Metadata)>) {
+/// Files under `dir`, skipping hidden entries; the folders go to `folders`
+fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf, std::fs::Metadata)>, folders: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         if entry.file_name().to_string_lossy().starts_with('.') {
@@ -136,7 +138,10 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf, std::fs::Metada
         let path = entry.path();
         let Ok(metadata) = entry.metadata() else { continue };
         if metadata.is_dir() {
-            walk(&path, base, out);
+            if let Ok(rel) = path.strip_prefix(base) {
+                folders.push(relative_name(rel));
+            }
+            walk(&path, base, out, folders);
         } else if metadata.is_file() && is_image(&path) {
             if let Ok(rel) = path.strip_prefix(base) {
                 out.push((relative_name(rel), path.clone(), metadata));
@@ -153,9 +158,9 @@ fn thumb_key(path: &str, size: u64, modified: i64) -> String {
 /// Variables of the file name format; the frontend fills them in
 pub const NAME_VARIABLES: [&str; 8] = ["seed", "model_hash", "date", "time", "prompt", "model", "width", "height"];
 pub const DEFAULT_NAME_FORMAT: &str = "{date}_{time}_{seed}";
-/// Variables of the folder format (below `LatentStudio/`)
+/// Variables of the folder format (folders below the output folder)
 pub const FOLDER_VARIABLES: [&str; 4] = ["date", "year", "month", "day"];
-pub const DEFAULT_FOLDER_FORMAT: &str = "{date}";
+pub const DEFAULT_FOLDER_FORMAT: &str = "Output";
 const MAX_STEM_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,7 +168,7 @@ const MAX_STEM_CHARS: usize = 120;
 pub struct GallerySettings {
     /// Name of saved images without the extension, e.g. `{date}_{time}_{seed}`
     pub file_name_format: String,
-    /// Folders below `LatentStudio/`, `/` separated, e.g. `{date}` or `{year}/{month}`
+    /// Folders below the output folder for new images, `/` separated, e.g. `Output` or `Output/{date}`
     pub folder_format: String,
 }
 
@@ -384,8 +389,10 @@ impl Gallery {
 
     pub fn list(&self) -> GalleryList {
         let mut files = Vec::new();
+        let mut folders = Vec::new();
         let output = self.output();
-        walk(&output, &output, &mut files);
+        walk(&output, &output, &mut files, &mut folders);
+        folders.sort();
         let mut images = self.with_index(|index| {
             let mut changed = false;
             let mut images = Vec::with_capacity(files.len());
@@ -404,7 +411,7 @@ impl Gallery {
         });
         self.prune_thumbnails(&images);
         images.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.path.cmp(&a.path)));
-        GalleryList { dir: output.to_string_lossy().into_owned(), images }
+        GalleryList { dir: output.to_string_lossy().into_owned(), folders, images }
     }
 
     fn prune_thumbnails(&self, images: &[GalleryImage]) {
@@ -425,6 +432,15 @@ impl Gallery {
             return Err(format!("No such image: {rel}"));
         }
         Ok(path)
+    }
+
+    /// Copies an image of the output folder to `dest` (a path the user chose), unchanged
+    pub fn export(&self, rel: &str, dest: &Path) -> Result<(), String> {
+        let source = self.resolve(rel)?;
+        if source == dest {
+            return Ok(());
+        }
+        std::fs::copy(&source, dest).map(|_| ()).map_err(|e| format!("Cannot save to {}: {e}", dest.display()))
     }
 
     pub fn thumbnail(&self, rel: &str) -> Result<String, String> {
@@ -585,6 +601,72 @@ impl Gallery {
             }
             self.save_favorites(set)
         })
+    }
+
+    /// Creates a folder below the output folder (`/` separated). Returns its relative path.
+    pub fn create_folder(&self, rel: &str) -> Result<String, String> {
+        let rel = checked_relative(rel.trim())?;
+        let path = self.output().join(&rel);
+        if path.exists() {
+            return Err(format!("{} already exists", relative_name(&rel)));
+        }
+        std::fs::create_dir_all(&path).map_err(|e| format!("Cannot create {}: {e}", relative_name(&rel)))?;
+        Ok(relative_name(&rel))
+    }
+
+    /// Moves images to a folder below the output folder (`""`: the output folder itself), keeping their names;
+    /// a name that is taken gets `-1`, ... Favorites move with the images. Returns the moved images.
+    pub fn move_to(&self, paths: &[String], folder: &str) -> Result<Vec<GalleryImage>, String> {
+        let output = self.output();
+        let dir = if folder.trim().is_empty() { output.clone() } else { output.join(checked_relative(folder)?) };
+        if !dir.is_dir() {
+            return Err(format!("No such folder: {folder}"));
+        }
+        let mut moved = Vec::new();
+        let mut errors = Vec::new();
+        for rel in paths {
+            let source = self.resolve(rel)?;
+            if source.parent() == Some(dir.as_path()) {
+                continue;
+            }
+            let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = source.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let target = (0..)
+                .map(|n| dir.join(if n == 0 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") }))
+                .find(|p| !p.exists())
+                .expect("a free name");
+            // Inside one folder tree a rename is enough; copy and delete when the folder is on another drive
+            let result = std::fs::rename(&source, &target).or_else(|_| {
+                std::fs::copy(&source, &target).and_then(|_| std::fs::remove_file(&source))
+            });
+            match result {
+                Ok(()) => moved.push((relative_name(&checked_relative(rel)?), target)),
+                Err(e) => errors.push(format!("{rel}: {e}")),
+            }
+        }
+        let images = self.with_index(|index| {
+            let mut images = Vec::new();
+            for (old_rel, target) in &moved {
+                index.entries.remove(old_rel);
+                let Ok(rel) = target.strip_prefix(&output) else { continue };
+                let new_rel = relative_name(rel);
+                self.with_favorites(|set| {
+                    if set.remove(old_rel) {
+                        set.insert(new_rel.clone());
+                        let _ = self.save_favorites(set);
+                    }
+                });
+                if let Ok(metadata) = std::fs::metadata(target) {
+                    images.push(self.image(index, &new_rel, target, &metadata).0);
+                }
+            }
+            self.save_index(index);
+            images
+        });
+        if !errors.is_empty() && images.is_empty() {
+            return Err(format!("Could not move: {}", errors.join("; ")));
+        }
+        Ok(images)
     }
 
     /// Renames an image in its folder (the extension stays). A name that is taken gets `-1`, ...
@@ -766,6 +848,59 @@ pub async fn gallery_store(
     blocking(&gallery, move |g| g.store(&subfolder, &filename, name.as_deref(), &image, parameters.as_deref())).await?
 }
 
+/// Moves images to a folder below the output folder (`""`: the output folder itself)
+#[tauri::command]
+pub async fn gallery_move(
+    gallery: State<'_, GalleryHandle>,
+    paths: Vec<String>,
+    folder: String,
+) -> Result<Vec<GalleryImage>, String> {
+    blocking(&gallery, move |g| g.move_to(&paths, &folder)).await?
+}
+
+#[tauri::command]
+pub async fn gallery_create_folder(gallery: State<'_, GalleryHandle>, path: String) -> Result<String, String> {
+    blocking(&gallery, move |g| g.create_folder(&path)).await?
+}
+
+/// The parameters of an image file dropped on the window (its bytes are the request body)
+#[tauri::command]
+pub async fn image_metadata(request: tauri::ipc::Request<'_>) -> Result<meta::ImageMeta, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the image bytes".into());
+    };
+    let bytes = bytes.clone();
+    tokio::task::spawn_blocking(move || meta::read_bytes(&bytes)).await.map_err(|e| e.to_string())?
+}
+
+/// Saves a copy of an image of the output folder where the user chose (the file is copied unchanged)
+#[tauri::command]
+pub async fn gallery_export(gallery: State<'_, GalleryHandle>, path: String, dest: String) -> Result<(), String> {
+    blocking(&gallery, move |g| g.export(&path, Path::new(&dest))).await?
+}
+
+/// Saves an image that is not in the output folder (this session only). The bytes are the request body and
+/// the header `x-dest` (percent-encoded) is the path the user chose in the save dialog.
+#[tauri::command]
+pub async fn gallery_export_bytes(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the image bytes".into());
+    };
+    let dest = request
+        .headers()
+        .get("x-dest")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode)
+        .filter(|d| !d.is_empty())
+        .ok_or("Missing x-dest")?;
+    let bytes = bytes.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::write(&dest, bytes).map_err(|e| format!("Cannot save to {dest}: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn gallery_settings(gallery: State<'_, GalleryHandle>) -> GallerySettings {
     gallery.0.settings()
@@ -805,6 +940,46 @@ mod tests {
         let gallery = Gallery::new(dir.path().join("output"), dir.path().join("cache"), dir.path().join("data"));
         std::fs::create_dir_all(dir.path().join("output")).unwrap();
         (dir, gallery)
+    }
+
+    #[test]
+    fn moves_images_to_folders() {
+        let (dir, gallery) = setup();
+        let out = dir.path().join("output");
+        std::fs::create_dir_all(out.join("Output")).unwrap();
+        std::fs::write(out.join("Output/a.png"), png_with_text(2, 2, &[])).unwrap();
+        std::fs::write(out.join("Output/b.png"), png_with_text(3, 3, &[])).unwrap();
+        gallery.set_favorite(&["Output/a.png".into()], true).unwrap();
+        assert_eq!(gallery.create_folder("Keep").unwrap(), "Keep");
+        assert!(gallery.create_folder("Keep").is_err());
+        assert!(gallery.create_folder("../x").is_err());
+        std::fs::write(out.join("Keep/a.png"), png_with_text(1, 1, &[])).unwrap();
+
+        let moved = gallery.move_to(&["Output/a.png".into(), "Output/b.png".into()], "Keep").unwrap();
+        let paths: Vec<_> = moved.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, ["Keep/a-1.png", "Keep/b.png"]);
+        assert!(moved[0].favorite);
+        assert!(!out.join("Output/a.png").exists());
+        let list = gallery.list();
+        assert_eq!(list.folders, ["Keep", "Output"]);
+        assert_eq!(list.images.len(), 3);
+        // To the output folder itself, and refusals
+        assert_eq!(gallery.move_to(&["Keep/b.png".into()], "").unwrap()[0].path, "b.png");
+        assert!(gallery.move_to(&["b.png".into()], "Missing").is_err());
+        assert!(gallery.move_to(&["b.png".into()], "../x").is_err());
+    }
+
+    #[test]
+    fn exports_a_copy() {
+        let (dir, gallery) = setup();
+        let out = dir.path().join("output");
+        let bytes = png_with_text(2, 2, &[("parameters", "a cat")]);
+        std::fs::write(out.join("img.png"), &bytes).unwrap();
+        let dest = dir.path().join("saved.png");
+        gallery.export("img.png", &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        assert!(gallery.export("../saved.png", &dir.path().join("x.png")).is_err());
+        assert!(gallery.export("missing.png", &dir.path().join("x.png")).is_err());
     }
 
     #[test]

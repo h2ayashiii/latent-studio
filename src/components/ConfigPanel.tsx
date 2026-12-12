@@ -8,7 +8,6 @@ import {
   REPEATABLE_ADDONS,
   SIZE_PRESETS,
   STEP_MODULE_LABELS,
-  WORKFLOWS,
 } from "../defaults";
 import { ensureOption, type OptionLists } from "../lib/optionLists";
 import { OPTIONAL_NODES, type OptionalNode } from "../lib/comfy/nodes";
@@ -83,11 +82,6 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
           </FieldRow>
         </div>
       )}
-      <div className="model-row">
-        <label>Workflow</label>
-        <Select value={params.workflow} options={WORKFLOWS} onChange={(workflow) => onChange({ workflow })} />
-        <IconButton icon="wand" title="Apply recommended settings for the model (planned)" disabled />
-      </div>
     </Card>
   );
 }
@@ -590,7 +584,7 @@ function SeedCard({ params, onChange }: Pick<Props, "params" | "onChange">) {
           checked={params.randomizeSeed}
           onChange={(e) => onChange({ randomizeSeed: e.target.checked })}
         />
-        Randomize after each generation
+        Randomize for each generation
       </label>
     </Card>
   );

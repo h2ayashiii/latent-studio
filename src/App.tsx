@@ -5,26 +5,33 @@ import { ConnectionDialog } from "./components/ConnectionDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { CloseDialog } from "./components/CloseDialog";
 import { Panel } from "./components/Controls";
-import { Gallery } from "./components/Gallery";
+import { Gallery, GALLERY_DRAG_TYPE } from "./components/Gallery";
+import { ImageViewer } from "./components/ImageViewer";
 import { GenerateBar } from "./components/GenerateBar";
 import { ModelBrowser, type ModelUse } from "./components/ModelBrowser";
 import { ImageOutput } from "./components/ImageOutput";
 import { PromptPanel } from "./components/PromptPanel";
+import { ProjectTabs } from "./components/ProjectTabs";
 import { ImageBrowser } from "./components/ImageBrowser";
 import { HelpDialog } from "./components/HelpDialog";
 import { QueueDialog } from "./components/QueueDialog";
 import { TitleBar, type View } from "./components/TitleBar";
 import { Toasts, type Toast } from "./components/Toasts";
-import { createProject, newId, randomSeed } from "./defaults";
+import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
+import { imageMenuItems } from "./components/imageMenu";
+import { createProject, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { generateSimulated, generateWithComfy, type StoredImage } from "./lib/generation";
 import { useBackend } from "./lib/backend";
 import {
   a1111Parameters,
   filenamePrefix,
+  formatFolder,
   formatFileName,
-  generatedFromItem,
   inputImageFromItem,
+  itemFromFile,
+  itemFromGenerated,
+  type GalleryFile,
   useGallery,
   type GalleryItem,
 } from "./lib/gallery";
@@ -44,9 +51,6 @@ export function App() {
   const [activeId, setActiveId] = useState(() => projects[0].id);
   const [progress, setProgress] = useState<GenerationProgress | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [fitToView, setFitToView] = useState(true);
-  const [repeat, setRepeat] = useState(false);
-  const [gridView, setGridView] = useState(false);
   const [showConnection, setShowConnection] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -56,9 +60,12 @@ export function App() {
   const [view, setView] = useState<View>("generate");
   const [kindRequest, setKindRequest] = useState<{ kind: string | null; at: number }>({ kind: null, at: 0 });
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [viewing, setViewing] = useState<GalleryItem | null>(null);
+  const closeViewer = useCallback(() => setViewing(null), []);
+  const [dropOver, setDropOver] = useState(false);
+  const fileOverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const abortRef = useRef<AbortController | null>(null);
-  const repeatRef = useRef(repeat);
-  repeatRef.current = repeat;
   const projectCounter = useRef(1);
 
   const comfy = useComfy();
@@ -218,78 +225,87 @@ export function App() {
     return hash;
   };
 
-  const generate = async () => {
+  /**
+   * Generates with the active project's settings. With `allSteps`, once more with every step of the Steps list
+   * turned on (the project's settings are not changed), reusing the seed of the image shown in Image Output.
+   */
+  const generate = async (options: { allSteps?: boolean } = {}) => {
     const project = active;
     const connection = comfy.state.connection;
     const controller = new AbortController();
     abortRef.current = controller;
     let params = project.params;
-    // While repeating, show each warning once
+    if (options.allSteps) {
+      const shown = project.outputs.find((o) => o.id === project.selectedOutputId) ?? project.outputs[0];
+      params = {
+        ...params,
+        modules: params.modules.map((m) => ({ ...m, enabled: true })),
+        ...(shown ? { seed: shown.seed, randomizeSeed: false } : {}),
+      };
+    }
     const shownWarnings = new Set<string>();
 
     try {
-      do {
-        // A new seed when Generate is pressed (and for each repeat), so the seed shown is the one being used
-        if (params.randomizeSeed) {
-          const seed = randomSeed();
-          params = { ...params, seed };
-          updateProject(project.id, (p) => ({ ...p, params: { ...p.params, seed } }));
-        }
-        const callbacks = {
-          signal: controller.signal,
-          onProgress: (current: number, total: number, label: string) =>
-            setProgress({ projectId: project.id, current, total, label }),
-          onPreview: setPreviewUrl,
-          onWarning: (message: string) => {
-            if (shownWarnings.has(message)) return;
-            shownWarnings.add(message);
-            notify("warning", message);
-          },
-        };
-        setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
-        const format = gallery.settings.fileNameFormat;
-        let hash: string | null = null;
-        if (connection && gallery.available) {
-          // The file name may need the hash; the A1111 parameters use it only when it is known
-          const needed = format.includes("{model_hash}");
-          hash = await modelHash(params.model, needed).catch(() => null);
-          if (hash === null && needed) notify("warning", "The model's hash is not known; the file name uses \"unknown\"");
-        }
-        const store = (ref: ImageRef, data: Uint8Array, image: StoredImage) =>
-          gallery.store(
-            ref,
-            data,
-            formatFileName(format, {
-              seed: image.seed,
-              modelHash: hash,
-              date: new Date(),
-              prompt: image.prompts.prompt,
-              model: image.params.model,
-              width: image.width,
-              height: image.height,
-            }),
-            a1111Parameters(project.kind, image.params, image.prompts, hash),
-          );
-        const produced = connection
-          ? await generateWithComfy(
-              connection,
-              project.kind,
-              params,
-              {
-                ...callbacks,
-                store: gallery.available ? store : undefined,
-                outputIsGallery: ownComfy,
-                filenamePrefix: filenamePrefix(new Date(), gallery.settings.folderFormat),
-              },
-              comfy.state.options,
-            )
-          : await generateSimulated(project.kind, params, callbacks);
-        setPreviewUrl(null);
-        if (controller.signal.aborted || produced.length === 0) break;
-
+      // A new seed when Generate is pressed, so the seed shown is the one being used
+      if (params.randomizeSeed) {
+        const seed = randomSeed();
+        params = { ...params, seed };
+        updateProject(project.id, (p) => ({ ...p, params: { ...p.params, seed } }));
+      }
+      const callbacks = {
+        signal: controller.signal,
+        onProgress: (current: number, total: number, label: string) =>
+          setProgress({ projectId: project.id, current, total, label }),
+        onPreview: setPreviewUrl,
+        onWarning: (message: string) => {
+          if (shownWarnings.has(message)) return;
+          shownWarnings.add(message);
+          notify("warning", message);
+        },
+      };
+      setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
+      const format = gallery.settings.fileNameFormat;
+      let hash: string | null = null;
+      if (connection && gallery.available) {
+        // The file name may need the hash; the A1111 parameters use it only when it is known
+        const needed = format.includes("{model_hash}");
+        hash = await modelHash(params.model, needed).catch(() => null);
+        if (hash === null && needed) notify("warning", "The model's hash is not known; the file name uses \"unknown\"");
+      }
+      const store = (ref: ImageRef, data: Uint8Array, image: StoredImage) =>
+        gallery.store(
+          ref,
+          data,
+          formatFileName(format, {
+            seed: image.seed,
+            modelHash: hash,
+            date: new Date(),
+            prompt: image.prompts.prompt,
+            model: image.params.model,
+            width: image.width,
+            height: image.height,
+          }),
+          a1111Parameters(project.kind, image.params, image.prompts, hash),
+        );
+      const produced = connection
+        ? await generateWithComfy(
+            connection,
+            project.kind,
+            params,
+            {
+              ...callbacks,
+              store: gallery.available ? store : undefined,
+              outputIsGallery: ownComfy,
+              filenamePrefix: filenamePrefix(new Date(), gallery.settings.folderFormat),
+            },
+            comfy.state.options,
+          )
+        : await generateSimulated(project.kind, params, callbacks);
+      setPreviewUrl(null);
+      if (!controller.signal.aborted && produced.length > 0) {
         updateProject(project.id, (p) => ({ ...p, outputs: produced, selectedOutputId: produced[0].id }));
         gallery.addSession(produced.filter((image) => !image.galleryPath));
-      } while (repeatRef.current && !controller.signal.aborted);
+      }
     } catch (e) {
       if (!(e instanceof GenerationCancelledError)) notify("error", e instanceof Error ? e.message : String(e));
     } finally {
@@ -338,17 +354,6 @@ export function App() {
     } else {
       addProject("imageToImage", { ...(item.params ?? { ...active.params, ...item.recalled }), inputImage, denoise: 0.7 });
     }
-    setView("generate");
-  };
-
-  const openFromGallery = (item: GalleryItem) => {
-    const image = generatedFromItem(item, active.params);
-    updateProject(active.id, (p) => {
-      const existing = p.outputs.find((o) => o.id === image.id || (item.path && o.galleryPath === item.path));
-      return existing
-        ? { ...p, selectedOutputId: existing.id }
-        : { ...p, outputs: [image], selectedOutputId: image.id };
-    });
     setView("generate");
   };
 
@@ -412,14 +417,90 @@ export function App() {
     }
   };
 
+  /** An image file dropped on the Generate view: its parameters go into the active project */
+  const applyDroppedImage = async (file: File) => {
+    if (!/\.(png|jpe?g|webp)$/i.test(file.name) && !/^image\/(png|jpeg|webp)$/.test(file.type)) {
+      notify("warning", `${file.name} is not a PNG, JPEG or WebP image`);
+      return;
+    }
+    if (!isTauri()) {
+      notify("warning", "Reading the parameters of a file needs the desktop app");
+      return;
+    }
+    try {
+      type Meta = Omit<GalleryFile, "path" | "file" | "size" | "modified">;
+      const meta = await invoke<Meta>("image_metadata", new Uint8Array(await file.arrayBuffer()));
+      const item = itemFromFile({ ...meta, path: file.name, file: "", size: file.size, modified: file.lastModified });
+      if (!item.params && !item.recalled) {
+        notify("warning", `${file.name} has no parameters that the app can read`);
+        return;
+      }
+      useParameters(item);
+      if (item.params) notify("info", `Applied the parameters of ${file.name}`);
+    } catch (e) {
+      notify("error", `Could not read ${file.name}: ${String(e)}`);
+    }
+  };
+  /**
+   * Drops on Config and Prompt: an image file, or an image dragged from the Gallery panel, gives its parameters to
+   * the project. The hint shows while something is dragged over them (not over an image drop area such as
+   * Input Image, which takes the image itself); dragover repeats while dragging, so the hint goes when it stops.
+   */
+  const paramsDropProps = {
+    onDragOver: (e: React.DragEvent) => {
+      const types = e.dataTransfer.types;
+      if (!types.includes("Files") && !types.includes(GALLERY_DRAG_TYPE)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      setDropOver(true);
+      clearTimeout(fileOverTimer.current);
+      fileOverTimer.current = setTimeout(() => setDropOver(false), 200);
+    },
+    onDrop: (e: React.DragEvent) => {
+      const id = e.dataTransfer.getData(GALLERY_DRAG_TYPE);
+      const file = e.dataTransfer.files[0];
+      if (!id && !file) return;
+      e.preventDefault();
+      clearTimeout(fileOverTimer.current);
+      setDropOver(false);
+      if (id) {
+        const item = gallery.items.find((i) => i.id === id);
+        if (item) useParameters(item);
+      } else {
+        void applyDroppedImage(file);
+      }
+    },
+  };
+
+  /** Right-click menus of the Gallery panel and the Image Output panel */
+  const openImageMenu = (item: GalleryItem, e: React.MouseEvent, inGallery: boolean) => {
+    e.preventDefault();
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: imageMenuItems(item, {
+        notify,
+        onOpen: inGallery ? setViewing : undefined,
+        onUseParameters: useParameters,
+        onSendToImageToImage: sendToImageToImage,
+        onDelete: inGallery ? deleteImages : undefined,
+      }),
+    });
+  };
+
+  /** The Gallery panel shows the folder new images go to (Output) and this session's unsaved images */
+  const outputTop = formatFolder(gallery.settings.folderFormat, new Date()).split("/")[0];
+  const outputItems = useMemo(
+    () => gallery.items.filter((i) => !i.path || i.path.startsWith(`${outputTop}/`)),
+    [gallery.items, outputTop],
+  );
+
   const activeProgress = progress?.projectId === active.id ? progress : null;
   const connected = comfy.state.status === "connected";
 
   return (
     <div className="app">
       <TitleBar
-        projects={projects}
-        activeId={active.id}
         comfy={comfy.state}
         backend={backend.info?.status ?? null}
         view={view}
@@ -428,9 +509,6 @@ export function App() {
         onStartBackend={startBackend}
         onStopBackend={stopBackend}
         onOpenSettings={() => setShowSettings(true)}
-        onSelect={setActiveId}
-        onClose={closeProject}
-        onAdd={(kind) => addProject(kind)}
         onOpenConnection={() => setShowConnection(true)}
         onConnectToggle={() => (connected ? comfy.disconnect() : void comfy.connect(comfy.state.url))}
         onRefreshModels={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
@@ -452,7 +530,7 @@ export function App() {
         <main className="workspace models-workspace">
           <ImageBrowser
             gallery={gallery}
-            onOpen={openFromGallery}
+            onOpen={setViewing}
             onUseParameters={useParameters}
             onSendToImageToImage={sendToImageToImage}
             onDelete={deleteImages}
@@ -463,50 +541,68 @@ export function App() {
         </main>
       )}
       <main className="workspace" hidden={view !== "generate"}>
-        <ConfigPanel
-          kind={active.kind}
-          params={active.params}
-          lists={lists}
-          onChange={updateParams}
-          onSearchModels={() => openModels("checkpoints")}
+        <ProjectTabs
+          projects={projects}
+          activeId={active.id}
+          onSelect={setActiveId}
+          onClose={closeProject}
+          onAdd={(kind) => addProject(kind)}
         />
-        <div className="center-column">
+        <div className="params-area" {...paramsDropProps}>
+          <ConfigPanel
+            kind={active.kind}
+            params={active.params}
+            lists={lists}
+            onChange={updateParams}
+            onSearchModels={() => openModels("checkpoints")}
+          />
           <Panel title="Prompt" className="prompt-panel">
             <PromptPanel params={active.params} onChange={updateParams} sources={comfy.state.options} />
+          </Panel>
+          {dropOver && <div className="file-drop-hint">Drop an image to use its parameters in this project</div>}
+        </div>
+        <div className="output-column">
+          <Panel title="Image Output" className="output-panel">
+            <ImageOutput
+              outputs={active.outputs}
+              selectedId={active.selectedOutputId}
+              onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
+              progress={activeProgress}
+              previewUrl={activeProgress ? previewUrl : null}
+              onImageMenu={(image, e) =>
+                openImageMenu(
+                  gallery.items.find((i) => image.galleryPath && i.path === image.galleryPath) ?? itemFromGenerated(image),
+                  e,
+                  false,
+                )
+              }
+            />
           </Panel>
           <Panel title="Generate" className="generate-panel">
             <GenerateBar
               progress={progress}
-              fitToView={fitToView}
-              repeat={repeat}
-              gridView={gridView}
               onGenerate={() => void generate()}
+              onGenerateAllSteps={active.params.modules.length > 0 ? () => void generate({ allSteps: true }) : undefined}
+              allStepsTitle={
+                active.params.modules.length === 0
+                  ? "Generate with every step on: add steps under Config > Steps first"
+                  : `Generate once with every step on (${active.params.modules
+                      .map((m) => STEP_MODULE_LABELS[m.type])
+                      .join(", ")})${active.outputs.length ? ", with the seed of the image shown" : ""}. The settings are not changed.`
+              }
               onCancel={() => abortRef.current?.abort()}
-              onToggleFit={() => setFitToView((v) => !v)}
-              onToggleRepeat={() => setRepeat((v) => !v)}
-              onToggleGrid={() => setGridView((v) => !v)}
             />
           </Panel>
         </div>
-        <Panel title="Image Output" className="output-panel">
-          <ImageOutput
-            outputs={active.outputs}
-            selectedId={active.selectedOutputId}
-            onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
-            progress={activeProgress}
-            previewUrl={activeProgress ? previewUrl : null}
-            fitToView={fitToView}
-            gridView={gridView}
-          />
-        </Panel>
         <Panel title="Gallery" className="gallery-panel">
           <Gallery
-            items={gallery.items}
-            onOpen={openFromGallery}
+            items={outputItems}
+            onOpen={setViewing}
             onUseParameters={useParameters}
             onSendToImageToImage={sendToImageToImage}
             onDelete={(item) => deleteImages([item])}
             onBrowse={() => setView("images")}
+            onItemMenu={(item, e) => openImageMenu(item, e, true)}
           />
         </Panel>
       </main>
@@ -542,6 +638,8 @@ export function App() {
         <QueueDialog client={comfy.state.connection?.client ?? null} onClose={() => setShowQueue(false)} notify={notify} />
       )}
       {showHelp && <HelpDialog onClose={() => setShowHelp(false)} />}
+      {viewing && <ImageViewer item={viewing} onClose={closeViewer} />}
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
     </div>
   );
