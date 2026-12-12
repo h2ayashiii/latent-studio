@@ -92,10 +92,13 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | ボリューム `latent-studio-app` | `/app` | ComfyUI のソース、`custom_nodes`、`input`（アップロードした入力画像）、`user` |
 | ボリューム `latent-studio-venv-<タグ>-<cu130 など>` | `/venv` | Python の venv（PyTorch、ComfyUI とカスタムノードの依存） |
 | ボリューム `latent-studio-cache` | `/root/.cache` | カスタムノードがダウンロードするファイル（Hugging Face のキャッシュなど） |
-| ボリューム `latent-studio-pipcache` | `/pipcache` | セットアップ中の pip のキャッシュ。セットアップが終わると削除 |
+| ボリューム `latent-studio-pipcache` | `/pipcache` | セットアップ中の pip と uv のキャッシュ。セットアップが終わると（失敗・中止でも）削除 |
 | コンテナ `latent-studio-comfyui` | | 起動中だけ存在する（`--rm` で起動するので、停止すると消える） |
+| コンテナ `latent-studio-setup` | | セットアップ中だけ存在する |
 
 - ComfyUI のソースは Windows のフォルダには置かない。
+- 土台のイメージ `nvidia/cuda:13.0.0-base-ubuntu24.04` はビルドのときに取得し、セットアップの成功後にタグを外す（レイヤーは上のイメージが使うので残る）。セットアップの後にはビルドのキャッシュも消す。
+- セットアップが失敗・中止したときは、新しく作り始めた venv のボリュームも消す（インストール済みの venv とイメージは残す）。
 - バックエンドの画面（タイトルバーの歯車）の「Uninstall…」で、上のイメージとボリュームを消す（Windows 側の設定、モデル、生成画像は残る）。
 
 ## モデルの置き場所

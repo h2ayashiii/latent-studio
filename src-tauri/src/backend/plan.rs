@@ -26,7 +26,7 @@ pub const COMFYUI_REPOSITORY: &str = "https://github.com/Comfy-Org/ComfyUI";
 /// Port ComfyUI listens on inside the container
 pub const CONTAINER_PORT: u16 = 8188;
 
-const BASE_IMAGE: &str = "nvidia/cuda:13.0.0-base-ubuntu24.04";
+pub const BASE_IMAGE: &str = "nvidia/cuda:13.0.0-base-ubuntu24.04";
 
 /// Python and build tools. The ComfyUI source and the venv are in volumes, not in the image.
 pub fn dockerfile() -> String {
@@ -113,6 +113,9 @@ echo "$CUSTOM_NODES" | while read -r name url commit; do
     /venv/bin/python -m pip install -r "$dir/requirements.txt"
   fi
 done
+echo "== Cleaning up caches"
+# pip and uv write to /pipcache (removed after setup); this catches tools that ignore those settings
+rm -rf /root/.cache/pip /root/.cache/uv
 echo "== Done"
 "#;
 
@@ -149,6 +152,7 @@ pub fn setup_args(settings: &BackendSettings, tag: &str) -> Vec<String> {
     args.extend(mount(PIP_CACHE_VOLUME, "/pipcache"));
     for (key, value) in [
         ("PIP_CACHE_DIR", "/pipcache"),
+        ("UV_CACHE_DIR", "/pipcache/uv"),
         ("PIP_DISABLE_PIP_VERSION_CHECK", "1"),
         ("COMFYUI_VERSION", settings.comfyui_version.as_str()),
         ("COMFYUI_REPOSITORY", COMFYUI_REPOSITORY),
@@ -353,8 +357,25 @@ pub fn cleanup_after_setup(tag: &str, replaced: Option<(&str, &str)>) -> Vec<Vec
             commands.push(vec!["image".into(), "rm".into(), image_ref(old_tag)]);
         }
     }
+    // The base image is only needed to build. Our image shares its layers, so this frees nothing now,
+    // but an old base does not stay behind once the Dockerfile moves to another one.
+    commands.push(vec!["image".into(), "rm".into(), BASE_IMAGE.into()]);
     commands.push(vec!["image".into(), "prune".into(), "-f".into(), "--filter".into(), format!("label={IMAGE_LABEL}")]);
     commands.push(vec!["builder".into(), "prune".into(), "-f".into()]);
+    commands
+}
+
+/// Commands after a failed or cancelled setup: the setup container, the pip download cache, and the venv
+/// when it was a new one (not the venv of the installed backend, which still runs). The image is kept:
+/// building it again is the slow part of a retry that downloads little.
+pub fn cleanup_after_failed_setup(new_venv: &str, installed_venv: Option<&str>) -> Vec<Vec<String>> {
+    let mut commands: Vec<Vec<String>> = vec![
+        vec!["rm".into(), "-f".into(), SETUP_CONTAINER.into()],
+        vec!["volume".into(), "rm".into(), PIP_CACHE_VOLUME.into()],
+    ];
+    if installed_venv != Some(new_venv) {
+        commands.push(vec!["volume".into(), "rm".into(), new_venv.into()]);
+    }
     commands
 }
 
@@ -490,7 +511,19 @@ mod tests {
         assert!(commands.contains(&"volume rm latent-studio-venv-old-cu130".to_string()));
         assert!(commands.contains(&"image rm latent-studio-comfyui:old".to_string()));
         assert!(commands.contains(&"image prune -f --filter label=latent-studio=comfyui".to_string()));
+        assert!(commands.contains(&format!("image rm {BASE_IMAGE}")));
         let same: Vec<String> = cleanup_after_setup("new", None).iter().map(|c| joined(c)).collect();
-        assert!(!same.iter().any(|c| c.starts_with("image rm")));
+        assert!(!same.iter().any(|c| c.starts_with("image rm latent-studio")));
+    }
+
+    #[test]
+    fn failed_setup_removes_only_a_new_venv() {
+        let new: Vec<String> = cleanup_after_failed_setup("venv-b", Some("venv-a")).iter().map(|c| joined(c)).collect();
+        assert_eq!(new, ["rm -f latent-studio-setup", "volume rm latent-studio-pipcache", "volume rm venv-b"]);
+        let first: Vec<String> = cleanup_after_failed_setup("venv-b", None).iter().map(|c| joined(c)).collect();
+        assert!(first.contains(&"volume rm venv-b".to_string()));
+        let installed: Vec<String> =
+            cleanup_after_failed_setup("venv-a", Some("venv-a")).iter().map(|c| joined(c)).collect();
+        assert!(!installed.iter().any(|c| c.contains("venv-a")));
     }
 }

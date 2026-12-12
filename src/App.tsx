@@ -220,6 +220,12 @@ export function App() {
 
     try {
       do {
+        // A new seed when Generate is pressed (and for each repeat), so the seed shown is the one being used
+        if (params.randomizeSeed) {
+          const seed = randomSeed();
+          params = { ...params, seed };
+          updateProject(project.id, (p) => ({ ...p, params: { ...p.params, seed } }));
+        }
         const callbacks = {
           signal: controller.signal,
           onProgress: (current: number, total: number, label: string) =>
@@ -272,15 +278,8 @@ export function App() {
         setPreviewUrl(null);
         if (controller.signal.aborted || produced.length === 0) break;
 
-        const nextSeed = params.randomizeSeed ? randomSeed() : null;
-        updateProject(project.id, (p) => ({
-          ...p,
-          outputs: produced,
-          selectedOutputId: produced[0].id,
-          params: nextSeed !== null ? { ...p.params, seed: nextSeed } : p.params,
-        }));
+        updateProject(project.id, (p) => ({ ...p, outputs: produced, selectedOutputId: produced[0].id }));
         gallery.addSession(produced.filter((image) => !image.galleryPath));
-        params = nextSeed !== null ? { ...params, seed: nextSeed } : params;
       } while (repeatRef.current && !controller.signal.aborted);
     } catch (e) {
       if (!(e instanceof GenerationCancelledError)) notify("error", e instanceof Error ? e.message : String(e));
@@ -354,20 +353,21 @@ export function App() {
       .catch((e) => notify("error", String(e)));
   };
 
-  // Ctrl+Enter generates from anywhere on the Generate view
+  // Ctrl+Enter generates from anywhere on the Generate view, and stops the generation while it runs
   const generateRef = useRef(generate);
   generateRef.current = generate;
-  const canGenerate = view === "generate" && !progress;
+  const onGenerateView = view === "generate";
   useEffect(() => {
+    if (!onGenerateView) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canGenerate) {
-        e.preventDefault();
-        void generateRef.current();
-      }
+      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.repeat) return;
+      e.preventDefault();
+      if (abortRef.current) abortRef.current.abort();
+      else void generateRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [canGenerate]);
+  }, [onGenerateView]);
 
   /** Renames saved images with the current file name format (date and time of the file) */
   const renameImages = async (items: GalleryItem[]) => {

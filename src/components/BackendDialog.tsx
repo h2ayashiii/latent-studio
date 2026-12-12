@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   isBusy,
   isInstalled,
@@ -43,22 +43,50 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
     setVersion((v) => v ?? info.settings.comfyuiVersion);
   }, [info]);
 
+  // Like a terminal: open at the newest line, and follow new lines unless scrolled up to read older ones
+  const followRef = useRef(true);
+  // Where the dialog last scrolled the log to: scrolling above it is the user's
+  const autoTopRef = useRef(0);
+  const stick = (el: HTMLElement) => {
+    el.scrollTop = el.scrollHeight;
+    autoTopRef.current = el.scrollTop;
+  };
+  const shown = Boolean(info && torch && version);
+  useLayoutEffect(() => {
+    const el = logRef.current;
+    if (el && followRef.current) stick(el);
+  }, [backend.logs, shown]);
+  // The log's height changes when the lines above it change (requirements, messages): stay at the bottom
   useEffect(() => {
     const el = logRef.current;
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
-  }, [backend.logs]);
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (followRef.current) stick(el);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shown]);
+  const onLogScroll = () => {
+    const el = logRef.current;
+    if (!el) return;
+    // A scroll event can arrive after more lines came in, so only a move up stops following
+    if (el.scrollTop < autoTopRef.current - 4) followRef.current = false;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) {
+      followRef.current = true;
+      autoTopRef.current = el.scrollTop;
+    }
+  };
 
+  const { checks: readChecks, versions: readVersions } = backend;
   const runChecks = useCallback(
     (variant: TorchVariant) => {
       setChecking(true);
-      backend
-        .checks(variant)
+      readChecks(variant)
         .then(setChecks)
         .catch((e) => notify("error", String(e)))
         .finally(() => setChecking(false));
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [backend.checks, notify],
+    [readChecks, notify],
   );
 
   // Check once when the dialog opens, and again when the PyTorch build changes
@@ -69,16 +97,19 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
   const loadVersions = useCallback(() => {
     setLoadingVersions(true);
     setVersionsError(null);
-    backend
-      .versions()
+    readVersions()
       .then(setVersions)
       .catch((e) => setVersionsError(String(e)))
       .finally(() => setLoadingVersions(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [backend.versions]);
+  }, [readVersions]);
 
-  // The release list from GitHub, read once when the dialog opens
-  useEffect(() => loadVersions(), [loadVersions]);
+  // The release list, read once when the dialog opens (the app keeps it for a while)
+  const versionsRequested = useRef(false);
+  useEffect(() => {
+    if (versionsRequested.current) return;
+    versionsRequested.current = true;
+    loadVersions();
+  }, [loadVersions]);
 
   if (!info || !torch || !version) return null;
   const { phase, message } = info.status;
@@ -258,7 +289,7 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
             Clear
           </button>
         </div>
-        <pre className="backend-log" ref={logRef}>
+        <pre className="backend-log" ref={logRef} onScroll={onLogScroll}>
           {backend.logs.length ? backend.logs.join("\n") : "No output yet"}
         </pre>
       </div>

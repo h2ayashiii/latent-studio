@@ -1231,11 +1231,16 @@ button.backend-pill {
 }
 
 /* Backend dialog */
+/* A fixed size: the log takes the space left, so new lines or messages do not resize the dialog */
 .backend-dialog {
   width: min(760px, 94vw);
-  max-height: 92vh;
+  height: min(780px, 92vh);
   display: flex;
   flex-direction: column;
+}
+
+.backend-dialog > * {
+  flex: none;
 }
 
 .backend-pill.backend-running .dot,
@@ -1414,10 +1419,12 @@ button.backend-pill:disabled {
   color: var(--text-muted);
 }
 
+.backend-dialog > .backend-log {
+  flex: 1 1 0;
+  min-height: 80px;
+}
+
 .backend-log {
-  flex: 1;
-  min-height: 160px;
-  max-height: 300px;
   margin: 6px 0 0;
   padding: 8px 10px;
   overflow: auto;

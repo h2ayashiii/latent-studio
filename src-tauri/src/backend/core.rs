@@ -255,6 +255,8 @@ impl Backend {
         let wslc = self.wslc()?.clone();
         let saved = self.saved();
         saved.settings.validate()?;
+        let new_venv = plan::venv_volume(&plan::image_tag(), saved.settings.torch);
+        let installed_venv = saved.setup.as_ref().map(|s| s.venv_volume.clone());
         let cancel = Arc::new(Notify::new());
         self.shared.lock().unwrap().setup_cancel = Some(cancel.clone());
         self.set_phase(Phase::SettingUp, "Preparing the container image");
@@ -269,8 +271,14 @@ impl Backend {
             Ok(()) => log("Setup finished".into()),
             Err(error) => {
                 log(format!("Setup failed: {error}"));
-                // A cancelled run leaves the container behind
-                process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::SETUP_CONTAINER.into()]).await;
+                // A cancelled run leaves the container behind; the download cache and a new venv go too,
+                // so a setup that is not run again does not keep several GB in WSL
+                log("Removing temporary files".into());
+                for args in plan::cleanup_after_failed_setup(&new_venv, installed_venv.as_deref()) {
+                    if !process::run_quiet(&wslc, &args).await {
+                        log(format!("(not removed: {})", process::describe(&args)));
+                    }
+                }
             }
         }
         self.set_status(self.idle_status(result.clone().err().unwrap_or_default()));

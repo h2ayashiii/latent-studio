@@ -20,7 +20,7 @@ const SECTIONS: { title: string; rows: [string, string][] }[] = [
   {
     title: "Keys",
     rows: [
-      ["Ctrl+Enter", "Generate (in the prompt)"],
+      ["Ctrl+Enter", "Generate; while generating, stop"],
       ["Enter / Tab", "Insert the suggestion while typing <lora: or embedding:"],
       ["Ctrl / Shift + click", "Select several images (Images view); Delete removes them"],
     ],
