@@ -71,8 +71,10 @@ For the full map, see `docs/development.md`. For runtime folders and how the app
 ## Documentation
 
 - When a user-visible feature changes, update `docs/features.md`, and `docs/architecture.md` if file locations change.
-- Record each piece of work in a new `docs/history/NN-<topic>.md`. List what was implemented, what was verified, and what was not verified. Then add it to the table in `docs/plan.md`.
-- Unfinished and unverified items go in issue #13, not in files.
+- Write a history entry in the same PR as any change to features, behavior, structure or security (not for typo or comment-only fixes).
+  - Create `docs/history/NN-<topic>.md`, where `NN` is the highest existing number + 1.
+  - List what was implemented, what was verified and what was not verified.
+  - Add the file to the table in `docs/plan.md`.
 - In your reports, say plainly what you could not verify (Windows, wslc, GPU, WebView2).
 
 ## Do not

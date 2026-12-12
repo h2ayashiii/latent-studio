@@ -1,6 +1,6 @@
 # 機能
 
-v0.1.0 の時点でできることをまとめたもの。未対応・未確認の項目は issue [#13](https://github.com/h2ayashiii/latent-studio/issues/13) にあります。
+v0.1.0 の時点でできることをまとめたもの。
 
 ## 生成画面
 

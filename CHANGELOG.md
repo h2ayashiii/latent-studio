@@ -11,5 +11,3 @@
 - 生成画像：output フォルダをそのままギャラリーとして使う一覧・検索・パラメータの呼び戻し、A1111 形式のパラメータの書き込み、フォルダ、お気に入り、名前の一括変更
 - モデル：モデルフォルダの一覧・検索、`.cm-info.json` と Civitai の情報、手入力の情報
 - GitHub Actions：PR ごとのテスト、Windows のインストーラーとポータブル版の手動ビルド
-
-未対応・未確認の項目は issue [#13](https://github.com/h2ayashiii/latent-studio/issues/13) にあります。

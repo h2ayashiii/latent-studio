@@ -10,7 +10,7 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 - モデルフォルダのモデルの一覧・検索と、Civitai の情報の取得
 - ComfyUI に未接続のときはダミーの画像を出します
 
-機能の詳しい説明は [docs/features.md](docs/features.md) に、やり残している項目は issue [#13](https://github.com/h2ayashiii/latent-studio/issues/13) にあります。
+機能の詳しい説明は [docs/features.md](docs/features.md) にあります。
 
 ## 動作環境
 
