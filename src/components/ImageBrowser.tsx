@@ -21,6 +21,8 @@ import { formatSize } from "../lib/models";
 import { GalleryThumb, revealImage } from "./Gallery";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
+import { ContextMenu, type ContextMenuState } from "./ContextMenu";
+import { imageMenuItems } from "./imageMenu";
 
 const SOURCE_LABELS: Record<GallerySource, string> = {
   latentStudio: "Latent Studio",
@@ -141,11 +143,13 @@ function copy(text: string, notify: Props["notify"]) {
 function Details({
   item,
   onFavorite,
+  onContextMenu,
   ...props
 }: Omit<Props, "gallery" | "onDelete" | "onRename" | "onRestartBackend"> & {
   item: GalleryItem;
   onDelete: () => void;
   onFavorite: (favorite: boolean) => void;
+  onContextMenu: (e: React.MouseEvent) => void;
 }) {
   const p = item.params;
   const r = item.recalled;
@@ -178,7 +182,12 @@ function Details({
 
   return (
     <div className="model-details">
-      <a className="image-detail-preview" onClick={() => props.onOpen(item)} title="Open in Generate">
+      <a
+        className="image-detail-preview"
+        onClick={() => props.onOpen(item)}
+        onContextMenu={onContextMenu}
+        title="Open in Generate"
+      >
         <img src={item.url} alt="" draggable={false} />
       </a>
       <div className="model-actions">
@@ -394,6 +403,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const anchor = useRef<string | null>(null);
   const { items, refresh } = gallery;
 
@@ -451,6 +461,31 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
     if (list.length === 0) return;
     onDelete(list);
     if (focus && list.some((i) => i.id === focus.id)) setFocusId(null);
+  };
+
+  /** Right click: the image's menu. An image outside the selection is selected first, as in file managers */
+  const openMenu = (item: GalleryItem, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    let selection = selectedItems;
+    if (!selected.has(item.id)) {
+      setSelected(new Set([item.id]));
+      anchor.current = item.id;
+      selection = [item];
+    }
+    setFocusId(item.id);
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: imageMenuItems(item, {
+        ...actions,
+        notify,
+        selection,
+        onFavorite: gallery.available ? favorite : undefined,
+        onRename: gallery.available ? onRename : undefined,
+        onDelete: remove,
+      }),
+    });
   };
 
   return (
@@ -607,6 +642,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
                 className={`model-card ${selected.has(item.id) ? "selected" : ""}`}
                 onClick={(e) => click(item, e)}
                 onDoubleClick={() => actions.onOpen(item)}
+                onContextMenu={(e) => openMenu(item, e)}
                 title={item.prompt || item.path || ""}
               >
                 <GalleryThumb item={item} className="fixed" />
@@ -630,11 +666,13 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
             {...actions}
             onDelete={() => remove([focus])}
             onFavorite={(value) => favorite([focus], value)}
+            onContextMenu={(e) => openMenu(focus, e)}
           />
         ) : (
           <div className="models-empty small">Select an image to see its parameters</div>
         )}
       </aside>
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }

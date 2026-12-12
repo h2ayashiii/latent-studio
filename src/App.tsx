@@ -10,12 +10,15 @@ import { GenerateBar } from "./components/GenerateBar";
 import { ModelBrowser, type ModelUse } from "./components/ModelBrowser";
 import { ImageOutput } from "./components/ImageOutput";
 import { PromptPanel } from "./components/PromptPanel";
+import { ProjectTabs } from "./components/ProjectTabs";
 import { ImageBrowser } from "./components/ImageBrowser";
 import { HelpDialog } from "./components/HelpDialog";
 import { QueueDialog } from "./components/QueueDialog";
 import { TitleBar, type View } from "./components/TitleBar";
 import { Toasts, type Toast } from "./components/Toasts";
-import { createProject, newId, randomSeed } from "./defaults";
+import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
+import { imageMenuItems } from "./components/imageMenu";
+import { createProject, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { generateSimulated, generateWithComfy, type StoredImage } from "./lib/generation";
 import { useBackend } from "./lib/backend";
@@ -25,6 +28,7 @@ import {
   formatFileName,
   generatedFromItem,
   inputImageFromItem,
+  itemFromGenerated,
   useGallery,
   type GalleryItem,
 } from "./lib/gallery";
@@ -44,9 +48,6 @@ export function App() {
   const [activeId, setActiveId] = useState(() => projects[0].id);
   const [progress, setProgress] = useState<GenerationProgress | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [fitToView, setFitToView] = useState(true);
-  const [repeat, setRepeat] = useState(false);
-  const [gridView, setGridView] = useState(false);
   const [showConnection, setShowConnection] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -56,9 +57,8 @@ export function App() {
   const [view, setView] = useState<View>("generate");
   const [kindRequest, setKindRequest] = useState<{ kind: string | null; at: number }>({ kind: null, at: 0 });
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const repeatRef = useRef(repeat);
-  repeatRef.current = repeat;
   const projectCounter = useRef(1);
 
   const comfy = useComfy();
@@ -218,78 +218,87 @@ export function App() {
     return hash;
   };
 
-  const generate = async () => {
+  /**
+   * Generates with the active project's settings. With `allSteps`, once more with every step of the Steps list
+   * turned on (the project's settings are not changed), reusing the seed of the image shown in Image Output.
+   */
+  const generate = async (options: { allSteps?: boolean } = {}) => {
     const project = active;
     const connection = comfy.state.connection;
     const controller = new AbortController();
     abortRef.current = controller;
     let params = project.params;
-    // While repeating, show each warning once
+    if (options.allSteps) {
+      const shown = project.outputs.find((o) => o.id === project.selectedOutputId) ?? project.outputs[0];
+      params = {
+        ...params,
+        modules: params.modules.map((m) => ({ ...m, enabled: true })),
+        ...(shown ? { seed: shown.seed, randomizeSeed: false } : {}),
+      };
+    }
     const shownWarnings = new Set<string>();
 
     try {
-      do {
-        // A new seed when Generate is pressed (and for each repeat), so the seed shown is the one being used
-        if (params.randomizeSeed) {
-          const seed = randomSeed();
-          params = { ...params, seed };
-          updateProject(project.id, (p) => ({ ...p, params: { ...p.params, seed } }));
-        }
-        const callbacks = {
-          signal: controller.signal,
-          onProgress: (current: number, total: number, label: string) =>
-            setProgress({ projectId: project.id, current, total, label }),
-          onPreview: setPreviewUrl,
-          onWarning: (message: string) => {
-            if (shownWarnings.has(message)) return;
-            shownWarnings.add(message);
-            notify("warning", message);
-          },
-        };
-        setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
-        const format = gallery.settings.fileNameFormat;
-        let hash: string | null = null;
-        if (connection && gallery.available) {
-          // The file name may need the hash; the A1111 parameters use it only when it is known
-          const needed = format.includes("{model_hash}");
-          hash = await modelHash(params.model, needed).catch(() => null);
-          if (hash === null && needed) notify("warning", "The model's hash is not known; the file name uses \"unknown\"");
-        }
-        const store = (ref: ImageRef, data: Uint8Array, image: StoredImage) =>
-          gallery.store(
-            ref,
-            data,
-            formatFileName(format, {
-              seed: image.seed,
-              modelHash: hash,
-              date: new Date(),
-              prompt: image.prompts.prompt,
-              model: image.params.model,
-              width: image.width,
-              height: image.height,
-            }),
-            a1111Parameters(project.kind, image.params, image.prompts, hash),
-          );
-        const produced = connection
-          ? await generateWithComfy(
-              connection,
-              project.kind,
-              params,
-              {
-                ...callbacks,
-                store: gallery.available ? store : undefined,
-                outputIsGallery: ownComfy,
-                filenamePrefix: filenamePrefix(new Date(), gallery.settings.folderFormat),
-              },
-              comfy.state.options,
-            )
-          : await generateSimulated(project.kind, params, callbacks);
-        setPreviewUrl(null);
-        if (controller.signal.aborted || produced.length === 0) break;
-
+      // A new seed when Generate is pressed, so the seed shown is the one being used
+      if (params.randomizeSeed) {
+        const seed = randomSeed();
+        params = { ...params, seed };
+        updateProject(project.id, (p) => ({ ...p, params: { ...p.params, seed } }));
+      }
+      const callbacks = {
+        signal: controller.signal,
+        onProgress: (current: number, total: number, label: string) =>
+          setProgress({ projectId: project.id, current, total, label }),
+        onPreview: setPreviewUrl,
+        onWarning: (message: string) => {
+          if (shownWarnings.has(message)) return;
+          shownWarnings.add(message);
+          notify("warning", message);
+        },
+      };
+      setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
+      const format = gallery.settings.fileNameFormat;
+      let hash: string | null = null;
+      if (connection && gallery.available) {
+        // The file name may need the hash; the A1111 parameters use it only when it is known
+        const needed = format.includes("{model_hash}");
+        hash = await modelHash(params.model, needed).catch(() => null);
+        if (hash === null && needed) notify("warning", "The model's hash is not known; the file name uses \"unknown\"");
+      }
+      const store = (ref: ImageRef, data: Uint8Array, image: StoredImage) =>
+        gallery.store(
+          ref,
+          data,
+          formatFileName(format, {
+            seed: image.seed,
+            modelHash: hash,
+            date: new Date(),
+            prompt: image.prompts.prompt,
+            model: image.params.model,
+            width: image.width,
+            height: image.height,
+          }),
+          a1111Parameters(project.kind, image.params, image.prompts, hash),
+        );
+      const produced = connection
+        ? await generateWithComfy(
+            connection,
+            project.kind,
+            params,
+            {
+              ...callbacks,
+              store: gallery.available ? store : undefined,
+              outputIsGallery: ownComfy,
+              filenamePrefix: filenamePrefix(new Date(), gallery.settings.folderFormat),
+            },
+            comfy.state.options,
+          )
+        : await generateSimulated(project.kind, params, callbacks);
+      setPreviewUrl(null);
+      if (!controller.signal.aborted && produced.length > 0) {
         updateProject(project.id, (p) => ({ ...p, outputs: produced, selectedOutputId: produced[0].id }));
         gallery.addSession(produced.filter((image) => !image.galleryPath));
-      } while (repeatRef.current && !controller.signal.aborted);
+      }
     } catch (e) {
       if (!(e instanceof GenerationCancelledError)) notify("error", e instanceof Error ? e.message : String(e));
     } finally {
@@ -412,14 +421,28 @@ export function App() {
     }
   };
 
+  /** Right-click menus of the Gallery panel and the Image Output panel */
+  const openImageMenu = (item: GalleryItem, e: React.MouseEvent, inGallery: boolean) => {
+    e.preventDefault();
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: imageMenuItems(item, {
+        notify,
+        onOpen: inGallery ? openFromGallery : undefined,
+        onUseParameters: useParameters,
+        onSendToImageToImage: sendToImageToImage,
+        onDelete: inGallery ? deleteImages : undefined,
+      }),
+    });
+  };
+
   const activeProgress = progress?.projectId === active.id ? progress : null;
   const connected = comfy.state.status === "connected";
 
   return (
     <div className="app">
       <TitleBar
-        projects={projects}
-        activeId={active.id}
         comfy={comfy.state}
         backend={backend.info?.status ?? null}
         view={view}
@@ -428,9 +451,6 @@ export function App() {
         onStartBackend={startBackend}
         onStopBackend={stopBackend}
         onOpenSettings={() => setShowSettings(true)}
-        onSelect={setActiveId}
-        onClose={closeProject}
-        onAdd={(kind) => addProject(kind)}
         onOpenConnection={() => setShowConnection(true)}
         onConnectToggle={() => (connected ? comfy.disconnect() : void comfy.connect(comfy.state.url))}
         onRefreshModels={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
@@ -463,6 +483,13 @@ export function App() {
         </main>
       )}
       <main className="workspace" hidden={view !== "generate"}>
+        <ProjectTabs
+          projects={projects}
+          activeId={active.id}
+          onSelect={setActiveId}
+          onClose={closeProject}
+          onAdd={(kind) => addProject(kind)}
+        />
         <ConfigPanel
           kind={active.kind}
           params={active.params}
@@ -470,35 +497,42 @@ export function App() {
           onChange={updateParams}
           onSearchModels={() => openModels("checkpoints")}
         />
-        <div className="center-column">
-          <Panel title="Prompt" className="prompt-panel">
-            <PromptPanel params={active.params} onChange={updateParams} sources={comfy.state.options} />
+        <Panel title="Prompt" className="prompt-panel">
+          <PromptPanel params={active.params} onChange={updateParams} sources={comfy.state.options} />
+        </Panel>
+        <div className="output-column">
+          <Panel title="Image Output" className="output-panel">
+            <ImageOutput
+              outputs={active.outputs}
+              selectedId={active.selectedOutputId}
+              onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
+              progress={activeProgress}
+              previewUrl={activeProgress ? previewUrl : null}
+              onImageMenu={(image, e) =>
+                openImageMenu(
+                  gallery.items.find((i) => image.galleryPath && i.path === image.galleryPath) ?? itemFromGenerated(image),
+                  e,
+                  false,
+                )
+              }
+            />
           </Panel>
           <Panel title="Generate" className="generate-panel">
             <GenerateBar
               progress={progress}
-              fitToView={fitToView}
-              repeat={repeat}
-              gridView={gridView}
               onGenerate={() => void generate()}
+              onGenerateAllSteps={active.params.modules.length > 0 ? () => void generate({ allSteps: true }) : undefined}
+              allStepsTitle={
+                active.params.modules.length === 0
+                  ? "Generate with every step on: add steps under Config > Steps first"
+                  : `Generate once with every step on (${active.params.modules
+                      .map((m) => STEP_MODULE_LABELS[m.type])
+                      .join(", ")})${active.outputs.length ? ", with the seed of the image shown" : ""}. The settings are not changed.`
+              }
               onCancel={() => abortRef.current?.abort()}
-              onToggleFit={() => setFitToView((v) => !v)}
-              onToggleRepeat={() => setRepeat((v) => !v)}
-              onToggleGrid={() => setGridView((v) => !v)}
             />
           </Panel>
         </div>
-        <Panel title="Image Output" className="output-panel">
-          <ImageOutput
-            outputs={active.outputs}
-            selectedId={active.selectedOutputId}
-            onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
-            progress={activeProgress}
-            previewUrl={activeProgress ? previewUrl : null}
-            fitToView={fitToView}
-            gridView={gridView}
-          />
-        </Panel>
         <Panel title="Gallery" className="gallery-panel">
           <Gallery
             items={gallery.items}
@@ -507,6 +541,7 @@ export function App() {
             onSendToImageToImage={sendToImageToImage}
             onDelete={(item) => deleteImages([item])}
             onBrowse={() => setView("images")}
+            onItemMenu={(item, e) => openImageMenu(item, e, true)}
           />
         </Panel>
       </main>
@@ -542,6 +577,7 @@ export function App() {
         <QueueDialog client={comfy.state.connection?.client ?? null} onClose={() => setShowQueue(false)} notify={notify} />
       )}
       {showHelp && <HelpDialog onClose={() => setShowHelp(false)} />}
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
     </div>
   );

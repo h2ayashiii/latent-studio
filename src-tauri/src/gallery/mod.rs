@@ -427,6 +427,15 @@ impl Gallery {
         Ok(path)
     }
 
+    /// Copies an image of the output folder to `dest` (a path the user chose), unchanged
+    pub fn export(&self, rel: &str, dest: &Path) -> Result<(), String> {
+        let source = self.resolve(rel)?;
+        if source == dest {
+            return Ok(());
+        }
+        std::fs::copy(&source, dest).map(|_| ()).map_err(|e| format!("Cannot save to {}: {e}", dest.display()))
+    }
+
     pub fn thumbnail(&self, rel: &str) -> Result<String, String> {
         let path = self.resolve(rel)?;
         let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
@@ -766,6 +775,34 @@ pub async fn gallery_store(
     blocking(&gallery, move |g| g.store(&subfolder, &filename, name.as_deref(), &image, parameters.as_deref())).await?
 }
 
+/// Saves a copy of an image of the output folder where the user chose (the file is copied unchanged)
+#[tauri::command]
+pub async fn gallery_export(gallery: State<'_, GalleryHandle>, path: String, dest: String) -> Result<(), String> {
+    blocking(&gallery, move |g| g.export(&path, Path::new(&dest))).await?
+}
+
+/// Saves an image that is not in the output folder (this session only). The bytes are the request body and
+/// the header `x-dest` (percent-encoded) is the path the user chose in the save dialog.
+#[tauri::command]
+pub async fn gallery_export_bytes(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the image bytes".into());
+    };
+    let dest = request
+        .headers()
+        .get("x-dest")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode)
+        .filter(|d| !d.is_empty())
+        .ok_or("Missing x-dest")?;
+    let bytes = bytes.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::write(&dest, bytes).map_err(|e| format!("Cannot save to {dest}: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn gallery_settings(gallery: State<'_, GalleryHandle>) -> GallerySettings {
     gallery.0.settings()
@@ -805,6 +842,19 @@ mod tests {
         let gallery = Gallery::new(dir.path().join("output"), dir.path().join("cache"), dir.path().join("data"));
         std::fs::create_dir_all(dir.path().join("output")).unwrap();
         (dir, gallery)
+    }
+
+    #[test]
+    fn exports_a_copy() {
+        let (dir, gallery) = setup();
+        let out = dir.path().join("output");
+        let bytes = png_with_text(2, 2, &[("parameters", "a cat")]);
+        std::fs::write(out.join("img.png"), &bytes).unwrap();
+        let dest = dir.path().join("saved.png");
+        gallery.export("img.png", &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        assert!(gallery.export("../saved.png", &dir.path().join("x.png")).is_err());
+        assert!(gallery.export("missing.png", &dir.path().join("x.png")).is_err());
     }
 
     #[test]

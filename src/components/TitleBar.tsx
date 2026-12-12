@@ -1,13 +1,9 @@
-import { KIND_LABELS } from "../defaults";
-import type { Project, ProjectKind } from "../types";
 import type { ComfyState } from "../lib/useComfy";
 import { isBusy, isInstalled, type BackendStatus } from "../lib/backend";
 import { IconButton, Menu } from "./Controls";
 import { Icon } from "./Icon";
 
 interface Props {
-  projects: Project[];
-  activeId: string;
   comfy: ComfyState;
   /** null outside the Tauri app */
   backend: BackendStatus | null;
@@ -18,9 +14,6 @@ interface Props {
   onOpenSettings: () => void;
   view: View;
   onViewChange: (view: View) => void;
-  onSelect: (id: string) => void;
-  onClose: (id: string) => void;
-  onAdd: (kind: ProjectKind) => void;
   onOpenConnection: () => void;
   onConnectToggle: () => void;
   onRefreshModels: () => void;
@@ -33,7 +26,7 @@ export type View = "generate" | "images" | "models";
 const VIEW_LABELS: Record<View, string> = { generate: "Generate", images: "Images", models: "Models" };
 
 export function TitleBar(props: Props) {
-  const { projects, activeId, comfy } = props;
+  const { comfy } = props;
   const connected = comfy.status === "connected";
   return (
     <div className="title-bar">
@@ -50,42 +43,6 @@ export function TitleBar(props: Props) {
             {VIEW_LABELS[v]}
           </button>
         ))}
-      </div>
-      <div className="tabs" role="tablist" hidden={props.view !== "generate"}>
-        {projects.map((p) => (
-          <div
-            key={p.id}
-            role="tab"
-            aria-selected={p.id === activeId}
-            className={`tab ${p.id === activeId ? "active" : ""}`}
-            onClick={() => props.onSelect(p.id)}
-            title={KIND_LABELS[p.kind]}
-          >
-            <Icon name={p.kind === "imageToImage" ? "image" : "file"} size={14} />
-            <span className="tab-name">{p.name}</span>
-            <span className="tab-kind">{p.kind === "imageToImage" ? "i2i" : "t2i"}</span>
-            {projects.length > 1 && (
-              <button
-                type="button"
-                className="tab-close"
-                aria-label="Close tab"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onClose(p.id);
-                }}
-              >
-                <Icon name="close" size={12} />
-              </button>
-            )}
-          </div>
-        ))}
-        <Menu
-          trigger={(open) => <IconButton icon="plus" title="New project" onClick={open} />}
-          items={(Object.keys(KIND_LABELS) as ProjectKind[]).map((kind) => ({
-            label: KIND_LABELS[kind],
-            onSelect: () => props.onAdd(kind),
-          }))}
-        />
       </div>
       <div className="title-actions">
         {props.backend && (

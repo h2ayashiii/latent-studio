@@ -87,7 +87,18 @@ function Thumbnail({ entry, large }: { entry: ModelEntry; large?: boolean }) {
   );
 }
 
-function SettingsPanel({ models, onClose }: { models: Models; onClose: () => void }) {
+function SettingsPanel({
+  models,
+  modelsDir,
+  onChangeFolder,
+  onClose,
+}: {
+  models: Models;
+  modelsDir: string | null;
+  /** Opens the app settings, where the models folder is changed (ComfyUI may need a restart) */
+  onChangeFolder: () => void;
+  onClose: () => void;
+}) {
   const [settings, setSettings] = useState<ModelSettings | null>(null);
   useEffect(() => {
     void models.settings().then(setSettings);
@@ -96,6 +107,13 @@ function SettingsPanel({ models, onClose }: { models: Models; onClose: () => voi
   if (!settings) return null;
   return (
     <div className="model-settings">
+      <label htmlFor="models-folder">Models folder</label>
+      <div className="name-format-row">
+        <input id="models-folder" className="text-input" value={modelsDir ?? ""} readOnly title={modelsDir ?? ""} />
+        <button type="button" className="secondary-button" onClick={onChangeFolder}>
+          Change...
+        </button>
+      </div>
       <label htmlFor="civitai-key">Civitai API key (optional)</label>
       <input
         id="civitai-key"
@@ -436,13 +454,6 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
             <span className="count">{count}</span>
           </button>
         ))}
-        <div className="models-folder" title={list?.modelsDir ?? ""}>
-          <div className="model-section-label">Models folder</div>
-          <div className="folder-path">{list?.modelsDir}</div>
-          <button type="button" className="link-button small" onClick={onOpenSettings}>
-            Change
-          </button>
-        </div>
       </aside>
 
       <section className="models-main">
@@ -487,10 +498,22 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
             disabled={models.busy || models.loading}
             onClick={() => void refresh().catch((e) => notify("error", String(e)))}
           />
-          <IconButton icon="settings" title="Civitai settings" onClick={() => setShowSettings((v) => !v)} />
+          <IconButton
+            icon="settings"
+            title="Model settings: models folder, Civitai"
+            active={showSettings}
+            onClick={() => setShowSettings((v) => !v)}
+          />
         </div>
 
-        {showSettings && <SettingsPanel models={models} onClose={() => setShowSettings(false)} />}
+        {showSettings && (
+          <SettingsPanel
+            models={models}
+            modelsDir={list?.modelsDir ?? null}
+            onChangeFolder={onOpenSettings}
+            onClose={() => setShowSettings(false)}
+          />
+        )}
 
         {models.busy && (
           <div className="models-progress">

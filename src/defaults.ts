@@ -65,7 +65,6 @@ export const LATENT_UPSCALE_METHODS: Option[] = ["nearest-exact", "bilinear", "a
   label: value,
 }));
 
-export const WORKFLOWS: Option[] = [{ value: "auto", label: "Auto" }];
 
 export interface SizePreset {
   width: number;

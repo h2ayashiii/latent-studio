@@ -25,6 +25,24 @@ pub(crate) fn open_in_file_manager(dir: &std::path::Path) -> Result<(), String> 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        // A second launch shows the running app instead (two apps would compete for the same ComfyUI)
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        // The window's size, position and maximized state from the last time
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(comfy::ComfyState::default())
@@ -78,6 +96,8 @@ pub fn run() {
             gallery::gallery_read,
             gallery::gallery_store,
             gallery::gallery_delete,
+            gallery::gallery_export,
+            gallery::gallery_export_bytes,
             gallery::gallery_set_favorite,
             gallery::gallery_rename,
             gallery::gallery_settings,

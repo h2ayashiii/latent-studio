@@ -50,7 +50,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 
 | 場所 | 中身 | 作るもの |
 |---|---|---|
-| アプリのインストール先 | `Latent Studio.exe` など。インストール版は NSIS のインストーラー（現在のユーザー用）の既定の場所（実機で未確認）。ポータブル版は zip を展開した場所 | インストーラー |
+| アプリのインストール先 | `Latent Studio.exe` など。インストール版は NSIS のインストーラーの既定で `C:\Program Files\Latent Studio`（全ユーザー用。インストールに管理者の権限が要る。実機で未確認）。ポータブル版は zip を展開した場所 | インストーラー |
 | `ドキュメント\LatentStudio\` | 利用者が触るもの：モデル、生成画像、ComfyUI が読む設定ファイル、イメージのビルドに使う Dockerfile（下の表） | アプリ、ComfyUI、利用者 |
 | `%APPDATA%\LatentStudio\` | 設定などのアプリのデータ（下の表） | アプリ |
 | `%LOCALAPPDATA%\LatentStudio\` | 作り直せるキャッシュ（下の表）と、WebView2 のデータ（`EBWebView`）。画面の保存データ（接続先の URL、Styles）は WebView2 の localStorage にあり、ここに入る | アプリ、WebView2 |
@@ -81,6 +81,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `gallery\` | お気に入り（`favorites.json`）、ファイル名とフォルダの書式（`settings.json`） |
 | `models\` | モデル画面の設定（`settings.json`）、手入力の情報（`user.json`） |
 | `wildcards\*.txt` | ワイルドカードのファイル（`__名前__` → `名前.txt`） |
+| `.window-state.json` | ウィンドウの大きさ・位置・最大化（終了時に保存し、次の起動で戻す。tauri-plugin-window-state） |
 
 ### `%LOCALAPPDATA%\LatentStudio\` の中身（作り直せるもの）
 

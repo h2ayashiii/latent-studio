@@ -273,12 +273,12 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
           ) : (
             <button
               type="button"
-              className="link-button small"
+              className="secondary-button"
               disabled={busy || phase === "running" || phase === "unsupported" || phase === "needsSetup"}
               title={phase === "running" ? "Stop ComfyUI first" : "Models and images are kept"}
               onClick={() => setConfirmRemove(true)}
             >
-              Uninstall…
+              Uninstall
             </button>
           )}
         </div>
