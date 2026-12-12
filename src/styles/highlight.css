@@ -1,0 +1,61 @@
+/* Prompt syntax highlighting: a copy of the text behind the transparent textarea */
+.code-input {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-width: 0;
+}
+.code-input textarea {
+  position: relative;
+  color: transparent;
+  caret-color: var(--text);
+  scrollbar-gutter: stable;
+}
+.code-input textarea::selection {
+  color: transparent;
+  background: rgba(122, 167, 255, 0.35);
+}
+.code-highlight {
+  position: absolute;
+  inset: 0;
+  padding: 10px 12px;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  scrollbar-color: transparent transparent;
+  pointer-events: none;
+  color: var(--text);
+  font: 13px/20px Consolas, "Cascadia Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.code-highlight::-webkit-scrollbar {
+  background: transparent;
+}
+.tok-comment {
+  color: #6a8a5a;
+}
+.tok-lora {
+  color: #e0a45a;
+}
+.tok-embedding {
+  color: #c79be0;
+}
+.tok-weight {
+  color: #7aa7ff;
+}
+.tok-paren {
+  color: #9a9a9a;
+}
+.tok-wildcard,
+.tok-choice {
+  color: #5ec4b6;
+}
+
+.favorite-star {
+  color: #f2c14e;
+}
+.secondary-button.active {
+  border-color: #f2c14e;
+  color: #f2c14e;
+}

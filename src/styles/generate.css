@@ -1,0 +1,47 @@
+/* ---------- Generate ---------- */
+
+.generate-panel .panel-body {
+  padding: 8px;
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.generate-bar {
+  display: flex;
+  justify-content: center;
+}
+
+.generate-bar-inner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 24px;
+  border-radius: 8px;
+  background: #2b2b2b;
+}
+
+.generate-bar-inner .icon-button {
+  background: transparent;
+}
+
+.generate-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: #1b1b1b;
+  font-weight: 500;
+}
+
+.generate-button:hover {
+  background: var(--accent-hover);
+}
+
+.generate-button.cancel {
+  background: #555;
+  color: var(--text);
+}

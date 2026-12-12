@@ -1,0 +1,84 @@
+/* ---------- Prompt ---------- */
+
+.prompt-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prompt-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.prompt-editor.collapsed {
+  flex: none;
+}
+
+.prompt-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 34px;
+  padding: 0 4px;
+}
+
+.prompt-editor-header .icon-button {
+  background: transparent;
+}
+
+.code-box {
+  flex: 1;
+  min-height: 80px;
+  display: flex;
+  border-radius: var(--radius);
+  background: #262626;
+  overflow: hidden;
+}
+
+.code-gutter {
+  flex: none;
+  width: 34px;
+  padding: 10px 8px 10px 0;
+  overflow: hidden;
+  border-right: 1px solid #333;
+  text-align: right;
+  color: #4b6a74;
+  font: 13px/20px Consolas, "Cascadia Mono", monospace;
+}
+
+.code-box textarea {
+  flex: 1;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  outline: none;
+  resize: none;
+  font: 13px/20px Consolas, "Cascadia Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* Copy of the text used to measure wrapped line heights */
+.code-mirror {
+  position: absolute;
+  top: 0;
+  left: -10000px;
+  visibility: hidden;
+  padding: 0 12px;
+  box-sizing: border-box;
+  font: 13px/20px Consolas, "Cascadia Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.styles-row {
+  margin: 0;
+  padding: 0 4px;
+}

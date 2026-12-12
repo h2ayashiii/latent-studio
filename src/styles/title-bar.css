@@ -1,0 +1,47 @@
+/* ---------- Title bar ---------- */
+
+.title-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 8px;
+  background: var(--bg-title);
+  border-bottom: 1px solid #111;
+}
+
+.title-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.backend-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #2a2a2a;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.backend-pill .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #777;
+}
+
+.backend-pill.running .dot {
+  background: #4ade80;
+}
+
+.backend-pill.starting .dot {
+  background: #facc15;
+}
+
+.backend-pill.browserPreview .dot {
+  background: #60a5fa;
+}

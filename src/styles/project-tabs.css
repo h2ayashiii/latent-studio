@@ -1,0 +1,142 @@
+/* ---------- Project tabs (left edge of the Generate view) ---------- */
+
+.project-tabs {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-height: 0;
+  padding-top: 24px;
+}
+
+.project-tab-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.project-tab {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0 4px;
+  overflow: hidden;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.project-tab:hover {
+  background: #262626;
+}
+
+.project-tab.active {
+  background: #2c2c2c;
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* The text turned sideways, read from top to bottom; the name is cut when the tab gets short */
+.project-tab-text {
+  writing-mode: vertical-rl;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.project-tab .tab-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-tab .tab-kind {
+  flex: none;
+  padding: 4px 0;
+  border-radius: 3px;
+  background: #3a3a3a;
+  color: #bbb;
+  font-size: 10px;
+}
+
+.project-tabs .tab-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+}
+
+.project-tabs .tab-close:hover {
+  background: #444;
+}
+
+/* Many projects: smaller tabs without the type, and only the active tab keeps its close button */
+.project-tabs.compact .project-tab {
+  padding: 4px 0 2px;
+}
+
+.project-tabs.compact .tab-kind,
+.project-tabs.compact .project-tab:not(.active) .tab-close {
+  display: none;
+}
+
+.project-tabs > .menu-anchor {
+  display: flex;
+  justify-content: center;
+  flex: none;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #d0d0d0;
+}
+
+.panel-header-rule {
+  flex: 1;
+  height: 0;
+  border-top: 2px dotted #3a3a3a;
+}
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.prompt-panel {
+  flex: 1;
+}
+
+.prompt-panel .panel-body,
+.output-panel .panel-body,
+.gallery-panel .panel-body {
+  background: var(--panel);
+  border-radius: var(--radius);
+  padding: 8px;
+}

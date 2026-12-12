@@ -1,6 +1,6 @@
 //! Where generated images go: ComfyUI's output folder, which is also the gallery.
 //!
-//! The default is `<app data>/output`. The user can choose another folder; the choice is kept in
+//! The default is `<Documents>/LatentStudio/Image`. The user can choose another folder; the choice is kept in
 //! `<app data>/output.json`. The backend mounts the folder when it starts ComfyUI, so a change
 //! takes effect for the app's own ComfyUI after it restarts.
 

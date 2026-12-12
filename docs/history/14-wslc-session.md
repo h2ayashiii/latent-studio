@@ -1,0 +1,24 @@
+# wslc のセッションとボリュームの修正（実装済み・Windows 実機での確認は未）
+
+- アプリ専用の wslc のセッション（`session.rs`）：
+  - wslc はイメージ、コンテナ、ボリュームをセッションごとに持ち、セッションごとに VM とディスク（VHD）が別になる。`--session` なしの wslc は利用者の既定のセッション（`wslc-cli-<ユーザー名>`）を使う。以前の版はそこにインストールしていた。
+  - wslc の CLI は既存のセッションを `--session <名前>` で開けるだけで、名前付きのセッションを作れない（`session enter` は対話シェル付きの一時セッション）。そこで WSL Containers SDK（`wslcsdk.dll`、MIT。nuget.org の `Microsoft.WSL.Containers` 3.1.0）の `WslcCreateSession` で `latent-studio` を作る。ディスクは `%LOCALAPPDATA%\LatentStudio\wslc\session`。設定は wslc の既定のセッションに合わせた（CPU はすべての論理プロセッサ、メモリは搭載量の半分、ディスクは最大 1 TB、GPU を使う。SDK の既定は CPU 2、メモリ 2 GB、ディスク 32 GB で、ComfyUI には小さい）。
+  - SDK はセッションを作るのにだけ使い、ビルド・起動・停止などは以前どおり wslc の CLI に `--session latent-studio` を付けて実行する（SDK にはイメージのビルドがない）。
+  - SDK で作るセッションは、開いているプロセスがある間だけ続く。アプリは最初の wslc の操作で作って終了時に閉じる。COM のオブジェクトなので、専用のスレッド（マルチスレッドのアパートメント）で扱う。セッションが外から終了されたときは（終了のイベントで）作り直す。同じ名前のセッションがすでにある（「ComfyUI を動かしたまま終了」で `wslc run` が開いたまま）ときは、それを CLI でそのまま使う。
+  - DLL：`scripts/fetch-wslcsdk.mjs` が nuget.org から取得し、パッケージと DLL の SHA-256 を確かめて `src-tauri/wslcsdk/`（git には入れない）に置く。Tauri の `beforeBuildCommand`・`beforeDevCommand` で、対象が Windows のときだけ実行する。`build.rs` が DLL と `NOTICE.txt` をアプリに埋め込み、実行時に `%LOCALAPPDATA%\LatentStudio\wslc\sdk\` に書き出して読み込む（ポータブル版も exe 1 つのまま）。DLL のない Windows ビルド（CI のテストなど）は、セッションを作るときにその旨のエラーになる。
+  - 以前の版のインストール（既定のセッション）からの移行：セットアップの状態に、インストールしたセッションを記録する（以前の状態は既定のセッション扱い）。既定のセッションにインストールされていると「セットアップが必要」になり、新しいセッションへのセットアップの成功後に、既定のセッションからこのアプリのもの（名前とラベルで特定したコンテナ、ボリューム、イメージ）を消す。
+  - Uninstall：セッションを閉じて、ディスク（`wslc\session`）ごと消す。消せないとき（ほかのプロセスが開いている）は、中のイメージとボリュームを消す。既定のセッションにも残っていればそれも消す。
+- ボリューム：`~/.cache` の `latent-studio-cache` ボリュームをやめ、イメージで `/root/.cache` を `/app/.cache`（app ボリューム）へのシンボリックリンクにした。ボリュームは app と venv の 2 つ（セットアップ中だけ pipcache）。Dockerfile が変わるので、セットアップのやり直しが必要（セッションの移行でどのみち必要）。
+- 容量の確認と削除（`StorageSection.tsx`、`backend_storage_usage`、`backend_clean_storage`）：バックエンドの画面に「Storage in WSL」を足した。「Show sizes」を押したときだけ、`/app` 全体、`/app/.cache`、`/app/input/latent-studio`、`/app/custom_nodes/comfyui_controlnet_aux/ckpts`、`/venv` の大きさ（`du -skx`）と、セッションのディスクの VHD のファイルの大きさを表示する（ComfyUI が動いていればそのコンテナで `exec`、止まっていれば一時的なコンテナ）。消せるのは中の 3 つ（ダウンロードのキャッシュ、送った入力画像、前処理のモデル）で、チェックして「Remove checked」で中身を消す（ComfyUI が止まっているときだけ。前処理のモデルは大きいので既定ではチェックしない）。消すフォルダはアプリが決めた一覧からだけ選ぶ（画面から渡す ID で絞る）。
+- イメージの確認：Docker でビルドして中を見た。apt のキャッシュと一覧、`/tmp`、`/root/.cache` は消えていて、大きな無駄はなかった（`/var/cache` 1.6 MB、`/usr/share/doc` 6.7 MB）。apt のログ（`/var/log/apt`、`dpkg.log`）も消すようにした。
+  - 無駄だったのはビルドのキャッシュ（BuildKit）で、以前の版の後処理の `builder prune -f` は wslc にないコマンドのため消せていなかった（失敗はログに出さない作りだった）。手元の Docker では、このイメージのビルドで約 0.9 GB のキャッシュが残った。いまはセットアップの成功後に `wslc --session latent-studio system session run /usr/bin/docker builder prune -a -f`（セッションの VM の中の Docker）で消す。アプリ専用のセッションなので、利用者のほかのビルドのキャッシュは消さない。
+- イメージのビルドに使う Dockerfile を `ドキュメント\LatentStudio\wslc\` から、キャッシュのフォルダ（`%LOCALAPPDATA%\LatentStudio\wslc-build\`）に移し、ビルドの後に消すようにした。以前の `wslc\Dockerfile` は起動時に消す（`wslc` フォルダは空なら消す）。
+- 確認済み（Linux）：
+  - Rust の単体テスト（セッションの保存先とメモリの計算とエラーの文、コマンドに `--session` が付かない既定の動作、以前のセットアップ状態の読み込みとセットアップが必要になること、容量のコマンドで消せないフォルダが選ばれないこと、容量と削除のスクリプトを手元のフォルダで実行、古い Dockerfile の削除）、clippy（Linux と Windows 向け）、Windows 向けの `cargo check` で DLL が埋め込まれること。
+  - Docker を wslc の代わりにして：イメージのビルド、`~/.cache` が app ボリュームの `.cache` に入ること、容量の確認（各フォルダの大きさ）、削除（チェックしたものだけ消え、Python packages は選んでも消えない）。
+  - ブラウザで Tauri の API を模擬して：「Storage in WSL」の表示、チェックの既定、確認の文、削除の後の表示、ComfyUI の起動中は削除できないこと、以前の版のインストール（セットアップが必要）でも Uninstall を押せること。
+- 未確認（Windows 実機が必要）：
+  - SDK でのセッションの作成（`wslcsdk.dll` の読み込み、COM、インストール済みの WSL と SDK 3.1.0 の組み合わせ）と、`wslc --session latent-studio` でのビルド・起動・GPU・ポートの公開・Windows のフォルダのマウント。
+  - `system session run /usr/bin/docker builder prune -a -f` が VM の中で動くこと（引数の渡り方、Docker の接続先）。失敗してもログに出るだけで、セットアップは成功扱い。
+  - 既定のセッションからの移行と、Uninstall でのディスクの削除。
+  - 「ComfyUI を動かしたまま終了」の後の再起動でのセッションの扱い。
