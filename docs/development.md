@@ -127,6 +127,6 @@ node scripts/gen-third-party-notices.mjs
 | `src-tauri/installer/nsis-sidebar.bmp` | 164×314 px、24 bit BMP | インストーラーのようこそと完了の画面の左側 |
 | `src-tauri/installer/nsis-header.bmp` | 150×57 px、24 bit BMP | インストーラーのほかの画面とアンインストーラーの画面の右上 |
 
-- `src-tauri/icons/` のファイルは、1024×1024 px の PNG（背景は透明）から `npx tauri icon <PNG>` で作ります。同時に作られる `android/` と `ios/` は使わないので消します。`icon.ico` 以外（PNG、`icon.icns`、`Square*Logo.png`、`StoreLogo.png`）は Windows 版では使いませんが、古いアイコンが残らないように一緒に差し替えます
+- `src-tauri/icons/` のファイルは、1024×1024 px の PNG（背景は透明）から `npx tauri icon <PNG>` で作ります。残すのは `icon.ico`、`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.png` だけで、ほかに作られるもの（`icon.icns`、`64x64.png`、`Square*Logo.png`、`StoreLogo.png`、`android/`、`ios/`）は使わないので消します。PNG は Windows 版では使いませんが、CI の Linux のビルドで Tauri が読むので残します。`icon.png` は元の画像として残しています
 - NSIS の画像は 24 bit の BMP だけを受け付けます（PNG・JPEG・透過は使えない）。`tauri.conf.json` の `bundle.windows.nsis` の `sidebarImage` と `headerImage` で指定しています
 - インストーラーとアンインストーラーのアイコンも `icon.ico` です（`installerIcon`、`uninstallerIcon`）。インストーラー専用のアイコンにしないのは、管理者権限で動く setup.exe には Windows が右下に盾のマークを重ねるため。アンインストーラーは指定しないと NSIS の標準のアイコンになります
