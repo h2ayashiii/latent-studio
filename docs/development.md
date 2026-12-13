@@ -50,6 +50,9 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
 | `src-tauri/src/wildcards.rs` | ワイルドカードのファイルの読み取り |
 | `src-tauri/src/watch.rs` | フォルダの変更の検知（output、モデルフォルダ） |
 | `src-tauri/capabilities/default.json` | 画面に許可する Tauri の権限（ダイアログ、Civitai の URL を開く、フォルダで表示） |
+| `src-tauri/icons/` | アプリのアイコン（下の「アイコンとインストーラーの画像」） |
+| `src-tauri/installer/` | インストーラーの画像（同上） |
+| `scripts/set-version.mjs` | ビルドの前にバージョンを書き込む（「リリースの手順」） |
 | `scripts/fetch-wslcsdk.mjs` | WSL Containers SDK の取得（ハッシュを確認する） |
 | `scripts/gen-third-party-notices.mjs` | `THIRD-PARTY-NOTICES` の生成 |
 | `tests/` | 実際の ComfyUI に対する結合テスト |
@@ -114,4 +117,16 @@ node scripts/gen-third-party-notices.mjs
 
 ## 版の番号
 
-版の番号は次の 3 つのファイルで同じ値にします：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`（インストーラーとポータブル版のファイル名はこの値を使います）。変更点は [CHANGELOG.md](../CHANGELOG.md) に書きます。
+版の番号はリリースのタグで決まり、リポジトリでは上げません（「リリースの手順」）。`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` の値は、タグがまだないときの開発版の番号のもとになります。変更点は [CHANGELOG.md](../CHANGELOG.md) に書きます。
+
+## アイコンとインストーラーの画像
+
+| ファイル | サイズ | 使われる場所 |
+|---|---|---|
+| `src-tauri/icons/icon.ico` | 16・24・32・48・64・256 px | exe、ウィンドウ、タスクバー、ショートカット、インストーラー（setup.exe）とアンインストーラー（uninstall.exe） |
+| `src-tauri/installer/nsis-sidebar.bmp` | 164×314 px、24 bit BMP | インストーラーのようこそと完了の画面の左側 |
+| `src-tauri/installer/nsis-header.bmp` | 150×57 px、24 bit BMP | インストーラーのほかの画面とアンインストーラーの画面の右上 |
+
+- `src-tauri/icons/` のファイルは、1024×1024 px の PNG（背景は透明）から `npx tauri icon <PNG>` で作ります。残すのは `icon.ico`、`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.png` だけで、ほかに作られるもの（`icon.icns`、`64x64.png`、`Square*Logo.png`、`StoreLogo.png`、`android/`、`ios/`）は使わないので消します。PNG は Windows 版では使いませんが、CI の Linux のビルドで Tauri が読むので残します。`icon.png` は元の画像として残しています
+- NSIS の画像は 24 bit の BMP だけを受け付けます（PNG・JPEG・透過は使えない）。`tauri.conf.json` の `bundle.windows.nsis` の `sidebarImage` と `headerImage` で指定しています
+- インストーラーとアンインストーラーのアイコンも `icon.ico` です（`installerIcon`、`uninstallerIcon`）。インストーラー専用のアイコンにしないのは、管理者権限で動く setup.exe には Windows が右下に盾のマークを重ねるため。アンインストーラーは指定しないと NSIS の標準のアイコンになります
