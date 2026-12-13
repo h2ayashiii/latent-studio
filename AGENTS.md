@@ -29,6 +29,7 @@ cargo test --locked
 ```
 
 - Before you finish a change, run `npm run build`, `npm test`, clippy and `cargo test`. CI (`.github/workflows/ci.yml`) runs the same commands.
+- CI runs when a pull request is opened, not on later pushes. After you push more commits to an open pull request, add the label `run-ci` to run it again (the run removes the label). main requires the commit status `ci` to pass on the pull request's latest commit.
 - To build Rust on Linux, install the Tauri system libraries first: `libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`.
 - Tests that need ComfyUI, wslc or Civitai are `#[ignore]`d in Rust and kept in `tests/` for TypeScript (`npm run test:integration`). Don't run them unless the user asks. See `docs/testing.md`.
 
@@ -55,7 +56,7 @@ For the full map, see `docs/development.md`. For runtime folders and how the app
   - Register each new command in `tauri::generate_handler!` in `src-tauri/src/lib.rs`.
 - The frontend must still work in a plain browser. Guard Tauri-only calls with `isTauri()`.
 - Tests must not touch real user folders, the real recycle bin or the network. Use temp dirs, and mark tests that need external services with `#[ignore]`.
-- To change the version, update all three of `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, and add a `CHANGELOG.md` entry.
+- Don't bump versions in the repository. A release is `git tag vX.Y.Z && git push origin vX.Y.Z`: `build-windows.yml` writes the version from the tag (`scripts/set-version.mjs`), builds and creates the GitHub Release. Add user-visible changes to `CHANGELOG.md`. See "リリースの手順" in `docs/development.md`.
 
 ## Security and performance rules
 

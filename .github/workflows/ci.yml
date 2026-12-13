@@ -1,22 +1,81 @@
 # Checks for pull requests: type check, unit tests, Rust tests and lint.
 # Only tests that need nothing outside the runner are run (tests that need
 # ComfyUI, wslc or Civitai are marked #[ignore] or live in tests/ and are skipped).
+#
+# When it runs:
+# - A pull request is opened or reopened.
+# - The label "run-ci" is added to a pull request. The run removes the label, so
+#   add it again to check later commits. Pushing commits does not start a run.
+# - By hand from the Actions tab (workflow_dispatch). This does not report "ci".
+#
+# The required check for main is the commit status "ci" on the pull request's
+# head commit. The jobs themselves are not required: a job skipped by its `if`
+# counts as passed, so another label would otherwise let an untested commit merge.
+# A commit pushed after the last run has no "ci" status, so it cannot be merged
+# until the label is added again.
 name: CI
 
 on:
   pull_request:
+    types: [opened, reopened, labeled]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A new run replaces the older run for the same pull request. Runs for other
+  # labels get a group of their own, so they never cancel a real run.
+  group: >-
+    ci-${{ github.event.pull_request.number || github.ref }}-${{
+    (github.event.action != 'labeled' || github.event.label.name == 'run-ci') && 'run' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  start:
+    name: Start
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: Remove the run-ci label
+        if: github.event.action == 'labeled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/$REPO/issues/$PR/labels/run-ci" --silent || true
+      # The jobs test the merge of the pull request into main (GITHUB_SHA). Make sure
+      # it was made from the head commit that gets the status.
+      - name: Check that the merge commit is up to date
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          parent=$(gh api "repos/$REPO/commits/$GITHUB_SHA" --jq '.parents[1].sha')
+          if [ "$parent" != "$HEAD_SHA" ]; then
+            echo "::error::The merge commit $GITHUB_SHA is not made from the head $HEAD_SHA yet. Add the run-ci label again."
+            exit 1
+          fi
+      - name: Report pending
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          gh api "repos/$REPO/statuses/$HEAD_SHA" --silent
+          -f state=pending -f context=ci -f description="Running" -f target_url="$RUN_URL"
+
   frontend:
     name: Frontend (type check, build, unit tests)
+    needs: start
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -31,6 +90,7 @@ jobs:
 
   rust-linux:
     name: Rust on Linux (clippy, tests)
+    needs: start
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -63,6 +123,7 @@ jobs:
 
   rust-windows:
     name: Rust on Windows (tests)
+    needs: start
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -80,3 +141,29 @@ jobs:
       - name: Tests
         working-directory: src-tauri
         run: cargo test --locked
+
+  report:
+    name: Report
+    needs: [start, frontend, rust-linux, rust-windows]
+    # Not after a cancel: the newer run that cancelled this one reports instead.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.start.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Report the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ needs.frontend.result }} ${{ needs.rust-linux.result }} ${{ needs.rust-windows.result }}
+        run: |
+          if [ "$RESULTS" = "success success success" ]; then
+            state=success; description="All checks passed"
+          else
+            state=failure; description="Failed: $RESULTS"
+          fi
+          gh api "repos/$REPO/statuses/$HEAD_SHA" --silent \
+            -f state="$state" -f context=ci -f description="$description" -f target_url="$RUN_URL"
