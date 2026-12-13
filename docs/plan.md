@@ -102,6 +102,7 @@ Latent Studio（Tauri）
 | [16-license.md](history/16-license.md) | ライセンスの変更（MIT + Commons Clause）と第三者ソフトウェアのライセンス表示 |
 | [17-ci-trigger.md](history/17-ci-trigger.md) | CI を動かすタイミングの変更（PR の作成時とラベル `run-ci`） |
 | [18-release-build.md](history/18-release-build.md) | Windows のビルドとリリース（タグからの GitHub Release） |
+| [19-icon-installer.md](history/19-icon-installer.md) | アイコンとインストーラーの画像 |
 
 ## 7. 動作確認の分担
 
