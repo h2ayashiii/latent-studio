@@ -71,9 +71,36 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
   - 修正がまとまったら、PR にラベル `run-ci` を付けると実行します。ラベルは実行の開始時に外れるので、次に実行するときにまた付けます
   - 結果は PR の最新の commit に commit status `ci` として付きます。main のブランチルールで `ci` を必須にしているので、最新の commit で `ci` が成功していないと merge できません（CI の後に push した commit も、`run-ci` で実行し直すまで merge できません）
   - Actions の「CI」→「Run workflow」でも実行できます。この実行は `ci` を付けません
-- Windows のビルド（`.github/workflows/build-windows.yml`）：Actions の「Build Windows」→「Run workflow」で、インストーラー（`-setup.exe`）とポータブル版（`-portable.zip`）を作り、実行結果の Artifacts に置きます。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。ポータブル版も設定は `%APPDATA%\LatentStudio` に、モデルと生成画像は `ドキュメント\LatentStudio` に置きます
+- Windows のビルド（`.github/workflows/build-windows.yml`）：インストーラー（`LatentStudio_<バージョン>_x64-setup.exe`）とポータブル版（`LatentStudio_<バージョン>_x64-portable.zip`）、その SHA-256 の一覧（`SHA256SUMS.txt`）を作ります。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。ポータブル版も設定は `%APPDATA%\LatentStudio` に、モデルと生成画像は `ドキュメント\LatentStudio` に置きます
 
-ジョブの内容、成果物、確認済みの項目の詳細は [history/08-github-actions.md](history/08-github-actions.md) にあります。
+  | きっかけ | 動き |
+  |---|---|
+  | `v` で始まるタグの push | タグのバージョンでビルドし、単体テストと Rust のテストを実行して、GitHub Release を作ってファイルを添付する |
+  | 手動（Actions の「Build Windows」→「Run workflow」） | 選んだブランチを開発版のバージョンでビルドし、実行結果の Artifacts に置く（30 日）。テストは「Run the unit tests」で選ぶ。リリースは作らない |
+  | `build-windows.yml` を変えた PR の作成時（と再オープン時） | ビルドの確認（手動と同じ。テストはしない）。その後の push では動かないので、確かめたいときはそのブランチで手動実行する |
+
+  - 手動実行は CLI からもできます：`gh workflow run build-windows.yml --ref <ブランチ> -f run_tests=true`
+  - 開発版のバージョンは `<直近のタグ>-dev.<タグからの commit の数>.g<commit>`（例：`0.2.0-dev.5.g3df11f1`）です。タグがまだないときは `tauri.conf.json` のバージョンと全 commit の数を使います。アプリの表示とファイルの名前に使われるので、リリース版と見分けられます
+  - ワークフローの Action はタグではなく commit の SHA で固定しています（`uses: actions/checkout@<SHA> # v7.0.1` の形。コメントが対応するバージョン）。上げるときは SHA とコメントの両方を書き換えます。`GITHUB_TOKEN` は読み取りだけで、書き込みは Release を作る `release` のジョブにだけ付けています
+  - 同じ ref で実行が重なったときは、古い実行を取り消します
+
+ジョブの内容、成果物、確認済みの項目の詳細は [history/08-github-actions.md](history/08-github-actions.md) と [history/18-release-build.md](history/18-release-build.md) にあります。
+
+## リリースの手順
+
+`v` で始まるタグを push すると、ビルドから GitHub Release の作成までを自動で行います。
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+- バージョンはタグで決まります。ビルドの前に `scripts/set-version.mjs` が `src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（このアプリの行）、`package.json` の `version` をタグの値（`v` を除いたもの）に書き換えます。リポジトリのバージョンを先に上げておく必要はありません
+- タグは `v1.2.3` の形にします。ほかの形はビルドの前にエラーで止まります（`v1.2.3-beta.1` のような形は通ります）
+- Release には `-setup.exe`、`-portable.zip`、`SHA256SUMS.txt` がそのまま添付されます
+- リリースノートは、`.github/release-notes/<タグ>.md`（例：`.github/release-notes/v0.1.0.md`）があればその内容、なければ GitHub の自動生成（merge した PR の一覧）です。タグを打つ前に main に入れておきます
+- タグを打ち直して再実行したときは、既存の Release のファイルを上書きします
+- タグを打つ前に：`CHANGELOG.md` の「未リリース」をそのバージョンにし、依存を変えていれば `node scripts/gen-third-party-notices.mjs` で `THIRD-PARTY-NOTICES` を作り直しておきます（配布物に同梱されるため）
 
 ## 第三者ソフトウェアのライセンス表示
 

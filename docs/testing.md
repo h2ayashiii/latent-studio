@@ -52,5 +52,5 @@ PR の作成時と、PR にラベル `run-ci` を付けたときに、`.github/w
 | Rust のビルド | エージェントの環境（Linux、webkit2gtk を入れて確認） |
 | ワークフローの検証（ComfyUI の `/prompt` が受け付けるか） | エージェントの環境（CPU 版 ComfyUI、モデルはダミーのファイル） |
 | PR の型チェック、単体テスト、Rust のテスト（Linux、Windows） | GitHub Actions（`ci.yml`） |
-| Windows のインストーラーとポータブル版のビルド | GitHub Actions（`build-windows.yml`、手動） |
+| Windows のインストーラーとポータブル版のビルド | GitHub Actions（`build-windows.yml`、手動とタグからのリリース） |
 | Windows での起動、実際の画像生成、wslc、GPU | 利用者の Windows 実機 |

@@ -56,7 +56,7 @@ For the full map, see `docs/development.md`. For runtime folders and how the app
   - Register each new command in `tauri::generate_handler!` in `src-tauri/src/lib.rs`.
 - The frontend must still work in a plain browser. Guard Tauri-only calls with `isTauri()`.
 - Tests must not touch real user folders, the real recycle bin or the network. Use temp dirs, and mark tests that need external services with `#[ignore]`.
-- To change the version, update all three of `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, and add a `CHANGELOG.md` entry.
+- Don't bump versions in the repository. A release is `git tag vX.Y.Z && git push origin vX.Y.Z`: `build-windows.yml` writes the version from the tag (`scripts/set-version.mjs`), builds and creates the GitHub Release. Add user-visible changes to `CHANGELOG.md`. See "リリースの手順" in `docs/development.md`.
 
 ## Security and performance rules
 

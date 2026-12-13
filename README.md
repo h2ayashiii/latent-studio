@@ -21,7 +21,7 @@ ComfyUI をバックエンドにした、画像生成用のデスクトップア
 
 ## インストール
 
-GitHub Actions の「Build Windows」で作ったインストーラー（`-setup.exe`）かポータブル版（`-portable.zip`）を使います。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。作り方は [docs/development.md](docs/development.md) にあります。
+[Releases](https://github.com/h2ayashiii/latent-studio/releases) のインストーラー（`-setup.exe`）かポータブル版（`-portable.zip`）を使います。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。開発中の版は GitHub Actions の「Build Windows」の手動実行で作れます（[docs/development.md](docs/development.md)）。
 
 ## 開発
 
