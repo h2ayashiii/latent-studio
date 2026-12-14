@@ -40,9 +40,16 @@
   /* Without this the items shrink to fit the list and the images get cut */
   flex: none;
   position: relative;
+  border: 1px solid transparent;
   border-radius: var(--radius);
   background: #2b2b2b;
   overflow: hidden;
+  outline: none;
+}
+
+.gallery-item:focus,
+.gallery-item.focused {
+  border-color: var(--accent, #ef6b6b);
 }
 
 .gallery-item img {
@@ -67,7 +74,8 @@
   gap: 4px;
 }
 
-.gallery-item:hover .gallery-item-actions {
+.gallery-item:hover .gallery-item-actions,
+.gallery-item:focus-within .gallery-item-actions {
   display: flex;
 }
 

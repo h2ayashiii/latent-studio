@@ -516,7 +516,7 @@ export function App() {
         comfy={comfy.state}
         backend={backend.info?.status ?? null}
         view={view}
-        onViewChange={(v) => (v === "models" ? openModels(null) : setView(v))}
+        onViewChange={setView}
         onOpenBackend={() => setShowBackend(true)}
         onStartBackend={startBackend}
         onStopBackend={stopBackend}

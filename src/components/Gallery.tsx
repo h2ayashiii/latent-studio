@@ -71,7 +71,26 @@ export const GALLERY_DRAG_TYPE = "application/x-latent-studio-gallery-item";
 /** Generated images, newest first (the output folder and unsaved images of this session) */
 export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, onDelete, onBrowse, onItemMenu }: Props) {
   const [query, setQuery] = useState("");
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const filtered = useMemo(() => filterItems(items, query), [items, query]);
+  const visible = useMemo(() => filtered.slice(0, SHOWN), [filtered]);
+
+  const moveFocus = (delta: number) => {
+    if (visible.length === 0) return;
+    const currentIdx = focusedId ? visible.findIndex((i) => i.id === focusedId) : -1;
+    const nextIdx =
+      currentIdx < 0
+        ? delta >= 0
+          ? 0
+          : visible.length - 1
+        : Math.max(0, Math.min(visible.length - 1, currentIdx + delta));
+    const next = visible[nextIdx];
+    setFocusedId(next.id);
+    const el = itemRefs.current.get(next.id);
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: "nearest" });
+  };
 
   return (
     <div className="gallery">
@@ -82,21 +101,55 @@ export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, 
         </div>
         <IconButton icon="grid" title="Open the image browser" onClick={onBrowse} />
       </div>
-      <div className="gallery-list">
+      <div
+        className="gallery-list"
+        onKeyDown={(e) => {
+          if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+          if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+            e.preventDefault();
+            moveFocus(-1);
+          } else if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+            e.preventDefault();
+            moveFocus(1);
+          } else if (e.key === "Enter" && focusedId) {
+            const target = visible.find((i) => i.id === focusedId);
+            if (target) {
+              e.preventDefault();
+              onOpen(target);
+            }
+          } else if (e.key === "Delete" && focusedId) {
+            const target = visible.find((i) => i.id === focusedId);
+            if (target) {
+              e.preventDefault();
+              onDelete(target);
+            }
+          }
+        }}
+      >
         {filtered.length === 0 && (
           <div className="empty-hint small">{items.length === 0 ? "No images yet" : "No matches"}</div>
         )}
-        {filtered.slice(0, SHOWN).map((item) => (
+        {visible.map((item) => (
           <div
             key={item.id}
-            className="gallery-item"
+            ref={(el) => {
+              if (el) itemRefs.current.set(item.id, el);
+              else itemRefs.current.delete(item.id);
+            }}
+            tabIndex={0}
+            className={`gallery-item ${focusedId === item.id ? "focused" : ""}`}
             title={item.prompt || item.path || ""}
             draggable
+            onFocus={() => setFocusedId(item.id)}
+            onMouseDown={() => setFocusedId(item.id)}
             onDragStart={(e) => {
               e.dataTransfer.setData(GALLERY_DRAG_TYPE, item.id);
               e.dataTransfer.effectAllowed = "copy";
             }}
-            onContextMenu={(e) => onItemMenu(item, e)}
+            onContextMenu={(e) => {
+              setFocusedId(item.id);
+              onItemMenu(item, e);
+            }}
           >
             <div onClick={() => onOpen(item)}>
               <GalleryThumb item={item} />

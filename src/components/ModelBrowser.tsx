@@ -1,6 +1,14 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
+  DEFAULT_MODELS_FILTER,
+  DEFAULT_MODELS_SORT,
+  loadModelsFilter,
+  loadModelsSort,
+  saveModelsFilter,
+  saveModelsSort,
+} from "../lib/browserPrefs";
+import {
   baseModels,
   filterModels,
   formatSize,
@@ -392,15 +400,32 @@ function Details({
   );
 }
 
+/** Remembered while the app is running so switching tabs restores sidebar category and selected model */
+const modelBrowserSession: {
+  kind: string | null;
+  selectedPath: string | null;
+  query: string;
+  scrollTop: number;
+  lastKindRequestAt: number;
+} = {
+  kind: null,
+  selectedPath: null,
+  query: "",
+  scrollTop: 0,
+  lastKindRequestAt: 0,
+};
+
 /** Models in the models folder: search, information from Civitai, and use in the active project */
 export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notify }: Props) {
-  const [kind, setKind] = useState<string | null>(kindRequest.kind);
-  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<string | null>(() =>
+    kindRequest.at > modelBrowserSession.lastKindRequestAt ? kindRequest.kind : modelBrowserSession.kind,
+  );
+  const [query, setQuery] = useState(() => modelBrowserSession.query);
   const deferredQuery = useDeferredValue(query);
   /** "all", "base:<baseModel>", "kind:<kind>", or "info:<withInfo|withoutInfo>" */
-  const [filter, setFilter] = useState("all");
-  const [sort, setSort] = useState<ModelSort>("name-asc");
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [filter, setFilter] = useState(loadModelsFilter);
+  const [sort, setSort] = useState<ModelSort>(loadModelsSort);
+  const [selectedPath, setSelectedPath] = useState<string | null>(() => modelBrowserSession.selectedPath);
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
@@ -411,9 +436,45 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   const { list, refresh } = models;
 
   useEffect(() => {
-    setKind(kindRequest.kind);
-    setFilter((f) => (f.startsWith("kind:") ? "all" : f));
+    if (kindRequest.at > modelBrowserSession.lastKindRequestAt) {
+      modelBrowserSession.lastKindRequestAt = kindRequest.at;
+      setKind(kindRequest.kind);
+      setFilter((f) => (f.startsWith("kind:") ? DEFAULT_MODELS_FILTER : f));
+    }
   }, [kindRequest]);
+
+  // Persist filter and sort across app restarts
+  useEffect(() => {
+    saveModelsFilter(filter);
+  }, [filter]);
+  useEffect(() => {
+    saveModelsSort(sort);
+  }, [sort]);
+
+  // Keep sidebar category, selected model and search in memory across tab switches
+  useEffect(() => {
+    modelBrowserSession.kind = kind;
+    modelBrowserSession.selectedPath = selectedPath;
+    modelBrowserSession.query = query;
+  }, [kind, selectedPath, query]);
+
+  // Restore scroll position when returning to the Models tab and save it on leave
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (modelBrowserSession.scrollTop > 0) {
+      el.scrollTop = modelBrowserSession.scrollTop;
+    }
+    return () => {
+      modelBrowserSession.scrollTop = el.scrollTop;
+    };
+  }, []);
+
+  const resetFilterAndSort = () => {
+    setFilter(DEFAULT_MODELS_FILTER);
+    setSort(DEFAULT_MODELS_SORT);
+  };
+
   useEffect(() => {
     if (models.available && !list) refresh().catch((e) => notify("error", String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -609,6 +670,14 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
               <option value="modified-asc">Modified: oldest first</option>
             </optgroup>
           </select>
+          <IconButton
+            icon="restore"
+            className="filter-reset-button"
+            size={14}
+            title="Reset filter and sort"
+            disabled={filter === DEFAULT_MODELS_FILTER && sort === DEFAULT_MODELS_SORT}
+            onClick={resetFilterAndSort}
+          />
           <span className="spacer" />
           <button
             type="button"
