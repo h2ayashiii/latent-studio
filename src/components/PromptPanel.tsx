@@ -16,20 +16,6 @@ interface Props {
   sources: CompletionSources | null;
 }
 
-const HELP_TEXT = [
-  "<lora:name:0.8>  LoRA (model and CLIP weight)",
-  "<lora:name:0.8:0.5>  LoRA (model weight, CLIP weight)",
-  "<embedding:name>  textual inversion (<embedding:name:1.2> to weight it)",
-  "<wildcard:name>  random line of wildcards/name.txt (from the seed)",
-  "(word:1.2)  emphasis",
-  "# comment  ignored line (also //)",
-  "{a|b|c}  one of the choices (from the seed)",
-  "",
-  "Type < and a letter (<l, <e, <w) to pick the kind, then the name.",
-  "Words from the CSV files in Documents/LatentStudio/Tags are suggested after 3 letters.",
-  "Tab / Enter inserts the suggestion.",
-].join("\n");
-
 export function PromptPanel({ params, onChange, sources }: Props) {
   const tags = useTagStatus();
   const [wildcards, setWildcards] = useState<string[]>([]);
@@ -63,7 +49,6 @@ export function PromptPanel({ params, onChange, sources }: Props) {
         tagsLoaded={tags.loaded}
         tagsSummary={tagsSummary}
         onFocus={onEditorFocus}
-        showTools
       />
       <PromptEditor
         title="Negative Prompt"
@@ -269,7 +254,6 @@ function PromptEditor({
   tagsLoaded,
   tagsSummary,
   onFocus,
-  showTools,
   isNegative,
 }: {
   title: string;
@@ -282,7 +266,6 @@ function PromptEditor({
   tagsLoaded: boolean;
   tagsSummary: string;
   onFocus: () => void;
-  showTools?: boolean;
   isNegative?: boolean;
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -405,7 +388,6 @@ function PromptEditor({
           <Icon name={collapsed ? "chevronDown" : "chevronUp"} size={13} />
         </button>
         <div className="section-actions">
-          {showTools && <IconButton icon="help" title={HELP_TEXT} />}
           <Menu
             align="right"
             trigger={(open) => <IconButton icon="more" title="More" onClick={open} />}

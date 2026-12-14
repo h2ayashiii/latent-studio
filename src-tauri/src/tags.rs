@@ -6,10 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
 /// A file larger than this is skipped (tag lists are a few MB)
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
@@ -57,8 +57,10 @@ pub struct TagMatch {
     pub alias: Option<String>,
 }
 
-#[derive(Default)]
-pub struct TagState(pub RwLock<TagDictionary>);
+fn store() -> &'static RwLock<TagDictionary> {
+    static STORE: OnceLock<RwLock<TagDictionary>> = OnceLock::new();
+    STORE.get_or_init(|| RwLock::new(TagDictionary::default()))
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TagFile {
@@ -344,7 +346,7 @@ pub fn search(dict: &TagDictionary, raw_query: &str, limit: usize) -> Vec<TagMat
 }
 
 #[tauri::command]
-pub async fn tags_load(app: AppHandle, state: State<'_, TagState>) -> Result<TagLoadSummary, String> {
+pub async fn tags_load(app: AppHandle) -> Result<TagLoadSummary, String> {
     let dir = dir(&app)?;
     let dict = tokio::task::spawn_blocking(move || {
         let _ = std::fs::create_dir_all(&dir);
@@ -358,13 +360,13 @@ pub async fn tags_load(app: AppHandle, state: State<'_, TagState>) -> Result<Tag
         files: dict.files.clone(),
         skipped: dict.skipped.clone(),
     };
-    *state.0.write().map_err(|e| e.to_string())? = dict;
+    *store().write().map_err(|e| e.to_string())? = dict;
     Ok(summary)
 }
 
 #[tauri::command]
-pub fn tags_search(query: String, limit: Option<usize>, state: State<'_, TagState>) -> Result<Vec<TagMatch>, String> {
-    let dict = state.0.read().map_err(|e| e.to_string())?;
+pub fn tags_search(query: String, limit: Option<usize>) -> Result<Vec<TagMatch>, String> {
+    let dict = store().read().map_err(|e| e.to_string())?;
     Ok(search(&dict, &query, limit.unwrap_or(DEFAULT_SEARCH_LIMIT).min(100)))
 }
 

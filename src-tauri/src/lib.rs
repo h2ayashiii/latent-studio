@@ -47,7 +47,6 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(comfy::ComfyState::default())
-        .manage(tags::TagState::default())
         // Closing the window while ComfyUI runs: the window asks whether to stop it (app_quit)
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
