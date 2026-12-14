@@ -721,9 +721,8 @@ impl ModelManager {
             }
         });
         let moved_user = self.with_users(|users| {
-            users.remove(&old_key).map(|info| {
+            users.remove(&old_key).inspect(|info| {
                 users.insert(new_key.clone(), info.clone());
-                info
             })
         });
         if let Some(user_info) = moved_user {
