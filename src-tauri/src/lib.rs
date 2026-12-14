@@ -3,6 +3,7 @@ mod comfy;
 mod gallery;
 mod models;
 mod output;
+mod tags;
 mod watch;
 mod wildcards;
 
@@ -121,6 +122,10 @@ pub fn run() {
             comfy::comfy_ws_close,
             wildcards::wildcards_list,
             wildcards::wildcards_open_folder,
+            wildcards::wildcards_names,
+            tags::tags_load,
+            tags::tags_search,
+            tags::tags_open_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Latent Studio");

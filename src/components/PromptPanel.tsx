@@ -1,8 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { getCompletions, type CompletionContext, type CompletionSources } from "../lib/prompt/completion";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { getCompletions, getTagWordQuery, tagMatchesToCompletion, type CompletionContext, type CompletionSources } from "../lib/prompt/completion";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { highlightPrompt } from "../lib/prompt/highlight";
 import { parsePrompt, resolveModelName } from "../lib/prompt/parse";
+import { ensureTagsLoaded, loadTags, searchRemoteTags, useTagStatus } from "../lib/prompt/tags";
 import { useStyleLibrary } from "../lib/styles";
 import type { GenerationParams, PromptStyle } from "../types";
 import { IconButton, Menu } from "./Controls";
@@ -15,19 +16,28 @@ interface Props {
   sources: CompletionSources | null;
 }
 
-const HELP_TEXT = [
-  "<lora:name:0.8>  LoRA (model and CLIP weight)",
-  "<lora:name:0.8:0.5>  LoRA (model weight, CLIP weight)",
-  "embedding:name  textual inversion",
-  "(word:1.2)  emphasis",
-  "# comment  ignored line (also //)",
-  "__name__  random line of wildcards/name.txt (from the seed)",
-  "{a|b|c}  one of the choices (from the seed)",
-  "",
-  "Type <lora: or embedding: for suggestions (Tab / Enter to insert).",
-].join("\n");
-
 export function PromptPanel({ params, onChange, sources }: Props) {
+  const tags = useTagStatus();
+  const [wildcards, setWildcards] = useState<string[]>([]);
+  // Wildcard files can change while the app runs; only their names are read, so ask again on each focus
+  const refreshWildcards = useCallback(() => {
+    if (!isTauri()) return;
+    invoke<string[]>("wildcards_names").then(setWildcards, () => undefined);
+  }, []);
+  const completionSources = useMemo<CompletionSources>(
+    () => ({
+      loras: sources?.loras ?? [],
+      embeddings: sources?.embeddings ?? [],
+      wildcards,
+    }),
+    [sources, wildcards],
+  );
+  const onEditorFocus = useCallback(() => {
+    ensureTagsLoaded();
+    refreshWildcards();
+  }, [refreshWildcards]);
+  const tagsSummary = isTauri() ? tags.summary || (tags.loading ? "Tags: loading..." : "") : "";
+
   return (
     <div className="prompt-area">
       <PromptEditor
@@ -35,13 +45,20 @@ export function PromptPanel({ params, onChange, sources }: Props) {
         value={params.prompt}
         onChange={(prompt) => onChange({ prompt })}
         sources={sources}
-        showTools
+        completion={completionSources}
+        tagsLoaded={tags.loaded}
+        tagsSummary={tagsSummary}
+        onFocus={onEditorFocus}
       />
       <PromptEditor
         title="Negative Prompt"
         value={params.negativePrompt}
         onChange={(negativePrompt) => onChange({ negativePrompt })}
         sources={sources}
+        completion={completionSources}
+        tagsLoaded={tags.loaded}
+        tagsSummary={tagsSummary}
+        onFocus={onEditorFocus}
         isNegative
       />
       <StylesSection params={params} onChange={onChange} />
@@ -233,14 +250,22 @@ function PromptEditor({
   value,
   onChange,
   sources,
-  showTools,
+  completion,
+  tagsLoaded,
+  tagsSummary,
+  onFocus,
   isNegative,
 }: {
   title: string;
   value: string;
   onChange: (value: string) => void;
+  /** LoRAs and embeddings from ComfyUI, for checking the prompt */
   sources: CompletionSources | null;
-  showTools?: boolean;
+  /** Everything the suggestions use (works without ComfyUI) */
+  completion: CompletionSources;
+  tagsLoaded: boolean;
+  tagsSummary: string;
+  onFocus: () => void;
   isNegative?: boolean;
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -250,11 +275,24 @@ function PromptEditor({
   const tokens = useMemo(() => highlightPrompt(value), [value]);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const { heights, mirrorElement, lineCount } = useLineHeights(value, textarea);
+  const list = useRef<HTMLDivElement>(null);
+  const blurTimer = useRef<number | null>(null);
+  const searchTimer = useRef<number | null>(null);
+  const searchGen = useRef(0);
 
-  const updateSuggestion = (text: string, caret: number) => {
-    const el = textarea.current;
-    const context = sources && el ? getCompletions(text, caret, sources) : null;
-    if (!context || context.items.length === 0 || !el) {
+  useEffect(() => () => {
+    if (blurTimer.current !== null) clearTimeout(blurTimer.current);
+    if (searchTimer.current !== null) clearTimeout(searchTimer.current);
+  }, []);
+
+  // Keep the highlighted suggestion visible when moving with the arrow keys
+  const activeIndex = suggestion?.index;
+  useEffect(() => {
+    if (activeIndex !== undefined) (list.current?.children[activeIndex] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex]);
+
+  const applyContext = (el: HTMLTextAreaElement, context: CompletionContext | null) => {
+    if (!context || context.items.length === 0) {
       setSuggestion(null);
       return;
     }
@@ -268,6 +306,38 @@ function PromptEditor({
     }));
   };
 
+  const updateSuggestion = (text: string, caret: number) => {
+    const gen = ++searchGen.current;
+    if (searchTimer.current !== null) {
+      clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    }
+    const el = textarea.current;
+    if (!el) {
+      setSuggestion(null);
+      return;
+    }
+    const context = getCompletions(text, caret, completion);
+    if (context && context.items.length > 0) {
+      applyContext(el, context);
+      return;
+    }
+    const word = tagsLoaded && isTauri() ? getTagWordQuery(text, caret) : null;
+    if (!word) {
+      setSuggestion(null);
+      return;
+    }
+    searchTimer.current = window.setTimeout(() => {
+      searchTimer.current = null;
+      void searchRemoteTags(word.query).then((matches) => {
+        if (gen !== searchGen.current || textarea.current !== el) return;
+        applyContext(el, tagMatchesToCompletion(matches, word.from, word.to));
+      }).catch(() => {
+        if (gen === searchGen.current) setSuggestion(null);
+      });
+    }, 50);
+  };
+
   const accept = (s: Suggestion, index = s.index) => {
     const item = s.items[index];
     const next = value.slice(0, s.from) + item.insert + value.slice(s.to);
@@ -277,6 +347,8 @@ function PromptEditor({
     requestAnimationFrame(() => {
       textarea.current?.focus();
       textarea.current?.setSelectionRange(caret, caret);
+      // `<lora:` goes straight on to the list of names
+      if (/^<[a-z]+:$/.test(item.insert)) updateSuggestion(next, caret);
     });
   };
 
@@ -293,7 +365,7 @@ function PromptEditor({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!suggestion) return;
+    if (!suggestion || e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
     const count = suggestion.items.length;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -316,16 +388,20 @@ function PromptEditor({
           <Icon name={collapsed ? "chevronDown" : "chevronUp"} size={13} />
         </button>
         <div className="section-actions">
-          {showTools && <IconButton icon="help" title={HELP_TEXT} />}
           <Menu
             align="right"
             trigger={(open) => <IconButton icon="more" title="More" onClick={open} />}
             items={[
               { label: "Insert LoRA", onSelect: () => insertAtCaret("<lora:"), disabled: isNegative },
-              { label: "Insert embedding", onSelect: () => insertAtCaret(" embedding:") },
-              { label: "Insert wildcard", onSelect: () => insertAtCaret("__name__") },
+              { label: "Insert embedding", onSelect: () => insertAtCaret("<embedding:") },
+              { label: "Insert wildcard", onSelect: () => insertAtCaret("<wildcard:") },
               ...(isTauri()
-                ? [{ label: "Open wildcards folder", onSelect: () => void invoke("wildcards_open_folder").catch(() => undefined) }]
+                ? [
+                    { label: "Open wildcards folder", onSelect: () => void invoke("wildcards_open_folder").catch(() => undefined) },
+                    { label: "Open tags folder", onSelect: () => void invoke("tags_open_folder").catch(() => undefined) },
+                    { label: "Reload tags", onSelect: () => void loadTags() },
+                    ...(tagsSummary ? [{ label: tagsSummary, onSelect: () => undefined, disabled: true }] : []),
+                  ]
                 : []),
               { label: "Copy", onSelect: () => void navigator.clipboard?.writeText(value) },
               { label: "Clear", onSelect: () => onChange("") },
@@ -360,11 +436,27 @@ function PromptEditor({
               value={value}
               onChange={(e) => {
                 onChange(e.target.value);
-                updateSuggestion(e.target.value, e.target.selectionStart);
+                // While an IME is converting (Japanese), the text is not final yet
+                if ((e.nativeEvent as InputEvent).isComposing) setSuggestion(null);
+                else updateSuggestion(e.target.value, e.target.selectionStart);
               }}
+              onFocus={() => {
+                if (blurTimer.current !== null) {
+                  clearTimeout(blurTimer.current);
+                  blurTimer.current = null;
+                }
+                onFocus();
+              }}
+              onCompositionEnd={(e) => updateSuggestion(e.currentTarget.value, e.currentTarget.selectionStart)}
               onKeyDown={onKeyDown}
               onClick={(e) => updateSuggestion(value, e.currentTarget.selectionStart)}
-              onBlur={() => setTimeout(() => setSuggestion(null), 150)}
+              onBlur={() => {
+                if (blurTimer.current !== null) clearTimeout(blurTimer.current);
+                blurTimer.current = window.setTimeout(() => {
+                  blurTimer.current = null;
+                  setSuggestion(null);
+                }, 150);
+              }}
               onScroll={(e) => {
                 if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop;
                 if (highlight.current) highlight.current.scrollTop = e.currentTarget.scrollTop;
@@ -374,7 +466,7 @@ function PromptEditor({
             </div>
             {mirrorElement}
             {suggestion && (
-              <div className="completion-list" style={{ left: 34 + suggestion.x, top: suggestion.y }} role="listbox">
+              <div className="completion-list" ref={list} style={{ left: 34 + suggestion.x, top: suggestion.y }} role="listbox">
                 {suggestion.items.map((item, i) => (
                   <div
                     key={`${item.insert}-${i}`}

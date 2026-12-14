@@ -29,6 +29,19 @@ describe("parsePrompt", () => {
     expect(parsed.issues.map((i) => i.severity)).toEqual(["error", "error", "error", "warning"]);
   });
 
+  it("turns <embedding:name> into ComfyUI's embedding syntax", () => {
+    const parsed = parsePrompt("masterpiece,<embedding:easynegative>,smile, <embedding:neg/bad_hands:1.2>");
+    expect(parsed.text).toBe("masterpiece, embedding:easynegative, smile, (embedding:neg/bad_hands:1.2)");
+    expect(parsed.embeddings).toEqual(["easynegative", "neg/bad_hands"]);
+    expect(parsed.issues).toEqual([]);
+  });
+
+  it("reports an embedding tag without a name or with a bad weight", () => {
+    const parsed = parsePrompt("<embedding:> <embedding:x:abc>");
+    expect(parsed.issues.map((i) => i.severity)).toEqual(["error", "error"]);
+    expect(parsed.embeddings).toEqual([]);
+  });
+
   it("finds embeddings and warns when ComfyUI would not see them", () => {
     const parsed = parsePrompt("embedding:easynegative, (embedding:bad_hands:1.2), worst,embedding:x");
     expect(parsed.embeddings).toEqual(["easynegative", "bad_hands", "x"]);
