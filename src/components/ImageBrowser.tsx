@@ -1,5 +1,13 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
+  DEFAULT_IMAGES_FILTER,
+  DEFAULT_IMAGES_SORT,
+  loadImagesFilter,
+  loadImagesSort,
+  saveImagesFilter,
+  saveImagesSort,
+} from "../lib/browserPrefs";
+import {
   filterItems,
   formatFolder,
   imageModels,
@@ -30,6 +38,23 @@ type ConfirmAction =
   | { kind: "deleteFolder"; folder: string; count: number }
   | { kind: "emptyOutput"; count: number };
 
+/** Remembered while the app is running so switching tabs restores folder, selection and details */
+const imageBrowserSession: {
+  view: ImageView;
+  selected: string[];
+  focusId: string | null;
+  anchor: string | null;
+  query: string;
+  scrollTop: number;
+} = {
+  view: { kind: "generated" },
+  selected: [],
+  focusId: null,
+  anchor: null,
+  query: "",
+  scrollTop: 0,
+};
+
 /** Drag data of images dragged from the grid: their paths in the output folder (JSON) */
 const DRAG_TYPE = "application/x-latent-studio-images";
 
@@ -45,23 +70,24 @@ function folderOf(item: GalleryItem): string | null {
 
 /** Images browser: Generated Images (Output) by default, Favorite Images, All Images, and Folders */
 export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBackend, ...actions }: Props) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => imageBrowserSession.query);
   const deferredQuery = useDeferredValue(query);
   /** "all", "source:<GallerySource>", or "model:<model name>" */
-  const [filter, setFilter] = useState("all");
-  const [view, setView] = useState<ImageView>({ kind: "generated" });
+  const [filter, setFilter] = useState(loadImagesFilter);
+  const [view, setView] = useState<ImageView>(() => imageBrowserSession.view);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   /** Parent folder path when creating a new folder ("" = root Image folder), or null */
   const [addingFolder, setAddingFolder] = useState<string | null>(null);
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
-  const [sort, setSort] = useState<ImageSort>("newest");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [focusId, setFocusId] = useState<string | null>(null);
+  const [sort, setSort] = useState<ImageSort>(loadImagesSort);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(imageBrowserSession.selected));
+  const [focusId, setFocusId] = useState<string | null>(() => imageBrowserSession.focusId);
   const [showSettings, setShowSettings] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [selecting, setSelecting] = useState(false);
-  const anchor = useRef<string | null>(null);
+  const anchor = useRef<string | null>(imageBrowserSession.anchor);
+  const viewRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLElement>(null);
   const gridAreaRef = useRef<HTMLDivElement>(null);
   const virtualGridRef = useRef<HTMLDivElement>(null);
@@ -76,6 +102,40 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   }, [gallery.available, gallery.dir, refresh]);
 
   useEffect(() => () => marqueeCleanupRef.current?.(), []);
+
+  // Persist filter and sort across app restarts
+  useEffect(() => {
+    saveImagesFilter(filter);
+  }, [filter]);
+  useEffect(() => {
+    saveImagesSort(sort);
+  }, [sort]);
+
+  // Keep view, selection, focused item and search in memory across tab switches
+  useEffect(() => {
+    imageBrowserSession.view = view;
+    imageBrowserSession.selected = Array.from(selected);
+    imageBrowserSession.focusId = focusId;
+    imageBrowserSession.anchor = anchor.current;
+    imageBrowserSession.query = query;
+  }, [view, selected, focusId, query]);
+
+  // Restore scroll position when returning to the Images tab and save it on leave
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (imageBrowserSession.scrollTop > 0) {
+      el.scrollTop = imageBrowserSession.scrollTop;
+    }
+    return () => {
+      imageBrowserSession.scrollTop = el.scrollTop;
+    };
+  }, []);
+
+  const resetFilterAndSort = () => {
+    setFilter(DEFAULT_IMAGES_FILTER);
+    setSort(DEFAULT_IMAGES_SORT);
+  };
 
   const outputTop = useMemo(
     () => formatFolder(gallery.settings.folderFormat, new Date()).split("/")[0],
@@ -472,8 +532,72 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
     });
   };
 
+  const openFoldersAreaMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          label: "New folder",
+          onSelect: () => setAddingFolder(""),
+        },
+        {
+          label: "Open in Explorer",
+          onSelect: () => void gallery.openFolder("").catch((err) => notify("error", String(err))),
+        },
+      ],
+    });
+  };
+
+  const scrollIndexIntoView = (index: number) => {
+    const scrollEl = scrollRef.current;
+    const gridEl = virtualGridRef.current;
+    if (!scrollEl || !gridEl) return;
+    const row = Math.floor(index / virtual.columns);
+    const gridTop = Math.max(0, gridEl.offsetTop - scrollEl.offsetTop);
+    const itemTop = gridTop + row * virtual.rowStride;
+    const itemBottom = itemTop + virtual.cardHeight;
+    if (itemTop < scrollEl.scrollTop) {
+      scrollEl.scrollTop = itemTop;
+    } else if (itemBottom > scrollEl.scrollTop + scrollEl.clientHeight) {
+      scrollEl.scrollTop = itemBottom - scrollEl.clientHeight;
+    }
+  };
+
+  const moveFocusByKey = (delta: number, shiftKey: boolean) => {
+    if (shown.length === 0) return;
+    const currentIdx = focusId ? shown.findIndex((i) => i.id === focusId) : -1;
+    const nextIdx =
+      currentIdx < 0
+        ? delta >= 0
+          ? 0
+          : shown.length - 1
+        : Math.max(0, Math.min(shown.length - 1, currentIdx + delta));
+    const next = shown[nextIdx];
+    if (shiftKey && anchor.current) {
+      const a = shown.findIndex((i) => i.id === anchor.current);
+      if (a >= 0) {
+        const range = shown.slice(Math.min(a, nextIdx), Math.max(a, nextIdx) + 1).map((i) => i.id);
+        setSelected(new Set(range));
+        setFocusId(next.id);
+        scrollIndexIntoView(nextIdx);
+        viewRef.current?.focus({ preventScroll: true });
+        return;
+      }
+    }
+    setSelected(new Set([next.id]));
+    setFocusId(next.id);
+    anchor.current = next.id;
+    scrollIndexIntoView(nextIdx);
+    viewRef.current?.focus({ preventScroll: true });
+  };
+
+  const isDefaultFilterSort = filter === DEFAULT_IMAGES_FILTER && sort === DEFAULT_IMAGES_SORT;
+
   return (
     <div
+      ref={viewRef}
       className="models-view images-view"
       tabIndex={-1}
       onKeyDown={(e) => {
@@ -482,6 +606,31 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
           e.target instanceof HTMLTextAreaElement ||
           e.target instanceof HTMLSelectElement;
         if (confirm || inField) return;
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          moveFocusByKey(-1, e.shiftKey);
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          moveFocusByKey(1, e.shiftKey);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          moveFocusByKey(-virtual.columns, e.shiftKey);
+          return;
+        }
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          moveFocusByKey(virtual.columns, e.shiftKey);
+          return;
+        }
+        if (e.key === "Enter" && focus && !(e.target instanceof HTMLButtonElement)) {
+          e.preventDefault();
+          actions.onOpen(focus);
+          return;
+        }
         if (e.key === "Delete") remove(selectedItems);
         if (e.key === "a" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
@@ -522,52 +671,60 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
         {gallery.available && gallery.dir && (
           <>
             <div className="sidebar-divider" />
-            <div className="sidebar-heading">
-              <span>Folders</span>
-              <IconButton icon="plus" title="New folder" size={14} onClick={() => setAddingFolder("")} />
+            <div className="sidebar-folders" onContextMenu={openFoldersAreaMenu}>
+              <div className="sidebar-heading">
+                <span>Folders</span>
+              </div>
+              {displayedFolders.map((f) => {
+                const depth = f.split("/").length - 1;
+                const isRenaming = renamingFolder === f;
+                return (
+                  <div key={`folder:${f}`} className="sidebar-folder-group">
+                    {isRenaming ? (
+                      <NewFolderInput
+                        initialValue={f.split("/").pop() ?? f}
+                        placeholder="Folder name"
+                        style={{ marginLeft: 14 + depth * 12 }}
+                        onCreate={(name) => commitRenameFolder(f, name)}
+                        onCancel={() => setRenamingFolder(null)}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        className={`kind-item folder-item ${view.kind === "folder" && view.folder === f ? "active" : ""} ${dropTarget === f ? "drop-target" : ""}`}
+                        style={{ paddingLeft: 14 + depth * 12 }}
+                        title={`${rootName}/${f} · Drop images here to move them`}
+                        onClick={() => selectView({ kind: "folder", folder: f })}
+                        onContextMenu={(e) => openFolderMenu(f, e)}
+                        {...dropProps(f)}
+                      >
+                        <span className="folder-name">
+                          <Icon name="folder" size={13} />
+                          {f.split("/").pop()}
+                        </span>
+                        <span className="count">{folderCounts.get(f) ?? 0}</span>
+                      </button>
+                    )}
+                    {addingFolder === f && (
+                      <NewFolderInput
+                        placeholder="Subfolder name"
+                        style={{ marginLeft: 26 + depth * 12 }}
+                        onCreate={(name) => createFolder(`${f}/${name}`)}
+                        onCancel={() => setAddingFolder(null)}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+              {addingFolder === "" && (
+                <NewFolderInput
+                  placeholder="Folder name"
+                  style={{ marginLeft: 14 }}
+                  onCreate={createFolder}
+                  onCancel={() => setAddingFolder(null)}
+                />
+              )}
             </div>
-            {displayedFolders.map((f) => {
-              const depth = f.split("/").length - 1;
-              const isRenaming = renamingFolder === f;
-              return (
-                <div key={`folder:${f}`} className="sidebar-folder-group">
-                  {isRenaming ? (
-                    <NewFolderInput
-                      initialValue={f.split("/").pop() ?? f}
-                      placeholder="Folder name"
-                      style={{ marginLeft: 14 + depth * 12 }}
-                      onCreate={(name) => commitRenameFolder(f, name)}
-                      onCancel={() => setRenamingFolder(null)}
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      className={`kind-item folder-item ${view.kind === "folder" && view.folder === f ? "active" : ""} ${dropTarget === f ? "drop-target" : ""}`}
-                      style={{ paddingLeft: 14 + depth * 12 }}
-                      title={`${rootName}/${f} · Drop images here to move them`}
-                      onClick={() => selectView({ kind: "folder", folder: f })}
-                      onContextMenu={(e) => openFolderMenu(f, e)}
-                      {...dropProps(f)}
-                    >
-                      <span className="folder-name">
-                        <Icon name="folder" size={13} />
-                        {f.split("/").pop()}
-                      </span>
-                      <span className="count">{folderCounts.get(f) ?? 0}</span>
-                    </button>
-                  )}
-                  {addingFolder === f && (
-                    <NewFolderInput
-                      placeholder="Subfolder name"
-                      style={{ marginLeft: 26 + depth * 12 }}
-                      onCreate={(name) => createFolder(`${f}/${name}`)}
-                      onCancel={() => setAddingFolder(null)}
-                    />
-                  )}
-                </div>
-              );
-            })}
-            {addingFolder === "" && <NewFolderInput onCreate={createFolder} onCancel={() => setAddingFolder(null)} />}
           </>
         )}
       </aside>
@@ -620,6 +777,14 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
               <option value="cfg-asc">CFG: lowest first</option>
             </optgroup>
           </select>
+          <IconButton
+            icon="restore"
+            className="filter-reset-button"
+            size={14}
+            title="Reset filter and sort"
+            disabled={isDefaultFilterSort}
+            onClick={resetFilterAndSort}
+          />
           <span className="spacer" />
           {selectedItems.length > 1 && <span className="muted small">{selectedItems.length} selected</span>}
           {gallery.available && (
