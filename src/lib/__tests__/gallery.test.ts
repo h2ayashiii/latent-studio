@@ -9,10 +9,12 @@ import {
   formatFileName,
   filterItems,
   formatFolder,
+  imageModels,
   itemFromFile,
   metadataFor,
   paramsFromMetadata,
   parseParametersText,
+  sortItems,
   type GalleryFile,
 } from "../gallery";
 
@@ -207,6 +209,25 @@ describe("file name format", () => {
     expect(item.source).toBe("comfyui");
     expect(item.recalled).toEqual({ prompt: "a cat", negativePrompt: "blurry", seed: 5, sampler: "euler" });
     expect(item.prompt).toBe("a cat");
+  });
+
+  it("filters by model and sorts by size, steps and cfg", () => {
+    const a = itemFromFile(
+      file({ path: "a.png", size: 300, modified: 3000, parameters: "cat\nSteps: 20, CFG scale: 7, Model: alpha" }),
+    );
+    const b = itemFromFile(
+      file({ path: "b.png", size: 100, modified: 2000, parameters: "dog\nSteps: 40, CFG scale: 5, Model: beta" }),
+    );
+    const c = itemFromFile(file({ path: "c.png", size: 200, modified: 1000 }));
+    const list = [a, b, c];
+    expect(imageModels(list)).toEqual(["alpha", "beta"]);
+    expect(filterItems(list, "", "all", false, "beta").map((i) => i.path)).toEqual(["b.png"]);
+    expect(sortItems(list, "size-desc").map((i) => i.path)).toEqual(["a.png", "c.png", "b.png"]);
+    expect(sortItems(list, "size-asc").map((i) => i.path)).toEqual(["b.png", "c.png", "a.png"]);
+    expect(sortItems(list, "steps-desc").map((i) => i.path)).toEqual(["b.png", "a.png", "c.png"]);
+    expect(sortItems(list, "steps-asc").map((i) => i.path)).toEqual(["a.png", "b.png", "c.png"]);
+    expect(sortItems(list, "cfg-desc").map((i) => i.path)).toEqual(["a.png", "b.png", "c.png"]);
+    expect(sortItems(list, "cfg-asc").map((i) => i.path)).toEqual(["b.png", "a.png", "c.png"]);
   });
 
   it("checks the format", () => {

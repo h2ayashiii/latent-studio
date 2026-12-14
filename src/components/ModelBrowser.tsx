@@ -8,18 +8,23 @@ import {
   kindLabel,
   loadThumbnail,
   modelTitle,
+  sortModels,
   triggerWords,
   type InfoFilter,
   type JobSummary,
   type ModelEntry,
   type Models,
   type ModelSettings,
+  type ModelSort,
 } from "../lib/models";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
+import { modelMenuItems, modelUses, type ModelUse } from "./modelMenu";
+import { RenameDialog } from "./RenameDialog";
 
-/** What a model can be used for in the active project */
-export type ModelUse = "model" | "vae" | "prompt" | "negativePrompt";
+export type { ModelUse };
 
 interface Props {
   models: Models;
@@ -211,59 +216,40 @@ function UserInfoEditor({
   );
 }
 
-/** Civitai's preview images; the large view shows one at a time */
-function Previews({ urls }: { urls: string[] }) {
-  const [open, setOpen] = useState<number | null>(null);
-  if (urls.length < 2) return null;
-  return (
-    <div className="model-previews">
-      <div className="model-section-label">Previews from Civitai ({urls.length})</div>
-      <div className="model-preview-strip">
-        {urls.map((url, i) => (
-          <button key={url} type="button" className={open === i ? "active" : ""} onClick={() => setOpen(open === i ? null : i)}>
-            <img src={url} alt="" loading="lazy" referrerPolicy="no-referrer" draggable={false} />
-          </button>
-        ))}
-      </div>
-      {open !== null && (
-        <img className="model-preview-large" src={urls[open]} alt="" referrerPolicy="no-referrer" onClick={() => setOpen(null)} />
-      )}
-    </div>
-  );
+function splitFileName(fileName: string): { stem: string; ext: string } {
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0) return { stem: fileName, ext: "" };
+  return { stem: fileName.slice(0, dot), ext: fileName.slice(dot) };
 }
 
 function Details({
   entry,
   models,
+  editing,
+  onSetEditing,
   onUse,
+  onRename,
+  onDelete,
+  onContextMenu,
   run,
   notify,
 }: {
   entry: ModelEntry;
   models: Models;
+  editing: boolean;
+  onSetEditing: (v: boolean) => void;
   onUse: Props["onUse"];
+  onRename: () => void;
+  onDelete: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
   run: (job: () => Promise<JobSummary>) => void;
   notify: Props["notify"];
 }) {
   const info = entry.info;
-  const [editing, setEditing] = useState(false);
-  useEffect(() => setEditing(false), [entry.path]);
   const words = triggerWords(entry);
   const description = useMemo(() => (info?.description ? plainText(info.description) : ""), [info?.description]);
   const [showDescription, setShowDescription] = useState(false);
-  const uses: [ModelUse, string][] =
-    entry.kind === "checkpoints"
-      ? [["model", "Use as model"]]
-      : entry.kind === "vae"
-        ? [["vae", "Use as VAE"]]
-        : entry.kind === "loras"
-          ? [["prompt", "Add to prompt"]]
-          : entry.kind === "embeddings"
-            ? [
-                ["prompt", "Add to prompt"],
-                ["negativePrompt", "Add to negative"],
-              ]
-            : [];
+  const uses = modelUses(entry);
 
   const rows: [string, string | null | undefined][] = [
     ["File", entry.comfyName],
@@ -280,37 +266,11 @@ function Details({
 
   return (
     <div className="model-details">
-      <Thumbnail entry={entry} large />
-      <div className="model-details-title">{modelTitle(entry)}</div>
-      <div className="model-actions">
-        {uses.map(([use, label]) => (
-          <button key={use} type="button" className="primary-button" onClick={() => onUse(entry, use)}>
-            {label}
-          </button>
-        ))}
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={models.busy}
-          onClick={() => run(() => models.fetchCivitai([entry.path], entry.civitai !== null))}
-        >
-          {entry.civitai ? "Refresh from Civitai" : "Get info from Civitai"}
-        </button>
-        {!entry.sha256 && (
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={models.busy}
-            onClick={() => run(() => models.hash([entry.path]))}
-          >
-            Compute hash
-          </button>
-        )}
-        <button type="button" className="secondary-button" onClick={() => setEditing((v) => !v)}>
-          Edit info
-        </button>
+      <div onContextMenu={onContextMenu}>
+        <Thumbnail entry={entry} large />
       </div>
-      {editing && <UserInfoEditor entry={entry} models={models} onClose={() => setEditing(false)} notify={notify} />}
+      <div className="model-details-title">{modelTitle(entry)}</div>
+      {editing && <UserInfoEditor entry={entry} models={models} onClose={() => onSetEditing(false)} notify={notify} />}
       {entry.user?.notes && !editing && <div className="model-notes">{entry.user.notes}</div>}
       <dl className="model-fields">
         {rows
@@ -352,7 +312,6 @@ function Details({
           ))}
         </div>
       )}
-      <Previews urls={entry.previewUrls ?? []} />
       {description && (
         <div className="model-description">
           <button type="button" className="link-button small" onClick={() => setShowDescription((v) => !v)}>
@@ -361,24 +320,58 @@ function Details({
           {showDescription && <p>{description}</p>}
         </div>
       )}
-      <div className="model-links">
-        {info?.url && (
+      <div className="detail-actions-section">
+        <div className="model-actions">
+          {uses.map(([use, label]) => (
+            <button key={use} type="button" className="primary-button" onClick={() => onUse(entry, use)}>
+              {label}
+            </button>
+          ))}
           <button
             type="button"
-            className="link-button small"
-            title={`Open ${info.url} in the browser`}
-            onClick={() => openUrl(info.url!).catch((e) => notify("error", `Could not open the page: ${String(e)}`))}
+            className="secondary-button"
+            disabled={models.busy}
+            onClick={() => run(() => models.fetchCivitai([entry.path], entry.civitai !== null))}
           >
-            Civitai ↗
+            {entry.civitai ? "Refresh from Civitai" : "Get info from Civitai"}
           </button>
-        )}
-        <button
-          type="button"
-          className="link-button small"
-          onClick={() => revealItemInDir(entry.path).catch((e) => notify("error", `Could not show the file: ${String(e)}`))}
-        >
-          Show in folder
-        </button>
+          {!entry.sha256 && (
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={models.busy}
+              onClick={() => run(() => models.hash([entry.path]))}
+            >
+              Compute hash
+            </button>
+          )}
+          <button type="button" className="secondary-button" onClick={() => onSetEditing(!editing)}>
+            Edit info
+          </button>
+          {info?.url && (
+            <button
+              type="button"
+              className="secondary-button"
+              title={`Open ${info.url} in the browser`}
+              onClick={() => openUrl(info.url!).catch((e) => notify("error", `Could not open the page: ${String(e)}`))}
+            >
+              Civitai ↗
+            </button>
+          )}
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => revealItemInDir(entry.path).catch((e) => notify("error", `Could not show the file: ${String(e)}`))}
+          >
+            Show in folder
+          </button>
+          <button type="button" className="secondary-button" onClick={onRename}>
+            Rename file
+          </button>
+          <button type="button" className="secondary-button danger" onClick={onDelete}>
+            Move to the recycle bin
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -388,13 +381,21 @@ function Details({
 export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notify }: Props) {
   const [kind, setKind] = useState<string | null>(kindRequest.kind);
   const [query, setQuery] = useState("");
-  const [baseModel, setBaseModel] = useState<string | null>(null);
-  const [infoFilter, setInfoFilter] = useState<InfoFilter>("all");
+  /** "all", "base:<baseModel>", "kind:<kind>", or "info:<withInfo|withoutInfo>" */
+  const [filter, setFilter] = useState("all");
+  const [sort, setSort] = useState<ModelSort>("name-asc");
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [editingPath, setEditingPath] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [renaming, setRenaming] = useState<ModelEntry | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ModelEntry | null>(null);
   const { list, refresh } = models;
 
-  useEffect(() => setKind(kindRequest.kind), [kindRequest]);
+  useEffect(() => {
+    setKind(kindRequest.kind);
+    setFilter((f) => (f.startsWith("kind:") ? "all" : f));
+  }, [kindRequest]);
   useEffect(() => {
     if (models.available && !list) refresh().catch((e) => notify("error", String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -403,10 +404,35 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   const entries = list?.entries ?? [];
   const counts = useMemo(() => kindCounts(entries), [entries]);
   const bases = useMemo(() => baseModels(entries), [entries]);
-  const shown = useMemo(
-    () => filterModels(entries, { kind, query, baseModel, info: infoFilter }),
-    [entries, kind, query, baseModel, infoFilter],
-  );
+
+  // Reset a base-model or kind filter if it is no longer present in the list
+  useEffect(() => {
+    if (entries.length === 0) return;
+    if (filter.startsWith("base:") && !bases.includes(filter.slice("base:".length))) {
+      setFilter("all");
+    } else if (filter.startsWith("kind:") && !counts.some(([k]) => k === filter.slice("kind:".length))) {
+      setFilter("all");
+    }
+  }, [filter, bases, counts, entries.length]);
+
+  const selectKind = (next: string | null) => {
+    setKind(next);
+    if (filter.startsWith("kind:")) setFilter("all");
+  };
+
+  const selectFilter = (next: string) => {
+    setFilter(next);
+    if (next.startsWith("kind:")) setKind(null);
+  };
+
+  const shown = useMemo(() => {
+    const baseModel = filter.startsWith("base:") ? filter.slice("base:".length) : null;
+    const filterKind = filter.startsWith("kind:") ? filter.slice("kind:".length) : null;
+    const info: InfoFilter = filter.startsWith("info:") ? (filter.slice("info:".length) as InfoFilter) : "all";
+    const filtered = filterModels(entries, { kind: filterKind ?? kind, query, baseModel, info });
+    return sortModels(filtered, sort);
+  }, [entries, kind, query, filter, sort]);
+  const effectiveKind = filter.startsWith("kind:") ? filter.slice("kind:".length) : kind;
   const selected = entries.find((e) => e.path === selectedPath) ?? null;
   // Not looked up yet, and missing information or a preview: models with both (from a .cm-info.json and an image
   // next to the file, for example) are not looked up again
@@ -417,6 +443,55 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
       .then((summary) => {
         notify(summary.failed.length ? "warning" : "info", summaryText(summary));
         for (const failure of summary.failed.slice(0, 3)) notify("error", failure);
+      })
+      .catch((e) => notify("error", String(e)));
+  };
+
+  const openModelMenu = (entry: ModelEntry, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedPath(entry.path);
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: modelMenuItems(entry, {
+        busy: models.busy,
+        onUse,
+        onFetchCivitai: (target) => run(() => models.fetchCivitai([target.path], target.civitai !== null)),
+        onHash: (target) => run(() => models.hash([target.path])),
+        onEditInfo: (target) => {
+          setSelectedPath(target.path);
+          setEditingPath(target.path);
+        },
+        onRename: (target) => setRenaming(target),
+        onDelete: (target) => setConfirmDelete(target),
+        notify,
+      }),
+    });
+  };
+
+  const executeRename = (entry: ModelEntry, newName: string) => {
+    setRenaming(null);
+    const { stem } = splitFileName(entry.fileName);
+    if (newName === stem) return;
+    void models
+      .rename(entry.path, newName)
+      .then((nextPath) => {
+        notify("info", `Renamed to ${nextPath.split(/[\\/]/).pop() ?? newName}`);
+        if (selectedPath === entry.path) setSelectedPath(nextPath);
+        if (editingPath === entry.path) setEditingPath(nextPath);
+      })
+      .catch((e) => notify("error", String(e)));
+  };
+
+  const executeDelete = (entry: ModelEntry) => {
+    setConfirmDelete(null);
+    void models
+      .remove(entry.path)
+      .then(() => {
+        notify("info", `Moved ${entry.fileName} to the recycle bin`);
+        if (selectedPath === entry.path) setSelectedPath(null);
+        if (editingPath === entry.path) setEditingPath(null);
       })
       .catch((e) => notify("error", String(e)));
   };
@@ -441,15 +516,16 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   }
 
   const progress = models.progress;
+  const renamingParts = renaming ? splitFileName(renaming.fileName) : null;
   return (
     <div className="models-view">
       <aside className="models-sidebar">
-        <button type="button" className={`kind-item ${kind === null ? "active" : ""}`} onClick={() => setKind(null)}>
+        <button type="button" className={`kind-item ${kind === null ? "active" : ""}`} onClick={() => selectKind(null)}>
           <span>All models</span>
           <span className="count">{entries.length}</span>
         </button>
         {counts.map(([k, count]) => (
-          <button key={k} type="button" className={`kind-item ${kind === k ? "active" : ""}`} onClick={() => setKind(k)}>
+          <button key={k} type="button" className={`kind-item ${kind === k ? "active" : ""}`} onClick={() => selectKind(k)}>
             <span>{kindLabel(k)}</span>
             <span className="count">{count}</span>
           </button>
@@ -467,20 +543,44 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
-          <select className="text-input" value={baseModel ?? ""} onChange={(e) => setBaseModel(e.target.value || null)}>
-            <option value="">All base models</option>
-            {bases.map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
+          <select className="text-input" value={filter} onChange={(e) => selectFilter(e.target.value)}>
+            <option value="all">All models</option>
+            {bases.length > 0 && (
+              <optgroup label="Base model">
+                {bases.map((b) => (
+                  <option key={`base:${b}`} value={`base:${b}`}>
+                    {b}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {counts.length > 0 && (
+              <optgroup label="Kind">
+                {counts.map(([k]) => (
+                  <option key={`kind:${k}`} value={`kind:${k}`}>
+                    {kindLabel(k)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <optgroup label="Information">
+              <option value="info:withInfo">{INFO_FILTERS.withInfo}</option>
+              <option value="info:withoutInfo">{INFO_FILTERS.withoutInfo}</option>
+            </optgroup>
           </select>
-          <select className="text-input" value={infoFilter} onChange={(e) => setInfoFilter(e.target.value as InfoFilter)}>
-            {(Object.keys(INFO_FILTERS) as InfoFilter[]).map((k) => (
-              <option key={k} value={k}>
-                {INFO_FILTERS[k]}
-              </option>
-            ))}
+          <select className="text-input" value={sort} onChange={(e) => setSort(e.target.value as ModelSort)}>
+            <optgroup label="Name">
+              <option value="name-asc">Name: A → Z</option>
+              <option value="name-desc">Name: Z → A</option>
+            </optgroup>
+            <optgroup label="File size">
+              <option value="size-desc">Size: largest first</option>
+              <option value="size-asc">Size: smallest first</option>
+            </optgroup>
+            <optgroup label="Modified">
+              <option value="modified-desc">Modified: newest first</option>
+              <option value="modified-asc">Modified: oldest first</option>
+            </optgroup>
           </select>
           <span className="spacer" />
           <button
@@ -547,16 +647,20 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
                 key={entry.path}
                 type="button"
                 className={`model-card ${entry.path === selectedPath ? "selected" : ""}`}
-                onClick={() => setSelectedPath(entry.path)}
+                onClick={() => {
+                  setSelectedPath(entry.path);
+                  if (editingPath !== entry.path) setEditingPath(null);
+                }}
                 onDoubleClick={() => {
                   if (entry.kind === "checkpoints") onUse(entry, "model");
                 }}
+                onContextMenu={(e) => openModelMenu(entry, e)}
                 title={entry.comfyName}
               >
                 <Thumbnail entry={entry} />
                 <div className="model-card-title">{modelTitle(entry)}</div>
                 <div className="model-card-sub">
-                  {kind === null && <span className="kind-badge">{kindLabel(entry.kind)}</span>}
+                  {effectiveKind === null && <span className="kind-badge">{kindLabel(entry.kind)}</span>}
                   {entry.info?.baseModel && <span>{entry.info.baseModel}</span>}
                   <span>{formatSize(entry.size)}</span>
                   {entry.civitai === "notFound" && <span className="muted">not on Civitai</span>}
@@ -569,11 +673,43 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
 
       <aside className="models-detail-panel">
         {selected ? (
-          <Details entry={selected} models={models} onUse={onUse} run={run} notify={notify} />
+          <Details
+            entry={selected}
+            models={models}
+            editing={editingPath === selected.path}
+            onSetEditing={(v) => setEditingPath(v ? selected.path : null)}
+            onUse={onUse}
+            onRename={() => setRenaming(selected)}
+            onDelete={() => setConfirmDelete(selected)}
+            onContextMenu={(e) => openModelMenu(selected, e)}
+            run={run}
+            notify={notify}
+          />
         ) : (
           <div className="models-empty small">Select a model to see its details</div>
         )}
       </aside>
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+      {renaming && renamingParts && (
+        <RenameDialog
+          title="Rename model file"
+          initialValue={renamingParts.stem}
+          suffix={renamingParts.ext}
+          detail="Sidecar preview and info files are renamed along with the model."
+          onConfirm={(name) => executeRename(renaming, name)}
+          onCancel={() => setRenaming(null)}
+        />
+      )}
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete model"
+          message={`Move "${confirmDelete.fileName}" to the recycle bin?`}
+          detail="Any preview image or info files beside this model will also be moved to the recycle bin."
+          confirmLabel="Move to recycle bin"
+          onConfirm={() => executeDelete(confirmDelete)}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
     </div>
   );
 }

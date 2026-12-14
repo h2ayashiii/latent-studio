@@ -132,6 +132,20 @@ impl Store {
         write_json(&self.cache.join("civitai").join(format!("{sha256}.json")), record)
     }
 
+    /// Removes any legacy cached Civitai record and thumbnail in local app data for `sha256`.
+    pub fn remove_civitai(&self, sha256: &str) {
+        if !is_sha256(sha256) {
+            return;
+        }
+        let json = self.cache.join("civitai").join(format!("{sha256}.json"));
+        if let Some(record) = read_json::<CivitaiRecord>(&json) {
+            if let Some(thumb) = record.thumbnail {
+                let _ = std::fs::remove_file(self.thumbs_dir().join(thumb));
+            }
+        }
+        let _ = std::fs::remove_file(json);
+    }
+
     pub fn user_infos(&self) -> HashMap<String, UserInfo> {
         read_json(&self.dir.join("user.json")).unwrap_or_default()
     }
@@ -160,6 +174,22 @@ pub fn make_thumbnail(bytes: &[u8], size: u32) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
         .encode_image(&thumb)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Smaller copy of an image as PNG, at most `size` pixels on each side (supports text chunk metadata)
+pub fn make_png_thumbnail(bytes: &[u8], size: u32) -> Result<Vec<u8>, String> {
+    let image = image::load_from_memory(bytes).map_err(|e| format!("Not a supported image: {e}"))?;
+    let thumb = image.thumbnail(size, size);
+    let normalized = if thumb.color().has_alpha() {
+        image::DynamicImage::ImageRgba8(thumb.to_rgba8())
+    } else {
+        image::DynamicImage::ImageRgb8(thumb.to_rgb8())
+    };
+    let mut out = Vec::new();
+    normalized
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
     Ok(out)
 }

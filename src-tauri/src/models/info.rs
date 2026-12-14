@@ -4,9 +4,14 @@
 //! All three are read into one `ModelInfo`. Unknown or missing fields are ignored.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// PNG text chunk keyword for model metadata embedded in `<stem>.preview.png`
+pub const EMBEDDED_META_KEY: &str = "latent-studio-model";
+pub const EMBEDDED_META_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +33,29 @@ pub struct ModelInfo {
     pub description: Option<String>,
     /// Model page on Civitai
     pub url: Option<String>,
+}
+
+/// Civitai metadata embedded directly inside `<model>.preview.png`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddedModelMeta {
+    pub version: u32,
+    pub fetched_at: i64,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    pub info: ModelInfo,
+}
+
+/// Reads embedded Civitai metadata from a PNG preview file beside a model.
+pub fn read_embedded(path: &Path) -> Option<EmbeddedModelMeta> {
+    let text = crate::gallery::meta::read_png_text_chunk(path, EMBEDDED_META_KEY)?;
+    serde_json::from_str::<EmbeddedModelMeta>(&text).ok()
+}
+
+/// Embeds Civitai metadata into a PNG image's text chunk (before IDAT).
+pub fn embed_in_png(png_bytes: &[u8], meta: &EmbeddedModelMeta) -> Result<Vec<u8>, String> {
+    let json = serde_json::to_string(meta).map_err(|e| e.to_string())?;
+    crate::gallery::meta::with_text_chunk(png_bytes, EMBEDDED_META_KEY, &json)
 }
 
 impl ModelInfo {
