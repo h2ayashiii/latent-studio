@@ -701,6 +701,7 @@ impl Gallery {
         (image, changed)
     }
 
+    #[cfg(test)]
     pub fn list(&self) -> GalleryList {
         self.list_with_prune(false)
     }
