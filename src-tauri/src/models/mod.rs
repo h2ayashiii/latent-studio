@@ -171,7 +171,7 @@ impl ModelManager {
             settings: Mutex::new(None),
             job: Mutex::new(None),
             progress,
-            suppress: WatchSuppress::new(),
+            suppress: WatchSuppress::shared(),
             watcher: Mutex::new(None),
         }
     }

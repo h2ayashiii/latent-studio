@@ -20,7 +20,7 @@ pub struct WatchSuppress {
 }
 
 impl WatchSuppress {
-    pub fn new() -> Arc<Self> {
+    pub fn shared() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn suppresses_paths_and_descendants_temporarily() {
-        let sup = WatchSuppress::new();
+        let sup = WatchSuppress::shared();
         sup.suppress_for(Path::new("/out/Keep"), Duration::from_secs(5));
         assert!(sup.is_suppressed(Path::new("/out/Keep")));
         assert!(sup.is_suppressed(Path::new("/out/Keep/sub/a.png")));
