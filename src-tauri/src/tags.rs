@@ -4,11 +4,12 @@
 //! field with names separated by commas). Files in another format are skipped, not loaded.
 //! The result is one list sorted by count, so the frontend can stop searching at the first hits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 
 /// A file larger than this is skipped (tag lists are a few MB)
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
@@ -17,8 +18,10 @@ const MAX_TAGS: usize = 300_000;
 const MAX_TAG_LEN: usize = 100;
 const MAX_ALIASES: usize = 20;
 
-#[derive(Debug, Default, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+pub const DEFAULT_SEARCH_LIMIT: usize = 30;
+pub const MIN_QUERY_CHARS: usize = 3;
+
+#[derive(Debug, Default, PartialEq)]
 pub struct TagDictionary {
     pub dir: String,
     /// Lowercase, words joined with `_`; sorted by count (most used first)
@@ -30,15 +33,40 @@ pub struct TagDictionary {
     /// Files that were loaded, with the number of tags each had
     pub files: Vec<TagFile>,
     pub skipped: Vec<SkippedFile>,
+    /// First 2 chars of any `_`-separated word in `tags[i]` -> indices in `count` order
+    tag_buckets: HashMap<String, Vec<u32>>,
+    /// First 2 chars of any `_`-separated word in `aliases[j].1` -> positions in `aliases` in `count` order
+    alias_buckets: HashMap<String, Vec<u32>>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagLoadSummary {
+    pub dir: String,
+    pub total: usize,
+    pub files: Vec<TagFile>,
+    pub skipped: Vec<SkippedFile>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagMatch {
+    pub tag: String,
+    pub count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+}
+
+#[derive(Default)]
+pub struct TagState(pub RwLock<TagDictionary>);
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TagFile {
     pub name: String,
     pub tags: usize,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SkippedFile {
     pub name: String,
     pub reason: String,
@@ -114,12 +142,14 @@ struct Entry {
 /// Reads one file into `tags`. Returns the number of tags it had, or why it was skipped.
 fn read_file(text: &str, tags: &mut HashMap<String, Entry>) -> Result<usize, String> {
     let mut rows = 0usize;
-    let mut valid = 0usize;
+    let mut wrong_cols = 0usize;
     let mut first = true;
+    let mut parsed: Vec<(String, u64, Vec<String>)> = Vec::new();
     for_each_record(text, |fields| {
         let was_first = std::mem::take(&mut first);
         if fields.len() != 3 {
             rows += 1;
+            wrong_cols += 1;
             return;
         }
         if was_first && fields[0].trim().eq_ignore_ascii_case("tag") && fields[1].trim().eq_ignore_ascii_case("count")
@@ -138,27 +168,32 @@ fn read_file(text: &str, tags: &mut HashMap<String, Entry>) -> Result<usize, Str
         if tag.is_empty() || tag.chars().count() > MAX_TAG_LEN || tag.starts_with('#') {
             return;
         }
-        valid += 1;
-        let entry = tags.entry(tag.clone()).or_default();
-        entry.count = entry.count.max(count);
-        for alias in fields[2].split(',').map(normalize) {
-            if alias.is_empty()
-                || alias == tag
-                || alias.chars().count() > MAX_TAG_LEN
-                || entry.aliases.len() >= MAX_ALIASES
-                || entry.aliases.contains(&alias)
-            {
-                continue;
-            }
-            entry.aliases.push(alias);
-        }
+        let aliases: Vec<String> = fields[2]
+            .split(',')
+            .map(normalize)
+            .filter(|a| !a.is_empty() && *a != tag && a.chars().count() <= MAX_TAG_LEN)
+            .collect();
+        parsed.push((tag, count, aliases));
     });
-    if valid == 0 {
+    let valid = parsed.len();
+    if valid == 0 || wrong_cols > valid {
         return Err(if rows == 0 {
             "empty".to_string()
         } else {
-            "no rows in the format tag,count,aliases".to_string()
+            "not in the format tag,count,aliases".to_string()
         });
+    }
+    for (tag, count, aliases) in parsed {
+        let entry = tags.entry(tag).or_default();
+        entry.count = entry.count.max(count);
+        for alias in aliases {
+            if entry.aliases.len() >= MAX_ALIASES {
+                break;
+            }
+            if !entry.aliases.contains(&alias) {
+                entry.aliases.push(alias);
+            }
+        }
     }
     Ok(valid)
 }
@@ -203,22 +238,134 @@ pub fn load(dir: &Path) -> TagDictionary {
     sorted.sort_by(|a, b| b.1.count.cmp(&a.1.count).then_with(|| a.0.cmp(&b.0)));
     sorted.truncate(MAX_TAGS);
     for (index, (tag, entry)) in sorted.into_iter().enumerate() {
+        let idx = index as u32;
+        add_word_prefixes(&tag, idx, &mut dictionary.tag_buckets);
         dictionary.tags.push(tag);
         dictionary.counts.push(entry.count);
-        dictionary.aliases.extend(entry.aliases.into_iter().map(|a| (index as u32, a)));
+        for alias in entry.aliases {
+            let alias_idx = dictionary.aliases.len() as u32;
+            add_word_prefixes(&alias, alias_idx, &mut dictionary.alias_buckets);
+            dictionary.aliases.push((idx, alias));
+        }
     }
     dictionary
 }
 
+fn prefix2(s: &str) -> Option<String> {
+    let mut chars = s.chars();
+    let a = chars.next()?;
+    let b = chars.next()?;
+    let mut out = String::with_capacity(a.len_utf8() + b.len_utf8());
+    out.push(a);
+    out.push(b);
+    Some(out)
+}
+
+/// Registers the first 2 characters of each `_`-separated word so both `startsWith` and
+/// word-start (`_query`) searches only scan the matching bucket.
+fn add_word_prefixes(name: &str, value: u32, buckets: &mut HashMap<String, Vec<u32>>) {
+    let mut seen: Vec<String> = Vec::new();
+    for part in name.split('_') {
+        if let Some(key) = prefix2(part) {
+            if !seen.contains(&key) {
+                buckets.entry(key.clone()).or_default().push(value);
+                seen.push(key);
+            }
+        }
+    }
+}
+
+pub fn normalize_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && matches!(chars.peek(), Some('(' | ')')) {
+            out.push(chars.next().unwrap());
+        } else {
+            out.push(c);
+        }
+    }
+    normalize(&out)
+}
+
+pub fn search(dict: &TagDictionary, raw_query: &str, limit: usize) -> Vec<TagMatch> {
+    let query = normalize_query(raw_query);
+    if query.chars().count() < MIN_QUERY_CHARS || limit == 0 {
+        return Vec::new();
+    }
+    let Some(key) = prefix2(&query) else { return Vec::new() };
+    let word_query = format!("_{query}");
+    let mut found = Vec::with_capacity(limit);
+    let mut seen = HashSet::new();
+
+    if let Some(bucket) = dict.tag_buckets.get(&key) {
+        for &idx in bucket {
+            if found.len() >= limit {
+                return found;
+            }
+            let tag = &dict.tags[idx as usize];
+            if tag.starts_with(&query) && seen.insert(idx) {
+                found.push(TagMatch { tag: tag.clone(), count: dict.counts[idx as usize], alias: None });
+            }
+        }
+        for &idx in bucket {
+            if found.len() >= limit {
+                return found;
+            }
+            if seen.contains(&idx) {
+                continue;
+            }
+            let tag = &dict.tags[idx as usize];
+            if tag.contains(&word_query) && seen.insert(idx) {
+                found.push(TagMatch { tag: tag.clone(), count: dict.counts[idx as usize], alias: None });
+            }
+        }
+    }
+
+    if let Some(bucket) = dict.alias_buckets.get(&key) {
+        for &alias_idx in bucket {
+            if found.len() >= limit {
+                return found;
+            }
+            let (idx, alias) = &dict.aliases[alias_idx as usize];
+            if seen.contains(idx) {
+                continue;
+            }
+            if (alias.starts_with(&query) || alias.contains(&word_query)) && seen.insert(*idx) {
+                found.push(TagMatch {
+                    tag: dict.tags[*idx as usize].clone(),
+                    count: dict.counts[*idx as usize],
+                    alias: Some(alias.clone()),
+                });
+            }
+        }
+    }
+    found
+}
+
 #[tauri::command]
-pub async fn tags_load(app: AppHandle) -> Result<TagDictionary, String> {
+pub async fn tags_load(app: AppHandle, state: State<'_, TagState>) -> Result<TagLoadSummary, String> {
     let dir = dir(&app)?;
-    tokio::task::spawn_blocking(move || {
+    let dict = tokio::task::spawn_blocking(move || {
         let _ = std::fs::create_dir_all(&dir);
         load(&dir)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    let summary = TagLoadSummary {
+        dir: dict.dir.clone(),
+        total: dict.tags.len(),
+        files: dict.files.clone(),
+        skipped: dict.skipped.clone(),
+    };
+    *state.0.write().map_err(|e| e.to_string())? = dict;
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn tags_search(query: String, limit: Option<usize>, state: State<'_, TagState>) -> Result<Vec<TagMatch>, String> {
+    let dict = state.0.read().map_err(|e| e.to_string())?;
+    Ok(search(&dict, &query, limit.unwrap_or(DEFAULT_SEARCH_LIMIT).min(100)))
 }
 
 #[tauri::command]
@@ -279,6 +426,37 @@ mod tests {
         assert!(d.files.is_empty());
         let names: Vec<&str> = d.skipped.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["danbooru.csv", "empty.csv", "wd.csv", "words.csv"]);
+    }
+
+    #[test]
+    fn skips_mostly_four_column_csv_even_with_one_three_col_row() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("bad.csv"),
+            "1girl,0,4800000,\"a\"\nblue_eyes,0,3000,\"b\"\naccidental_three_col,100,\n",
+        )
+        .unwrap();
+        let d = load(root.path());
+        assert!(d.tags.is_empty());
+        assert_eq!(d.skipped.len(), 1);
+    }
+
+    #[test]
+    fn searches_using_prefix_buckets_in_count_order() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("a.csv"),
+            "tag,count,aliases\nblue_eyes,3000,\"aqua_eyes\"\nblue_sky,2000,\neyes_closed,1000,\nlight_blue_eyes,10,\nhatsune_miku_(vocaloid),1500,\"初音ミク\"\n",
+        )
+        .unwrap();
+        let d = load(root.path());
+        let eyes: Vec<String> = search(&d, "eyes", 30).into_iter().map(|m| m.tag).collect();
+        assert_eq!(eyes, vec!["eyes_closed", "blue_eyes", "light_blue_eyes"]);
+        let blue: Vec<String> = search(&d, "Blue", 2).into_iter().map(|m| m.tag).collect();
+        assert_eq!(blue, vec!["blue_eyes", "blue_sky"]);
+        let alias = search(&d, "初音ミ", 30);
+        assert_eq!(alias, vec![TagMatch { tag: "hatsune_miku_(vocaloid)".into(), count: 1500, alias: Some("初音ミク".into()) }]);
+        assert!(search(&d, "bl", 30).is_empty());
     }
 
     #[test]

@@ -1,8 +1,7 @@
 /**
  * Tag dictionary for the prompt's word suggestions. The backend reads the CSV files in
- * `Documents/LatentStudio/Tags` (columns tag,count,aliases) into one list sorted by count;
- * the search here is a scan that stops at the first hits, which is fast enough for a few
- * hundred thousand tags without building an index.
+ * `Documents/LatentStudio/Tags` (columns tag,count,aliases) and keeps the prefix-bucket
+ * index in Rust, returning only the top matches per query over IPC.
  */
 
 import { useSyncExternalStore } from "react";
@@ -84,19 +83,21 @@ export function formatCount(count: number): string {
 // ---------- The loaded dictionary, shared by both prompt editors ----------
 
 export interface TagStatus {
-  data: TagDictionaryData | null;
+  loaded: boolean;
   loading: boolean;
   /** For the menu: what was loaded and what was skipped */
   summary: string;
 }
 
-interface LoadResult extends TagDictionaryData {
+interface LoadSummary {
+  total: number;
   files: { name: string; tags: number }[];
   skipped: { name: string; reason: string }[];
 }
 
-let status: TagStatus = { data: null, loading: false, summary: "" };
+let status: TagStatus = { loaded: false, loading: false, summary: "" };
 let started = false;
+let loadGen = 0;
 const listeners = new Set<() => void>();
 
 function publish(next: TagStatus) {
@@ -104,8 +105,8 @@ function publish(next: TagStatus) {
   listeners.forEach((l) => l());
 }
 
-function describe(result: LoadResult): string {
-  const parts = [`Tags: ${result.tags.length.toLocaleString()} loaded`];
+function describe(result: LoadSummary): string {
+  const parts = [`Tags: ${result.total.toLocaleString()} loaded`];
   if (result.files.length === 0 && result.skipped.length === 0) return "Tags: no CSV in the Tags folder";
   if (result.skipped.length > 0) {
     parts.push(`${result.skipped.length} file(s) skipped (${result.skipped.map((s) => s.name).join(", ")})`);
@@ -113,21 +114,29 @@ function describe(result: LoadResult): string {
   return parts.join(", ");
 }
 
-/** Reads the Tags folder. Does nothing outside the desktop app. */
+/** Reads the Tags folder into the backend index. Does nothing outside the desktop app. */
 export async function loadTags(): Promise<void> {
   if (!isTauri()) return;
   started = true;
+  const gen = ++loadGen;
   publish({ ...status, loading: true });
   try {
-    const result = await invoke<LoadResult>("tags_load");
+    const result = await invoke<LoadSummary>("tags_load");
+    if (gen !== loadGen) return;
     publish({
-      data: result.tags.length > 0 ? { tags: result.tags, counts: result.counts, aliases: result.aliases } : null,
+      loaded: result.total > 0,
       loading: false,
       summary: describe(result),
     });
   } catch (e) {
-    publish({ data: null, loading: false, summary: `Tags: could not be loaded (${String(e)})` });
+    if (gen !== loadGen) return;
+    publish({ loaded: false, loading: false, summary: `Tags: could not be loaded (${String(e)})` });
   }
+}
+
+export async function searchRemoteTags(query: string, limit = MAX_TAG_MATCHES): Promise<TagMatch[]> {
+  if (!isTauri()) return [];
+  return invoke<TagMatch[]>("tags_search", { query, limit });
 }
 
 /** Loads the dictionary the first time it is needed (the first focus of a prompt box) */

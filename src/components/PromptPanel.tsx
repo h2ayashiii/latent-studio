@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { getCompletions, type CompletionContext, type CompletionSources } from "../lib/prompt/completion";
+import { getCompletions, getTagWordQuery, tagMatchesToCompletion, type CompletionContext, type CompletionSources } from "../lib/prompt/completion";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { highlightPrompt } from "../lib/prompt/highlight";
 import { parsePrompt, resolveModelName } from "../lib/prompt/parse";
-import { ensureTagsLoaded, loadTags, useTagStatus } from "../lib/prompt/tags";
+import { ensureTagsLoaded, loadTags, searchRemoteTags, useTagStatus } from "../lib/prompt/tags";
 import { useStyleLibrary } from "../lib/styles";
 import type { GenerationParams, PromptStyle } from "../types";
 import { IconButton, Menu } from "./Controls";
@@ -43,9 +43,8 @@ export function PromptPanel({ params, onChange, sources }: Props) {
       loras: sources?.loras ?? [],
       embeddings: sources?.embeddings ?? [],
       wildcards,
-      tags: tags.data,
     }),
-    [sources, wildcards, tags.data],
+    [sources, wildcards],
   );
   const onEditorFocus = useCallback(() => {
     ensureTagsLoaded();
@@ -61,6 +60,7 @@ export function PromptPanel({ params, onChange, sources }: Props) {
         onChange={(prompt) => onChange({ prompt })}
         sources={sources}
         completion={completionSources}
+        tagsLoaded={tags.loaded}
         tagsSummary={tagsSummary}
         onFocus={onEditorFocus}
         showTools
@@ -71,6 +71,7 @@ export function PromptPanel({ params, onChange, sources }: Props) {
         onChange={(negativePrompt) => onChange({ negativePrompt })}
         sources={sources}
         completion={completionSources}
+        tagsLoaded={tags.loaded}
         tagsSummary={tagsSummary}
         onFocus={onEditorFocus}
         isNegative
@@ -265,6 +266,7 @@ function PromptEditor({
   onChange,
   sources,
   completion,
+  tagsLoaded,
   tagsSummary,
   onFocus,
   showTools,
@@ -277,6 +279,7 @@ function PromptEditor({
   sources: CompletionSources | null;
   /** Everything the suggestions use (works without ComfyUI) */
   completion: CompletionSources;
+  tagsLoaded: boolean;
   tagsSummary: string;
   onFocus: () => void;
   showTools?: boolean;
@@ -290,6 +293,14 @@ function PromptEditor({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const { heights, mirrorElement, lineCount } = useLineHeights(value, textarea);
   const list = useRef<HTMLDivElement>(null);
+  const blurTimer = useRef<number | null>(null);
+  const searchTimer = useRef<number | null>(null);
+  const searchGen = useRef(0);
+
+  useEffect(() => () => {
+    if (blurTimer.current !== null) clearTimeout(blurTimer.current);
+    if (searchTimer.current !== null) clearTimeout(searchTimer.current);
+  }, []);
 
   // Keep the highlighted suggestion visible when moving with the arrow keys
   const activeIndex = suggestion?.index;
@@ -297,10 +308,8 @@ function PromptEditor({
     if (activeIndex !== undefined) (list.current?.children[activeIndex] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
 
-  const updateSuggestion = (text: string, caret: number) => {
-    const el = textarea.current;
-    const context = el ? getCompletions(text, caret, completion) : null;
-    if (!context || context.items.length === 0 || !el) {
+  const applyContext = (el: HTMLTextAreaElement, context: CompletionContext | null) => {
+    if (!context || context.items.length === 0) {
       setSuggestion(null);
       return;
     }
@@ -312,6 +321,38 @@ function PromptEditor({
       x: Math.max(0, Math.min(x, el.clientWidth - 260)),
       y,
     }));
+  };
+
+  const updateSuggestion = (text: string, caret: number) => {
+    const gen = ++searchGen.current;
+    if (searchTimer.current !== null) {
+      clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    }
+    const el = textarea.current;
+    if (!el) {
+      setSuggestion(null);
+      return;
+    }
+    const context = getCompletions(text, caret, completion);
+    if (context && context.items.length > 0) {
+      applyContext(el, context);
+      return;
+    }
+    const word = tagsLoaded && isTauri() ? getTagWordQuery(text, caret) : null;
+    if (!word) {
+      setSuggestion(null);
+      return;
+    }
+    searchTimer.current = window.setTimeout(() => {
+      searchTimer.current = null;
+      void searchRemoteTags(word.query).then((matches) => {
+        if (gen !== searchGen.current || textarea.current !== el) return;
+        applyContext(el, tagMatchesToCompletion(matches, word.from, word.to));
+      }).catch(() => {
+        if (gen === searchGen.current) setSuggestion(null);
+      });
+    }, 50);
   };
 
   const accept = (s: Suggestion, index = s.index) => {
@@ -341,7 +382,7 @@ function PromptEditor({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!suggestion || e.nativeEvent.isComposing) return;
+    if (!suggestion || e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
     const count = suggestion.items.length;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -417,10 +458,23 @@ function PromptEditor({
                 if ((e.nativeEvent as InputEvent).isComposing) setSuggestion(null);
                 else updateSuggestion(e.target.value, e.target.selectionStart);
               }}
-              onFocus={onFocus}
+              onFocus={() => {
+                if (blurTimer.current !== null) {
+                  clearTimeout(blurTimer.current);
+                  blurTimer.current = null;
+                }
+                onFocus();
+              }}
+              onCompositionEnd={(e) => updateSuggestion(e.currentTarget.value, e.currentTarget.selectionStart)}
               onKeyDown={onKeyDown}
               onClick={(e) => updateSuggestion(value, e.currentTarget.selectionStart)}
-              onBlur={() => setTimeout(() => setSuggestion(null), 150)}
+              onBlur={() => {
+                if (blurTimer.current !== null) clearTimeout(blurTimer.current);
+                blurTimer.current = window.setTimeout(() => {
+                  blurTimer.current = null;
+                  setSuggestion(null);
+                }, 150);
+              }}
               onScroll={(e) => {
                 if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop;
                 if (highlight.current) highlight.current.scrollTop = e.currentTarget.scrollTop;

@@ -1,6 +1,6 @@
 /** What to suggest at the caret of a prompt editor */
 
-import { formatCount, MIN_TAG_QUERY, searchTags, tagInsertText, type TagDictionaryData } from "./tags";
+import { formatCount, MIN_TAG_QUERY, searchTags, tagInsertText, type TagDictionaryData, type TagMatch } from "./tags";
 
 export interface CompletionItem {
   label: string;
@@ -66,18 +66,11 @@ function wordStart(text: string, caret: number): number {
   return start;
 }
 
-function tagCompletions(text: string, caret: number, data: TagDictionaryData): CompletionContext | null {
-  const start = wordStart(text, caret);
-  const word = text.slice(start, caret);
-  // Not for comment lines, wildcards (`__name`) or numbers (`1.2`)
-  const lineStart = text.lastIndexOf("\n", caret - 1) + 1;
-  if (/^\s*(#|\/\/)/.test(text.slice(lineStart, caret))) return null;
-  if (word.length < MIN_TAG_QUERY || word.startsWith("__") || /^[\d.\s-]+$/.test(word)) return null;
-  const matches = searchTags(data, word);
+export function tagMatchesToCompletion(matches: TagMatch[], from: number, to: number): CompletionContext | null {
   if (matches.length === 0) return null;
   return {
-    from: start,
-    to: caret,
+    from,
+    to,
     items: matches.map((m) => {
       const insert = tagInsertText(m.tag);
       const count = formatCount(m.count);
@@ -85,6 +78,25 @@ function tagCompletions(text: string, caret: number, data: TagDictionaryData): C
       return { label: m.tag.replace(/_/g, " "), detail: detail || undefined, insert };
     }),
   };
+}
+
+/** Word being typed at `caret` when it is not inside `<...>` or a special syntax */
+export function getTagWordQuery(text: string, caret: number): { from: number; to: number; query: string } | null {
+  const before = text.slice(0, caret);
+  if (/<(?:lora|embedding|wildcard):[^<>\n]*$/i.test(before) || /<[a-z]*$/i.test(before)) return null;
+  if (/(?:^|[\s(])embedding:[^\s,:()<>]*$/i.test(before)) return null;
+  const start = wordStart(text, caret);
+  const word = text.slice(start, caret);
+  const lineStart = text.lastIndexOf("\n", caret - 1) + 1;
+  if (/^\s*(#|\/\/)/.test(text.slice(lineStart, caret))) return null;
+  if (word.length < MIN_TAG_QUERY || word.startsWith("__") || /^[\d.\s-]+$/.test(word)) return null;
+  return { from: start, to: caret, query: word };
+}
+
+function tagCompletions(text: string, caret: number, data: TagDictionaryData): CompletionContext | null {
+  const q = getTagWordQuery(text, caret);
+  if (!q) return null;
+  return tagMatchesToCompletion(searchTags(data, q.query), q.from, q.to);
 }
 
 export function getCompletions(text: string, caret: number, sources: CompletionSources): CompletionContext | null {

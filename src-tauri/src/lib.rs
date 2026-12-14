@@ -124,6 +124,7 @@ pub fn run() {
             wildcards::wildcards_open_folder,
             wildcards::wildcards_names,
             tags::tags_load,
+            tags::tags_search,
             tags::tags_open_folder,
         ])
         .build(tauri::generate_context!())
