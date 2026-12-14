@@ -117,6 +117,16 @@ async fn lists_hashes_and_looks_up_on_civitai() {
     assert!(seen.iter().any(|r| r.contains("/img.png")));
     assert!(seen.iter().any(|r| r.contains("/api/v1/models/1 ")));
 
+    // Civitai thumbnail + metadata are saved in one <stem>.preview.png beside the model, not in local app data
+    let preview_file = models.path().join("loras/SDXL/detail.preview.png");
+    assert!(preview_file.is_file(), "expected {}", preview_file.display());
+    assert!(!data.path().join("local/models/civitai").join(format!("{sha_detail}.json")).exists());
+    assert!(!data.path().join("local/models/thumbs").join(format!("{sha_detail}.jpg")).exists());
+    let embedded = info::read_embedded(&preview_file).expect("embedded metadata in PNG");
+    assert_eq!(embedded.version, info::EMBEDDED_META_VERSION);
+    assert_eq!(embedded.sha256.as_deref(), Some(sha_detail.as_str()));
+    assert_eq!(embedded.info.model_name.as_deref(), Some("Detail Tweaker"));
+
     let list = manager.list();
     let detail = list.entries.iter().find(|e| e.comfy_name == "SDXL/detail.safetensors").unwrap();
     let info = detail.info.as_ref().unwrap();
@@ -129,16 +139,26 @@ async fn lists_hashes_and_looks_up_on_civitai() {
     let unknown = list.entries.iter().find(|e| e.comfy_name == "unknown.safetensors").unwrap();
     assert_eq!(unknown.civitai.as_deref(), Some("notFound"));
 
+    // A fresh manager with an empty local cache still reads all Civitai metadata and SHA256 from detail.preview.png
+    let fresh_local = tempfile::tempdir().unwrap();
+    let fresh = ModelManager::new(data.path().into(), fresh_local.path(), data.path().join("Models"), Arc::new(|_| {}));
+    let fresh_detail = fresh.list().entries.into_iter().find(|e| e.comfy_name == "SDXL/detail.safetensors").unwrap();
+    assert_eq!(fresh_detail.sha256.as_deref(), Some(sha_detail.as_str()));
+    assert_eq!(fresh_detail.civitai.as_deref(), Some("found"));
+    assert_eq!(fresh_detail.info.as_ref().unwrap().model_name.as_deref(), Some("Detail Tweaker"));
+    assert!(fresh_detail.has_thumbnail);
+
     // Looked-up files are skipped unless refreshed
     let before = requests.lock().unwrap().len();
     let summary = manager.fetch_civitai(vec![detail.path.clone()], false).await.unwrap();
     assert_eq!((summary.found, summary.not_found), (0, 0));
     assert_eq!(requests.lock().unwrap().len(), before);
 
-    // Thumbnails: the local preview, and the one from Civitai
+    // Thumbnails: the local preview, and the one from Civitai (served directly as PNG)
     let thumb = manager.thumbnail(&base.path).unwrap().unwrap();
-    assert!(thumb.starts_with("data:image/jpeg;base64,"));
-    assert!(manager.thumbnail(&detail.path).unwrap().is_some());
+    assert!(thumb.starts_with("data:image/png;base64,"));
+    let detail_thumb = manager.thumbnail(&detail.path).unwrap().unwrap();
+    assert!(detail_thumb.starts_with("data:image/png;base64,"));
     assert!(manager.thumbnail(&unknown.path).unwrap().is_none());
 
     // Paths outside the models folder are refused

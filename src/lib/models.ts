@@ -35,8 +35,6 @@ export interface ModelEntry {
   hasThumbnail: boolean;
   /** What the user wrote about the model in this app */
   user: UserInfo | null;
-  /** Civitai's preview images, when the model was looked up (remote URLs) */
-  previewUrls?: string[];
 }
 
 export interface UserInfo {

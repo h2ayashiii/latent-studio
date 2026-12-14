@@ -211,27 +211,6 @@ function UserInfoEditor({
   );
 }
 
-/** Civitai's preview images; the large view shows one at a time */
-function Previews({ urls }: { urls: string[] }) {
-  const [open, setOpen] = useState<number | null>(null);
-  if (urls.length < 2) return null;
-  return (
-    <div className="model-previews">
-      <div className="model-section-label">Previews from Civitai ({urls.length})</div>
-      <div className="model-preview-strip">
-        {urls.map((url, i) => (
-          <button key={url} type="button" className={open === i ? "active" : ""} onClick={() => setOpen(open === i ? null : i)}>
-            <img src={url} alt="" loading="lazy" referrerPolicy="no-referrer" draggable={false} />
-          </button>
-        ))}
-      </div>
-      {open !== null && (
-        <img className="model-preview-large" src={urls[open]} alt="" referrerPolicy="no-referrer" onClick={() => setOpen(null)} />
-      )}
-    </div>
-  );
-}
-
 function Details({
   entry,
   models,
@@ -352,7 +331,6 @@ function Details({
           ))}
         </div>
       )}
-      <Previews urls={entry.previewUrls ?? []} />
       {description && (
         <div className="model-description">
           <button type="button" className="link-button small" onClick={() => setShowDescription((v) => !v)}>

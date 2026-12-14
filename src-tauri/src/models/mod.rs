@@ -1,9 +1,9 @@
 //! Model management: the model files in the models folder, their hashes, and their
 //! information from Civitai or from files that Stability Matrix and other tools keep beside them.
 //!
-//! The models folder (ComfyUI's layout) is a backend setting. What the app learns
-//! (hashes, Civitai answers, thumbnails) is kept in the app's data folder; the models
-//! folder is only read.
+//! The models folder (ComfyUI's layout) is a backend setting. When fetching info from Civitai,
+//! the main preview thumbnail is saved beside the model as `<stem>.preview.png` with the Civitai
+//! metadata embedded in a PNG text chunk.
 
 pub mod civitai;
 pub mod info;
@@ -30,8 +30,6 @@ pub const PROGRESS_EVENT: &str = "models-progress";
 const THUMBNAIL_SIZE: u32 = 384;
 /// Width of the preview image asked from Civitai
 const PREVIEW_WIDTH: u32 = 450;
-/// Civitai preview images listed in the model details
-const MAX_PREVIEWS: usize = 12;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,8 +49,6 @@ pub struct ModelEntry {
     pub has_thumbnail: bool,
     /// What the user wrote about the model in this app
     pub user: Option<store::UserInfo>,
-    /// Civitai's preview images (resized), when the model was looked up
-    pub preview_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,19 +99,30 @@ fn key(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// 64-bit FNV-1a, for thumbnail file names of local previews
-fn short_hash(text: &str) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in text.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
+fn preview_path_for(model_path: &Path) -> Result<PathBuf, String> {
+    let parent = model_path.parent().ok_or("Model has no parent folder")?;
+    let stem = model_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or("Model has no file name")?;
+    Ok(parent.join(format!("{stem}.preview.png")))
+}
+
+fn write_preview_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = target.parent().ok_or("No parent folder")?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = parent.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("Cannot write {}: {e}", target.display()))?;
+    std::fs::rename(&tmp, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Cannot save {}: {e}", target.display())
+    })
 }
 
 impl ModelManager {
     /// `data_dir`: the app data folder (backend settings, model settings and notes);
-    /// `cache_dir`: the local app data folder (index, Civitai records, thumbnails)
+    /// `cache_dir`: the local app data folder (hash index, fallback Civitai cache)
     /// `default_models`: the models folder when none is chosen
     pub fn new(
         data_dir: PathBuf,
@@ -153,7 +160,7 @@ impl ModelManager {
     }
 
     fn entry(&self, file: ModelFile, index: &store::Index) -> ModelEntry {
-        self.entry_with(file, index, &HashMap::new(), None)
+        self.entry_with(file, index, &HashMap::new())
     }
 
     fn entry_with(
@@ -161,11 +168,10 @@ impl ModelManager {
         file: ModelFile,
         index: &store::Index,
         users: &HashMap<String, store::UserInfo>,
-        settings: Option<&ModelSettings>,
     ) -> ModelEntry {
         let mut sha256 = self.known_hash(&file, index);
         let mut info = None;
-        // Stability Matrix's file, then .civitai.info, then the app's own Civitai answer
+        // Stability Matrix's file, then .civitai.info, then embedded preview PNG metadata, then legacy cache
         if let Some(text) = file.cm_info.as_deref().and_then(|p| std::fs::read_to_string(p).ok()) {
             if let Ok((sm_info, sm_hash)) = info::from_stability_matrix(&text) {
                 sha256 = sha256.or(sm_hash);
@@ -177,25 +183,29 @@ impl ModelManager {
                 info = Some(civitai_info);
             }
         }
-        let record = sha256.as_deref().and_then(|sha| self.store.civitai(sha));
-        let mut preview_urls = Vec::new();
+        let embedded = file.preview.as_deref().and_then(info::read_embedded);
+        if let Some(ref meta) = embedded {
+            sha256 = sha256.or_else(|| meta.sha256.clone());
+            info = Some(meta.info.clone());
+        }
+        let record = if embedded.is_some() {
+            None
+        } else {
+            sha256.as_deref().and_then(|sha| self.store.civitai(sha))
+        };
         if let Some(response) = record.as_ref().and_then(|r| r.response.as_ref()) {
-            if let Ok((mut civitai_info, images)) = info::from_civitai(&response.to_string(), "civitai") {
+            if let Ok((mut civitai_info, _)) = info::from_civitai(&response.to_string(), "civitai") {
                 if let Some(model) = record.as_ref().and_then(|r| r.model.as_ref()) {
                     info::merge_civitai_model(&mut civitai_info, &model.to_string());
                 }
                 info = Some(civitai_info);
-                if let Some(settings) = settings {
-                    preview_urls = images
-                        .iter()
-                        .filter(|img| settings.show_nsfw_previews || img.nsfw_level.unwrap_or(1) <= 1)
-                        .take(MAX_PREVIEWS)
-                        .map(|img| info::resized_image_url(&img.url, PREVIEW_WIDTH))
-                        .collect();
-                }
             }
         }
-        let civitai = record.as_ref().map(|r| if r.response.is_some() { "found" } else { "notFound" }.to_string());
+        let civitai = if embedded.is_some() {
+            Some("found".to_string())
+        } else {
+            record.as_ref().map(|r| if r.response.is_some() { "found" } else { "notFound" }.to_string())
+        };
         let has_thumbnail = file.preview.is_some() || record.as_ref().is_some_and(|r| r.thumbnail.is_some());
         ModelEntry {
             kind: file.kind,
@@ -210,7 +220,6 @@ impl ModelManager {
             info,
             civitai,
             has_thumbnail,
-            preview_urls,
         }
     }
 
@@ -218,8 +227,7 @@ impl ModelManager {
         let dir = self.folder();
         let index = self.store.index();
         let users = self.store.user_infos();
-        let settings = self.store.settings();
-        let entries = self.scan().into_iter().map(|f| self.entry_with(f, &index, &users, Some(&settings))).collect();
+        let entries = self.scan().into_iter().map(|f| self.entry_with(f, &index, &users)).collect();
         ModelList { models_dir: dir.map(|d| key(&d)), entries }
     }
 
@@ -374,7 +382,10 @@ impl ModelManager {
         cancel: &Arc<AtomicBool>,
     ) -> Result<(Option<bool>, bool), String> {
         let (sha, hashed) = self.ensure_hash(file, "civitai", current, total, cancel).await?;
-        if !refresh && self.store.civitai(&sha).is_some() {
+        if !refresh
+            && (file.preview.as_deref().and_then(info::read_embedded).is_some()
+                || self.store.civitai(&sha).is_some())
+        {
             return Ok((None, hashed));
         }
         (self.progress)(Progress {
@@ -384,72 +395,99 @@ impl ModelManager {
             name: file.comfy_name.clone(),
             fraction: 1.0,
         });
-        let record = match client.by_hash(&sha).await? {
-            Lookup::NotFound => CivitaiRecord { fetched_at: now(), response: None, model: None, thumbnail: None },
+        let found = match client.by_hash(&sha).await? {
+            Lookup::NotFound => {
+                self.store.save_civitai(
+                    &sha,
+                    &CivitaiRecord { fetched_at: now(), response: None, model: None, thumbnail: None },
+                )?;
+                false
+            }
             Lookup::Found(body) => {
-                let (version, images) = info::from_civitai(&body, "civitai")?;
+                let (mut model_info, images) = info::from_civitai(&body, "civitai")?;
                 // Tags and author are only on the model; without them the lookup still counts
-                let model = match version.model_id {
-                    Some(id) => client.model(id).await.ok().and_then(|text| serde_json::from_str(&text).ok()),
+                let model_text = match model_info.model_id {
+                    Some(id) => client.model(id).await.ok(),
                     None => None,
                 };
+                if let Some(ref text) = model_text {
+                    info::merge_civitai_model(&mut model_info, text);
+                }
                 let image = images
                     .iter()
                     .find(|img| settings.show_nsfw_previews || img.nsfw_level.unwrap_or(1) <= 1);
-                let mut thumbnail = None;
+                let mut wrote_embedded = false;
                 if let Some(image) = image {
-                    // A smaller copy than the original; a missing preview does not fail the lookup
+                    // A smaller copy than the original; a missing preview falls back to local metadata cache
                     let resized = info::resized_image_url(&image.url, PREVIEW_WIDTH);
                     let downloaded = match client.download(&resized).await {
                         Ok(bytes) => Ok(bytes),
                         Err(_) => client.download(&image.url).await,
                     };
                     if let Ok(bytes) = downloaded {
-                        if let Ok(thumb) = store::make_thumbnail(&bytes, THUMBNAIL_SIZE) {
-                            let name = format!("{sha}.jpg");
-                            let dir = self.store.thumbs_dir();
-                            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                            std::fs::write(dir.join(&name), thumb).map_err(|e| e.to_string())?;
-                            thumbnail = Some(name);
+                        if let Ok(png) = store::make_png_thumbnail(&bytes, THUMBNAIL_SIZE) {
+                            let embedded = info::EmbeddedModelMeta {
+                                version: info::EMBEDDED_META_VERSION,
+                                fetched_at: now(),
+                                sha256: Some(sha.clone()),
+                                info: model_info,
+                            };
+                            let with_meta = info::embed_in_png(&png, &embedded)?;
+                            let target = preview_path_for(&file.path)?;
+                            write_preview_atomic(&target, &with_meta)?;
+                            self.store.remove_civitai(&sha);
+                            wrote_embedded = true;
                         }
                     }
                 }
-                let response = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-                CivitaiRecord { fetched_at: now(), response: Some(response), model, thumbnail }
+                if !wrote_embedded {
+                    let response = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+                    let model = model_text.and_then(|t| serde_json::from_str(&t).ok());
+                    self.store.save_civitai(
+                        &sha,
+                        &CivitaiRecord { fetched_at: now(), response: Some(response), model, thumbnail: None },
+                    )?;
+                }
+                true
             }
         };
-        let found = record.response.is_some();
-        self.store.save_civitai(&sha, &record)?;
         // Be gentle with the API
         tokio::time::sleep(Duration::from_millis(300)).await;
         Ok((Some(found), hashed))
     }
 
-    /// Thumbnail as a data URL: the preview beside the file, else the one from Civitai
+    /// Thumbnail as a data URL: the preview beside the file, else a legacy cached one from Civitai
     pub fn thumbnail(&self, path: &str) -> Result<Option<String>, String> {
         let file = self.files_for(&[path.to_string()])?.remove(0);
-        let thumbs = self.store.thumbs_dir();
-        let jpeg = if let Some(preview) = &file.preview {
-            let modified = std::fs::metadata(preview).and_then(|m| m.modified()).ok();
-            let name = format!("local-{}.jpg", short_hash(&format!("{}|{modified:?}", preview.display())));
-            let cached = thumbs.join(&name);
-            match std::fs::read(&cached) {
-                Ok(bytes) => Some(bytes),
-                Err(_) => {
-                    let bytes = std::fs::read(preview).map_err(|e| e.to_string())?;
-                    let thumb = store::make_thumbnail(&bytes, THUMBNAIL_SIZE)?;
-                    std::fs::create_dir_all(&thumbs).map_err(|e| e.to_string())?;
-                    std::fs::write(&cached, &thumb).map_err(|e| e.to_string())?;
-                    Some(thumb)
+        if let Some(preview) = &file.preview {
+            let bytes = std::fs::read(preview).map_err(|e| e.to_string())?;
+            let ext = preview.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            // Serve compact previews directly (including embedded-metadata .preview.png) without caching in local app data
+            let direct_mime = if bytes.len() <= 512 * 1024 {
+                match ext.as_str() {
+                    "png" => Some("image/png"),
+                    "jpg" | "jpeg" => Some("image/jpeg"),
+                    "webp" => Some("image/webp"),
+                    _ => None,
                 }
-            }
-        } else {
-            let index = self.store.index();
-            let sha = self.entry(file, &index).sha256;
-            sha.and_then(|sha| self.store.civitai(&sha))
-                .and_then(|r| r.thumbnail)
-                .and_then(|name| std::fs::read(thumbs.join(name)).ok())
-        };
+            } else {
+                None
+            };
+            let (mime, data) = match direct_mime {
+                Some(mime) => (mime, bytes),
+                None => ("image/jpeg", store::make_thumbnail(&bytes, THUMBNAIL_SIZE)?),
+            };
+            return Ok(Some(format!(
+                "data:{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(data)
+            )));
+        }
+        let index = self.store.index();
+        let sha = self.entry(file, &index).sha256;
+        let jpeg = sha
+            .and_then(|sha| self.store.civitai(&sha))
+            .and_then(|r| r.thumbnail)
+            .and_then(|name| std::fs::read(self.store.thumbs_dir().join(name)).ok());
         Ok(jpeg.map(|bytes| {
             format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
         }))

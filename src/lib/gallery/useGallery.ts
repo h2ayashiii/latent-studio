@@ -33,6 +33,9 @@ export interface Gallery {
   /** Moves saved images to a folder below the output folder ("": the output folder); returns how many moved */
   move: (items: GalleryItem[], folder: string) => Promise<number>;
   createFolder: (path: string) => Promise<string>;
+  renameFolder: (path: string, name: string) => Promise<string>;
+  deleteFolder: (path: string) => Promise<void>;
+  openFolder: (path: string) => Promise<void>;
 }
 
 export function useGallery(): Gallery {
@@ -179,11 +182,15 @@ export function useGallery(): Gallery {
       const paths = list.flatMap((i) => (i.path ? [i.path] : []));
       if (paths.length === 0) return 0;
       const moved = await invoke<GalleryFile[]>("gallery_move", { paths, folder });
-      // The watcher reads the list again too; this updates it at once
-      await refresh();
+      if (moved.length > 0) {
+        const movedSet = new Set(paths);
+        const replacements = moved.map((f) => itemFromFile(f, dir));
+        const newIds = new Set(replacements.map((r) => r.id));
+        setFiles((all) => [...replacements, ...all.filter((i) => (!i.path || !movedSet.has(i.path)) && !newIds.has(i.id))]);
+      }
       return moved.length;
     },
-    [refresh],
+    [dir],
   );
 
   const createFolder = useCallback(
@@ -197,6 +204,40 @@ export function useGallery(): Gallery {
     },
     [],
   );
+
+  const renameFolder = useCallback(
+    async (path: string, name: string) => {
+      const renamed = await invoke<string>("gallery_rename_folder", { path, name });
+      if (renamed !== path) {
+        const oldPrefix = `${path}/`;
+        const newPrefix = `${renamed}/`;
+        const rewrite = (p: string) => (p === path ? renamed : p.startsWith(oldPrefix) ? `${newPrefix}${p.slice(oldPrefix.length)}` : p);
+        setFolders((list) => [...new Set(list.map(rewrite))].sort());
+        setFiles((all) =>
+          all.map((i) => {
+            if (!i.path || !i.path.startsWith(oldPrefix)) return i;
+            const nextPath = `${newPrefix}${i.path.slice(oldPrefix.length)}`;
+            return { ...i, id: nextPath, path: nextPath };
+          }),
+        );
+        // Refresh in background so absolute file paths / asset URLs stay in sync
+        void refresh();
+      }
+      return renamed;
+    },
+    [refresh],
+  );
+
+  const deleteFolder = useCallback(async (path: string) => {
+    await invoke<void>("gallery_delete_folder", { path });
+    const prefix = `${path}/`;
+    setFolders((list) => list.filter((f) => f !== path && !f.startsWith(prefix)));
+    setFiles((all) => all.filter((i) => !i.path || !i.path.startsWith(prefix)));
+  }, []);
+
+  const openFolder = useCallback(async (path: string) => {
+    await invoke<void>("gallery_open_folder", { path });
+  }, []);
 
   const items = useMemo(
     () => [...session, ...files].sort((a, b) => b.createdAt - a.createdAt),
@@ -222,5 +263,8 @@ export function useGallery(): Gallery {
     remove,
     move,
     createFolder,
+    renameFolder,
+    deleteFolder,
+    openFolder,
   };
 }

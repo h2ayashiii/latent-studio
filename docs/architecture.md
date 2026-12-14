@@ -58,8 +58,8 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `%APPDATA%\LatentStudio\` | 設定などのアプリのデータ（下の表） | アプリ |
 | `%LOCALAPPDATA%\LatentStudio\` | 作り直せるキャッシュ、wslc のセッションのディスク（下の表）と、WebView2 のデータ（`EBWebView`）。画面の保存データ（接続先の URL、Styles）は WebView2 の localStorage にあり、ここに入る | アプリ、wslc、WebView2 |
 | output フォルダ | 生成画像（Images 画面で見るフォルダ）。既定は `ドキュメント\LatentStudio\Image` で、新しい画像はその中の `Output` に入る。Images 画面の設定で変えられる | ComfyUI、アプリ |
-| モデルフォルダ | モデル。既定は `ドキュメント\LatentStudio\Models`（ComfyUI の models フォルダの構成。既定のときはアプリが空のサブフォルダを作る）。アプリはモデルを読むだけで、書き込み・移動・削除はしない | 利用者（サブフォルダはアプリ） |
-| ごみ箱 | ギャラリーで削除した画像（ごみ箱へ移動する） | アプリ |
+| モデルフォルダ | モデル。既定は `ドキュメント\LatentStudio\Models`（ComfyUI の models フォルダの構成。既定のときはアプリが空のサブフォルダを作る）。「Get info from Civitai」を実行すると、モデルと同じフォルダに `<モデル名>.preview.png`（メインのサムネイルに Civitai のメタ情報を埋め込んだ PNG）を書き込む | 利用者、アプリ |
+| ごみ箱 | ギャラリーで削除した画像・フォルダ（ごみ箱へ移動する） | アプリ |
 | wslc のセッションのディスク | コンテナのイメージとボリューム。`%LOCALAPPDATA%\LatentStudio\wslc\session\` の VHD（最大 1 TB まで、使った分だけ大きくなる）。中のファイルを消しても、VHD のファイル自体が小さくなるかは不明 | wslc |
 
 - 以前の版は、フォルダ名が `dev.h2ayashiii.latentstudio`（Tauri の identifier）だった。いまは `tauri.conf.json` の `appDirectoriesOverride` でアプリ名にしている（identifier はインストーラーが同じアプリとして上書きできるように変えていない）。古いフォルダは移さない（リリース前のため。必要なら手で移すか消す）。
@@ -92,13 +92,13 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | パス | 中身 |
 |---|---|
 | `gallery\` | ギャラリーの索引（`index.json`。各画像のパラメータを読んだ結果）、サムネイル（`thumbs\`） |
-| `models\` | モデルの索引（`index.json`。ファイルのハッシュ）、Civitai から取得した情報（`civitai\`）、サムネイル（`thumbs\`） |
+| `models\` | モデルの索引（`index.json`。ファイルのハッシュ）、Civitai で見つからなかったモデルやプレビュー画像がないモデルのフォールバック記録（`civitai\`） |
 | `wslc\session\` | wslc のセッション `latent-studio` のディスク（VHD）。イメージ、ボリューム、ビルドのキャッシュが入る。バックエンドの「Uninstall」で消える。**消すとセットアップのやり直しになる** |
 | `wslc\sdk\` | WSL Containers SDK（`wslcsdk.dll`、MIT ライセンス。`NOTICE.txt` を同梱）。アプリに埋め込んであり、セッションを作るときにここに書き出して読み込む |
 | `wslc-build\` | イメージのビルド中だけ置く Dockerfile（ビルドが終わると消す） |
 | `EBWebView\` | WebView2 のデータ（画面の localStorage を含む） |
 
-- キャッシュ（`gallery\`、`models\`）を消しても、次に開いたときに作り直す（モデルのハッシュの計算と Civitai からの取得はやり直しになる）。
+- キャッシュ（`gallery\`、`models\`）を消しても、次に開いたときに作り直す（`<モデル名>.preview.png` に埋め込まれた Civitai の情報とハッシュはそのまま残る）。
 - 以前の版は、これらのキャッシュも `%APPDATA%` に置いていた。古いキャッシュは移さない（新しい場所で作り直す）。
 
 ## wslc のセッション
@@ -170,7 +170,7 @@ wslc はイメージ、コンテナ、ボリュームをセッションごとに
 | その他 | `diffusers`、`text_encoders`（`clip`）、`vae_approx`、`gligen`、`hypernetworks`、`diffusion_models`（`unet`）、`style_models`、`configs`、`latent_upscale_models`、`photomaker`、`model_patches`、`layer_model` |
 
 - 自動でダウンロードされるモデル：LayerDiffuse のモデルと、ControlNet の前処理（controlnet_aux）のモデル。初回の使用時に Hugging Face から、ボリュームの中（`/app` の下）に入る。`layer_model` もモデルフォルダに登録しているが、LayerDiffuse がどちらにダウンロードするかは未確認。
-- モデルの隣にある Stability Matrix の情報ファイル（`.cm-info.json`）とプレビュー画像は、モデルフォルダから読む。Civitai から取得した情報とサムネイルは `%LOCALAPPDATA%\LatentStudio\models\` に置く。
+- モデルの隣にある Stability Matrix の情報ファイル（`.cm-info.json`）とプレビュー画像は、モデルフォルダから読む。Civitai から取得したメインのサムネイルとメタ情報は、モデルと同じフォルダに `<モデル名>.preview.png` として 1 ファイルで保存する（メタ情報は PNG のテキストチャンク `latent-studio-model` に埋め込む）。Civitai で見つからなかったモデルやプレビュー画像がない場合のみ `%LOCALAPPDATA%\LatentStudio\models\civitai\` に記録する。
 
 ## 生成画像の置き場所
 

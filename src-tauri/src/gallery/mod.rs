@@ -10,7 +10,7 @@
 //! (`settings.json`) and favorites (`favorites.json`).
 
 mod commands;
-mod meta;
+pub(crate) mod meta;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -615,6 +615,114 @@ impl Gallery {
         Ok(relative_name(&rel))
     }
 
+    /// Renames a folder below the output folder (in place, within its parent). Updates index and favorites.
+    pub fn rename_folder(&self, rel: &str, name: &str) -> Result<String, String> {
+        let old_buf = checked_relative(rel.trim())?;
+        let old_rel = relative_name(&old_buf);
+        let output = self.output();
+        let source = output.join(&old_buf);
+        if !source.is_dir() {
+            return Err(format!("No such folder: {rel}"));
+        }
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.contains(['/', '\\']) || trimmed.starts_with('.') {
+            return Err("Invalid folder name".into());
+        }
+        let clean = sanitize_file_stem(trimmed);
+        if clean.is_empty() {
+            return Err("Invalid folder name".into());
+        }
+        let new_buf = match old_buf.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(&clean),
+            _ => PathBuf::from(&clean),
+        };
+        let new_rel = relative_name(&new_buf);
+        if new_rel == old_rel {
+            return Ok(new_rel);
+        }
+        let target = output.join(&new_buf);
+        if target.exists() && !old_rel.eq_ignore_ascii_case(&new_rel) {
+            return Err(format!("{new_rel} already exists"));
+        }
+        std::fs::rename(&source, &target).map_err(|e| format!("Cannot rename {old_rel}: {e}"))?;
+        let old_prefix = format!("{old_rel}/");
+        let new_prefix = format!("{new_rel}/");
+        self.with_index(|index| {
+            let moved_keys: Vec<(String, IndexEntry)> = index
+                .entries
+                .keys()
+                .filter(|k| k.starts_with(&old_prefix))
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|k| index.entries.remove(&k).map(|v| (k, v)))
+                .collect();
+            if !moved_keys.is_empty() {
+                for (k, v) in moved_keys {
+                    index.entries.insert(format!("{new_prefix}{}", &k[old_prefix.len()..]), v);
+                }
+                self.save_index(index);
+            }
+        });
+        self.with_favorites(|set| {
+            let moved_favs: Vec<String> = set.iter().filter(|k| k.starts_with(&old_prefix)).cloned().collect();
+            if !moved_favs.is_empty() {
+                for k in moved_favs {
+                    set.remove(&k);
+                    set.insert(format!("{new_prefix}{}", &k[old_prefix.len()..]));
+                }
+                let _ = self.save_favorites(set);
+            }
+        });
+        Ok(new_rel)
+    }
+
+    /// Moves a folder below the output folder to the recycle bin.
+    pub fn delete_folder(&self, rel: &str) -> Result<(), String> {
+        self.delete_folder_with(rel, |p| {
+            trash::delete(p).map_err(|e| format!("Could not move to the recycle bin: {e}"))
+        })
+    }
+
+    fn delete_folder_with(&self, rel: &str, remove: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+        let rel_buf = checked_relative(rel.trim())?;
+        let rel_str = relative_name(&rel_buf);
+        let path = self.output().join(&rel_buf);
+        if !path.is_dir() {
+            return Err(format!("No such folder: {rel}"));
+        }
+        remove(&path)?;
+        let prefix = format!("{rel_str}/");
+        self.with_index(|index| {
+            let before = index.entries.len();
+            index.entries.retain(|k, _| !k.starts_with(&prefix));
+            if index.entries.len() != before {
+                self.save_index(index);
+            }
+        });
+        self.with_favorites(|set| {
+            let before = set.len();
+            set.retain(|k| !k.starts_with(&prefix));
+            if set.len() != before {
+                let _ = self.save_favorites(set);
+            }
+        });
+        Ok(())
+    }
+
+    /// Opens a folder below the output folder (or the output folder itself when empty) in the file manager.
+    pub fn open_folder(&self, rel: &str) -> Result<(), String> {
+        let path = if rel.trim().is_empty() {
+            self.output()
+        } else {
+            self.output().join(checked_relative(rel.trim())?)
+        };
+        if !path.is_dir() {
+            return Err(format!("No such folder: {rel}"));
+        }
+        crate::open_in_file_manager(&path)
+    }
+
     /// Moves images to a folder below the output folder (`""`: the output folder itself), keeping their names;
     /// a name that is taken gets `-1`, ... Favorites move with the images. Returns the moved images.
     pub fn move_to(&self, paths: &[String], folder: &str) -> Result<Vec<GalleryImage>, String> {
@@ -648,7 +756,7 @@ impl Gallery {
         let images = self.with_index(|index| {
             let mut images = Vec::new();
             for (old_rel, target) in &moved {
-                index.entries.remove(old_rel);
+                let prev = index.entries.remove(old_rel);
                 let Ok(rel) = target.strip_prefix(&output) else { continue };
                 let new_rel = relative_name(rel);
                 self.with_favorites(|set| {
@@ -658,6 +766,11 @@ impl Gallery {
                     }
                 });
                 if let Ok(metadata) = std::fs::metadata(target) {
+                    if let Some(entry) = prev {
+                        if entry.size == metadata.len() && entry.modified == modified_ms(&metadata) {
+                            index.entries.insert(new_rel.clone(), entry);
+                        }
+                    }
                     images.push(self.image(index, &new_rel, target, &metadata).0);
                 }
             }

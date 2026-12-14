@@ -1,17 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { filterItems, type GalleryItem, type GallerySource } from "../lib/gallery";
+import { filterItems, formatFolder, type GalleryItem, type GallerySource } from "../lib/gallery";
 import { GalleryThumb } from "./Gallery";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
-import { ContextMenu, type ContextMenuState } from "./ContextMenu";
+import { ContextMenu, type ContextMenuItem, type ContextMenuState } from "./ContextMenu";
 import { imageMenuItems } from "./imageMenu";
 import { Details, SOURCE_LABELS } from "./imageBrowser/Details";
+import { FolderConfirmDialog } from "./imageBrowser/FolderConfirmDialog";
 import { NewFolderInput } from "./imageBrowser/NewFolderInput";
 import { NameSettings } from "./imageBrowser/Settings";
 import type { ImageBrowserProps as Props } from "./imageBrowser/types";
 
 type Sort = "newest" | "oldest";
+
+type ImageView =
+  | { kind: "generated" }
+  | { kind: "favorites" }
+  | { kind: "all" }
+  | { kind: "folder"; folder: string }
+  | { kind: "day"; day: string };
+
+type ConfirmAction =
+  | { kind: "deleteFolder"; folder: string; count: number }
+  | { kind: "emptyOutput"; count: number };
 
 /** Drag data of images dragged from the grid: their paths in the output folder (JSON) */
 const DRAG_TYPE = "application/x-latent-studio-images";
@@ -29,16 +41,17 @@ function dayOf(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-/** All generated images: the output folder, grouped by day */
+/** Images browser: Generated Images (Output) by default, Favorites, All Images, and Folders */
 export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBackend, ...actions }: Props) {
   const [query, setQuery] = useState("");
   const [source, setSource] = useState<GallerySource | "all">("all");
-  const [day, setDay] = useState<string | null>(null);
-  /** Images directly in this folder ("" for the output folder itself) */
-  const [folder, setFolder] = useState<string | null>(null);
+  const [view, setView] = useState<ImageView>({ kind: "generated" });
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [addingFolder, setAddingFolder] = useState(false);
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  /** Parent folder path when creating a new folder ("" = root Image folder), or null */
+  const [addingFolder, setAddingFolder] = useState<string | null>(null);
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
+  const [showDates, setShowDates] = useState(false);
+  const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
   const [sort, setSort] = useState<Sort>("newest");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -51,6 +64,16 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
     void refresh();
   }, [refresh]);
 
+  const outputTop = useMemo(
+    () => formatFolder(gallery.settings.folderFormat, new Date()).split("/")[0],
+    [gallery.settings.folderFormat],
+  );
+
+  const generatedItems = useMemo(
+    () => items.filter((i) => !i.path || i.path.startsWith(`${outputTop}/`)),
+    [items, outputTop],
+  );
+
   const days = useMemo(() => {
     const counts = new Map<string, number>();
     for (const item of items) counts.set(dayOf(item.createdAt), (counts.get(dayOf(item.createdAt)) ?? 0) + 1);
@@ -58,11 +81,16 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   }, [items]);
 
   const shown = useMemo(() => {
-    const list = filterItems(items, query, source, favoritesOnly).filter(
-      (i) => (day === null || dayOf(i.createdAt) === day) && (folder === null || folderOf(i) === folder),
-    );
+    const favoritesOnly = view.kind === "favorites";
+    const list = filterItems(items, query, source, favoritesOnly).filter((i) => {
+      if (view.kind === "generated") return !i.path || i.path.startsWith(`${outputTop}/`);
+      if (view.kind === "folder") return folderOf(i) === view.folder;
+      if (view.kind === "day") return dayOf(i.createdAt) === view.day;
+      return true;
+    });
     return sort === "oldest" ? list.slice().reverse() : list;
-  }, [items, query, source, day, folder, sort, favoritesOnly]);
+  }, [items, query, source, view, sort, outputTop]);
+
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const item of items) {
@@ -71,49 +99,149 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
     }
     return counts;
   }, [items]);
-  const rootName = gallery.dir?.split(/[\\/]/).filter(Boolean).pop() ?? "Output folder";
-  /** Shows one place in the list: all images, the favorites, a folder or a day */
-  const show = (place: { favorites?: boolean; folder?: string; day?: string }) => {
-    setFavoritesOnly(!!place.favorites);
-    setFolder(place.folder ?? null);
-    setDay(place.day ?? null);
+
+  /** Output folder first (with its subfolders), then user folders sorted alphabetically */
+  const displayedFolders = useMemo(() => {
+    const outputPrefix = `${outputTop}/`;
+    const outputSubs = gallery.folders.filter((f) => f.startsWith(outputPrefix));
+    const others = gallery.folders.filter((f) => f !== outputTop && !f.startsWith(outputPrefix));
+    return [outputTop, ...outputSubs, ...others];
+  }, [gallery.folders, outputTop]);
+
+  const rootName = gallery.dir?.split(/[\\/]/).filter(Boolean).pop() ?? "Image";
+
+  const moveTo = async (paths: string[], target: string) => {
+    const list = items.filter((i) => i.path && paths.includes(i.path));
+    if (list.length === 0) return;
+    try {
+      if (target && !gallery.folders.includes(target)) {
+        await gallery.createFolder(target);
+      }
+      const n = await gallery.move(list, target);
+      if (n > 0) notify("info", `Moved ${n === 1 ? "1 image" : `${n} images`} to ${target || rootName}`);
+      setSelected(new Set());
+      setFocusId(null);
+    } catch (e) {
+      notify("error", String(e));
+    }
   };
 
-  const moveTo = (paths: string[], target: string) => {
-    const list = items.filter((i) => i.path && paths.includes(i.path));
-    void gallery
-      .move(list, target)
-      .then((n) => {
-        if (n > 0) notify("info", `Moved ${n === 1 ? "1 image" : `${n} images`} to ${target || rootName}`);
-        setSelected(new Set());
-        setFocusId(null);
-      })
-      .catch((e) => notify("error", String(e)));
-  };
-  /** Drop target props of a folder in the sidebar */
-  const dropProps = (target: string) => ({
+  /** Drop target props of a folder or Generated Images in the sidebar */
+  const dropProps = (target: string, dropId = target) => ({
     onDragOver: (e: React.DragEvent) => {
       if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
-      setDropTarget(target);
+      setDropTarget(dropId);
     },
-    onDragLeave: () => setDropTarget((t) => (t === target ? null : t)),
+    onDragLeave: () => setDropTarget((t) => (t === dropId ? null : t)),
     onDrop: (e: React.DragEvent) => {
       const data = e.dataTransfer.getData(DRAG_TYPE);
       setDropTarget(null);
       if (!data) return;
       e.preventDefault();
-      moveTo(JSON.parse(data) as string[], target);
+      void moveTo(JSON.parse(data) as string[], target);
     },
   });
+
   const createFolder = (name: string) => {
-    setAddingFolder(false);
+    setAddingFolder(null);
     void gallery
       .createFolder(name)
       .then((created) => notify("info", `Created the folder ${created}`))
       .catch((e) => notify("error", String(e)));
   };
+
+  const commitRenameFolder = (oldPath: string, newName: string) => {
+    setRenamingFolder(null);
+    const currentBase = oldPath.split("/").pop() ?? oldPath;
+    if (newName === currentBase) return;
+    void gallery
+      .renameFolder(oldPath, newName)
+      .then((renamed) => {
+        if (renamed !== oldPath) {
+          notify("info", `Renamed folder to ${renamed}`);
+          const oldPrefix = `${oldPath}/`;
+          setView((v) => {
+            if (v.kind !== "folder") return v;
+            if (v.folder === oldPath) return { kind: "folder", folder: renamed };
+            if (v.folder.startsWith(oldPrefix)) {
+              return { kind: "folder", folder: `${renamed}/${v.folder.slice(oldPrefix.length)}` };
+            }
+            return v;
+          });
+        }
+      })
+      .catch((e) => notify("error", String(e)));
+  };
+
+  const countImagesInSubtree = (folder: string) => {
+    const prefix = `${folder}/`;
+    return items.filter((i) => i.path && i.path.startsWith(prefix)).length;
+  };
+
+  const openFolderMenu = (f: string, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const isOutput = f === outputTop;
+    const existsOnDisk = gallery.folders.includes(f);
+    const menuItems: ContextMenuItem[] = [
+      {
+        label: "Open in Explorer",
+        disabled: !existsOnDisk,
+        onSelect: () => void gallery.openFolder(f).catch((err) => notify("error", String(err))),
+      },
+      {
+        label: "New subfolder",
+        onSelect: () => setAddingFolder(f),
+      },
+    ];
+    if (isOutput) {
+      const count = items.filter((i) => i.path && i.path.startsWith(`${outputTop}/`)).length;
+      menuItems.push("separator", {
+        label: "Empty folder",
+        danger: true,
+        disabled: count === 0,
+        onSelect: () => setConfirm({ kind: "emptyOutput", count }),
+      });
+    } else {
+      const count = countImagesInSubtree(f);
+      menuItems.push(
+        "separator",
+        {
+          label: "Rename",
+          onSelect: () => setRenamingFolder(f),
+        },
+        {
+          label: "Delete",
+          danger: true,
+          onSelect: () => setConfirm({ kind: "deleteFolder", folder: f, count }),
+        },
+      );
+    }
+    setMenu({ x: e.clientX, y: e.clientY, items: menuItems });
+  };
+
+  const executeConfirm = () => {
+    if (!confirm) return;
+    const action = confirm;
+    setConfirm(null);
+    if (action.kind === "deleteFolder") {
+      const target = action.folder;
+      void gallery
+        .deleteFolder(target)
+        .then(() => {
+          notify("info", `Moved folder ${target} to the recycle bin`);
+          const prefix = `${target}/`;
+          setView((v) => (v.kind === "folder" && (v.folder === target || v.folder.startsWith(prefix)) ? { kind: "generated" } : v));
+        })
+        .catch((e) => notify("error", String(e)));
+    } else if (action.kind === "emptyOutput") {
+      const toDelete = items.filter((i) => i.path && i.path.startsWith(`${outputTop}/`));
+      if (toDelete.length > 0) remove(toDelete);
+    }
+  };
+
   const favoriteCount = useMemo(() => items.filter((i) => i.favorite).length, [items]);
   const favorite = (list: GalleryItem[], value: boolean) =>
     void gallery.setFavorite(list, value).catch((e) => notify("error", String(e)));
@@ -196,68 +324,114 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
       <aside className="models-sidebar">
         <button
           type="button"
-          className={`kind-item ${day === null && folder === null && !favoritesOnly ? "active" : ""}`}
-          onClick={() => show({})}
+          className={`kind-item folder-item ${view.kind === "generated" ? "active" : ""} ${dropTarget === "__generated__" ? "drop-target" : ""}`}
+          title={`Generated images (${outputTop}) · Drop images here to move them to ${outputTop}`}
+          onClick={() => setView({ kind: "generated" })}
+          {...(gallery.available ? dropProps(outputTop, "__generated__") : {})}
         >
-          <span>All images</span>
-          <span className="count">{items.length}</span>
+          <span>Generated Images</span>
+          <span className="count">{generatedItems.length}</span>
         </button>
         {gallery.available && (
           <button
             type="button"
-            className={`kind-item ${favoritesOnly ? "active" : ""}`}
-            onClick={() => show({ favorites: true })}
+            className={`kind-item ${view.kind === "favorites" ? "active" : ""}`}
+            onClick={() => setView({ kind: "favorites" })}
           >
             <span>★ Favorites</span>
             <span className="count">{favoriteCount}</span>
           </button>
         )}
+        <button
+          type="button"
+          className={`kind-item ${view.kind === "all" ? "active" : ""}`}
+          onClick={() => setView({ kind: "all" })}
+        >
+          <span>All Images</span>
+          <span className="count">{items.length}</span>
+        </button>
+
         {gallery.available && gallery.dir && (
           <>
+            <div className="sidebar-divider" />
             <div className="sidebar-heading">
               <span>Folders</span>
-              <IconButton icon="plus" title="New folder" size={14} onClick={() => setAddingFolder(true)} />
+              <IconButton icon="plus" title="New folder" size={14} onClick={() => setAddingFolder("")} />
             </div>
-            {["", ...gallery.folders].map((f) => {
-              const depth = f ? f.split("/").length : 0;
+            {displayedFolders.map((f) => {
+              const depth = f.split("/").length - 1;
+              const isRenaming = renamingFolder === f;
               return (
-                <button
-                  key={`folder:${f}`}
-                  type="button"
-                  className={`kind-item folder-item ${folder === f ? "active" : ""} ${dropTarget === f ? "drop-target" : ""}`}
-                  style={{ paddingLeft: 10 + depth * 12 }}
-                  title={f ? `${rootName}/${f} · Drop images here to move them` : `${gallery.dir} · Drop images here to move them`}
-                  onClick={() => show({ folder: f })}
-                  {...dropProps(f)}
-                >
-                  <span className="folder-name">
-                    <Icon name="folder" size={13} />
-                    {f ? f.split("/").pop() : rootName}
-                  </span>
-                  <span className="count">{folderCounts.get(f) ?? 0}</span>
-                </button>
+                <div key={`folder:${f}`} className="sidebar-folder-group">
+                  {isRenaming ? (
+                    <NewFolderInput
+                      initialValue={f.split("/").pop() ?? f}
+                      placeholder="Folder name"
+                      style={{ marginLeft: 14 + depth * 12 }}
+                      onCreate={(name) => commitRenameFolder(f, name)}
+                      onCancel={() => setRenamingFolder(null)}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className={`kind-item folder-item ${view.kind === "folder" && view.folder === f ? "active" : ""} ${dropTarget === f ? "drop-target" : ""}`}
+                      style={{ paddingLeft: 14 + depth * 12 }}
+                      title={`${rootName}/${f} · Drop images here to move them`}
+                      onClick={() => setView({ kind: "folder", folder: f })}
+                      onContextMenu={(e) => openFolderMenu(f, e)}
+                      {...dropProps(f)}
+                    >
+                      <span className="folder-name">
+                        <Icon name="folder" size={13} />
+                        {f.split("/").pop()}
+                      </span>
+                      <span className="count">{folderCounts.get(f) ?? 0}</span>
+                    </button>
+                  )}
+                  {addingFolder === f && (
+                    <NewFolderInput
+                      placeholder="Subfolder name"
+                      style={{ marginLeft: 26 + depth * 12 }}
+                      onCreate={(name) => createFolder(`${f}/${name}`)}
+                      onCancel={() => setAddingFolder(null)}
+                    />
+                  )}
+                </div>
               );
             })}
-            {addingFolder && <NewFolderInput onCreate={createFolder} onCancel={() => setAddingFolder(false)} />}
-            <div className="sidebar-heading">
-              <span>Dates</span>
-            </div>
+            {addingFolder === "" && <NewFolderInput onCreate={createFolder} onCancel={() => setAddingFolder(null)} />}
           </>
         )}
-        {days.map(([d, count]) => (
-          <button
-            key={d}
-            type="button"
-            className={`kind-item ${day === d ? "active" : ""}`}
-            onClick={() => show({ day: d })}
-          >
-            <span>{d}</span>
-            <span className="count">{count}</span>
-          </button>
-        ))}
+
+        {days.length > 0 && (
+          <>
+            <div className="sidebar-divider" />
+            <button
+              type="button"
+              className="sidebar-heading sidebar-heading-button"
+              onClick={() => setShowDates((v) => !v)}
+            >
+              <span>Dates</span>
+              <span>{showDates ? "▾" : "▸"}</span>
+            </button>
+            {showDates &&
+              days.map(([d, count]) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={`kind-item ${view.kind === "day" && view.day === d ? "active" : ""}`}
+                  onClick={() => setView({ kind: "day", day: d })}
+                >
+                  <span>{d}</span>
+                  <span className="count">{count}</span>
+                </button>
+              ))}
+          </>
+        )}
+
         {gallery.available && (
           <div className="models-folder" title={gallery.dir ?? ""}>
-            <div className="model-section-label">Output folder</div>
+            <div className="model-section-label">Image folder</div>
             <div className="folder-path">{gallery.dir}</div>
             <button type="button" className="link-button small" onClick={() => void invoke("backend_open_output").catch((e) => notify("error", String(e)))}>
               Open
@@ -333,12 +507,14 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
           )}
         </div>
 
-        {showSettings && <NameSettings
+        {showSettings && (
+          <NameSettings
             gallery={gallery}
             onClose={() => setShowSettings(false)}
             notify={notify}
             onRestartBackend={onRestartBackend}
-          />}
+          />
+        )}
 
         {gallery.error && <div className="models-empty small">Could not read the output folder: {gallery.error}</div>}
         {!gallery.available && (
@@ -403,6 +579,20 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
         )}
       </aside>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+      {confirm && (
+        <FolderConfirmDialog
+          title={confirm.kind === "deleteFolder" ? "Delete folder" : `Empty ${outputTop}`}
+          message={
+            confirm.kind === "deleteFolder"
+              ? `Move "${confirm.folder}"${confirm.count > 0 ? ` and its ${confirm.count} ${confirm.count === 1 ? "image" : "images"}` : ""} to the recycle bin?`
+              : `Move all ${confirm.count} ${confirm.count === 1 ? "image" : "images"} in "${outputTop}" to the recycle bin?`
+          }
+          detail="You can restore deleted files from the system recycle bin."
+          confirmLabel={confirm.kind === "deleteFolder" ? "Delete folder" : "Empty folder"}
+          onConfirm={executeConfirm}
+          onCancel={() => setConfirm(null)}
+        />
+      )}
     </div>
   );
 }

@@ -82,17 +82,41 @@
   font-size: 12px;
 }
 
+.sidebar-divider {
+  margin: 6px 4px;
+  border-top: 1px solid #333;
+}
+
 .sidebar-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   min-height: 26px;
-  margin-top: 8px;
+  margin-top: 2px;
   padding: 0 4px 0 10px;
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
+}
+
+.sidebar-heading-button {
+  width: 100%;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.sidebar-heading-button:hover {
+  background: #2c2c2c;
+  color: var(--text);
+}
+
+.sidebar-folder-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .folder-name {
@@ -118,6 +142,20 @@
 
 .new-folder-input {
   margin: 2px 0;
+}
+
+.danger-button {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 6px;
+  background: #c94848;
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.danger-button:hover {
+  background: #d95656;
 }
 
 .models-folder {

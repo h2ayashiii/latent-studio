@@ -1,4 +1,4 @@
-/* Model details: notes, the user's info editor, Civitai previews */
+/* Model details: notes and the user's info editor */
 .model-user-editor {
   display: flex;
   flex-direction: column;
@@ -10,32 +10,4 @@
   color: var(--text-muted);
   border-left: 2px solid var(--border);
   padding-left: 8px;
-}
-.model-preview-strip {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-}
-.model-preview-strip button {
-  flex: none;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: none;
-  cursor: pointer;
-}
-.model-preview-strip button.active {
-  border-color: var(--accent);
-}
-.model-preview-strip img {
-  display: block;
-  height: 72px;
-  border-radius: 3px;
-}
-.model-preview-large {
-  width: 100%;
-  margin-top: 6px;
-  border-radius: 4px;
-  cursor: zoom-out;
 }

@@ -57,6 +57,16 @@ fn png_text<R: BufRead + Seek>(source: R) -> Result<(u32, u32, HashMap<String, S
     Ok((info.width, info.height, text))
 }
 
+/// Reads a single PNG text chunk (tEXt, zTXt, iTXt) from a file without decoding pixel data.
+pub fn read_png_text_chunk(path: &Path, keyword: &str) -> Option<String> {
+    if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let (_, _, mut text) = png_text(BufReader::new(file)).ok()?;
+    text.remove(keyword)
+}
+
 /// String `text` inputs of the nodes in a ComfyUI graph (CLIPTextEncode and similar)
 fn graph_texts(graph: &serde_json::Value) -> Vec<String> {
     let mut texts = Vec::new();
