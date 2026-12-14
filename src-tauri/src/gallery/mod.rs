@@ -404,8 +404,17 @@ fn parse_a1111_settings(line: &str) -> HashMap<String, String> {
     out
 }
 
+struct ParameterSummary {
+    prompt: String,
+    negative_prompt: String,
+    model: String,
+    seed: Option<i64>,
+    steps: Option<u64>,
+    cfg: Option<f64>,
+}
+
 /// Extracts lightweight summary fields from A1111 / Forge `parameters` text.
-fn summarize_parameters(text: &str) -> (String, String, String, Option<i64>, Option<u64>, Option<f64>) {
+fn summarize_parameters(text: &str) -> ParameterSummary {
     let normalized = text.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let settings_idx = lines.iter().rposition(|l| {
@@ -433,14 +442,21 @@ fn summarize_parameters(text: &str) -> (String, String, String, Option<i64>, Opt
         None => String::new(),
     };
     let Some(idx) = settings_idx else {
-        return (prompt, negative_prompt, String::new(), None, None, None);
+        return ParameterSummary {
+            prompt,
+            negative_prompt,
+            model: String::new(),
+            seed: None,
+            steps: None,
+            cfg: None,
+        };
     };
     let s = parse_a1111_settings(lines[idx]);
     let model = s.get("model").cloned().unwrap_or_default();
     let seed = s.get("seed").and_then(|v| v.parse::<i64>().ok());
     let steps = s.get("steps").and_then(|v| v.parse::<u64>().ok());
     let cfg = s.get("cfg scale").and_then(|v| v.parse::<f64>().ok()).filter(|n| n.is_finite());
-    (prompt, negative_prompt, model, seed, steps, cfg)
+    ParameterSummary { prompt, negative_prompt, model, seed, steps, cfg }
 }
 
 fn summarize_image(
@@ -495,7 +511,7 @@ fn summarize_image(
     }
 
     if let Some(text) = meta.parameters.as_deref().filter(|t| !t.is_empty()) {
-        let (prompt, negative_prompt, model, seed, steps, cfg) = summarize_parameters(text);
+        let p = summarize_parameters(text);
         return GalleryImageSummary {
             path,
             file,
@@ -506,13 +522,13 @@ fn summarize_image(
             height: meta.height,
             source: "parameters".into(),
             kind: None,
-            prompt,
+            prompt: p.prompt,
             raw_prompt: None,
-            negative_prompt,
-            model,
-            seed,
-            steps,
-            cfg,
+            negative_prompt: p.negative_prompt,
+            model: p.model,
+            seed: p.seed,
+            steps: p.steps,
+            cfg: p.cfg,
             has_params: true,
         };
     }
