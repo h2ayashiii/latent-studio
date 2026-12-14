@@ -33,7 +33,7 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
 | `src/lib/comfy/connection.ts` | WebSocket の接続と、キュー投入から結果の取得までの実行 |
 | `src/lib/comfy/workflow.ts` | パラメータから ComfyUI のグラフ（API 形式）を組み立てる |
 | `src/lib/comfy/transport.ts` | 通信経路（Tauri では Rust 経由、ブラウザでは直接） |
-| `src/lib/prompt/` | プロンプトの解析（LoRA、埋め込み、コメント）、入力補完の候補、色分け、ワイルドカード |
+| `src/lib/prompt/` | プロンプトの解析（LoRA、埋め込み、コメント）、入力補完の候補、単語の候補（`tags.ts`）、色分け、ワイルドカード |
 | `src/lib/gallery/` | 生成画像の一覧・検索・呼び戻し（`useGallery.ts`）、埋め込まれたパラメータの読み書き（`metadata.ts`）、ファイル名とフォルダの書式（`naming.ts`） |
 | `src/components/Gallery.tsx`、`src/components/ImageBrowser.tsx` | 生成画面の Gallery 欄と Images 画面 |
 | `src/lib/models.ts`、`src/components/ModelBrowser.tsx` | モデル画面と検索 |
@@ -48,6 +48,7 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
 | `src-tauri/src/models/` | モデルフォルダの走査、ハッシュ、情報ファイルと Civitai の情報、サムネイル |
 | `src-tauri/src/output.rs` | output フォルダ（生成画像の置き場所）の選択 |
 | `src-tauri/src/wildcards.rs` | ワイルドカードのファイルの読み取り |
+| `src-tauri/src/tags.rs` | `ドキュメント\LatentStudio\Tags` の CSV の読み込み（単語の候補） |
 | `src-tauri/src/watch.rs` | フォルダの変更の検知（output、モデルフォルダ） |
 | `src-tauri/capabilities/default.json` | 画面に許可する Tauri の権限（ダイアログ、Civitai の URL を開く、フォルダで表示） |
 | `src-tauri/icons/` | アプリのアイコン（下の「アイコンとインストーラーの画像」） |

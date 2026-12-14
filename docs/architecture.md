@@ -72,6 +72,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 |---|---|
 | `Models\` | モデルフォルダの既定の場所（下の「モデルの置き場所」） |
 | `Image\` | 生成画像の既定の置き場所（Images 画面で見るフォルダ）。新しい画像は `Image\Output\` に入る。ほかのフォルダは Images 画面で作り、画像をドラッグして移せる（下の「生成画像の置き場所」） |
+| `Tags\*.csv` | プロンプトの単語の候補にする CSV（列は `tag,count,aliases`）。利用者がダウンロードして置く。アプリは読むだけで、書き込まない |
 | `Config\extra_model_paths.yaml` | ComfyUI に `/models` のサブフォルダを伝えるファイル（ComfyUI の起動のたびにアプリが書く） |
 
 - 以前の版は、イメージのビルドに使う Dockerfile を `wslc\Dockerfile` に書いていた。いまはキャッシュのフォルダに書いてビルド後に消す。古い `wslc\Dockerfile` はアプリの起動時に消す（`wslc` フォルダはほかに何もなければ消す）。
@@ -84,7 +85,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `output.json` | output フォルダを変えたときの場所（既定のときは空） |
 | `gallery\` | お気に入り（`favorites.json`）、ファイル名とフォルダの書式（`settings.json`） |
 | `models\` | モデル画面の設定（`settings.json`）、手入力の情報（`user.json`） |
-| `wildcards\*.txt` | ワイルドカードのファイル（`__名前__` → `名前.txt`） |
+| `wildcards\*.txt` | ワイルドカードのファイル（`<wildcard:名前>` または `__名前__` → `名前.txt`） |
 | `.window-state.json` | ウィンドウの大きさ・位置・最大化（終了時に保存し、次の起動で戻す。tauri-plugin-window-state） |
 
 ### `%LOCALAPPDATA%\LatentStudio\` の中身（作り直せるもの）
