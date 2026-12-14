@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { filterItems, formatFolder, type GalleryItem, type GallerySource } from "../lib/gallery";
+import {
+  filterItems,
+  formatFolder,
+  imageModels,
+  sortItems,
+  type GalleryItem,
+  type GallerySource,
+  type ImageSort,
+} from "../lib/gallery";
 import { GalleryThumb } from "./Gallery";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
@@ -11,14 +19,11 @@ import { NewFolderInput } from "./imageBrowser/NewFolderInput";
 import { NameSettings } from "./imageBrowser/Settings";
 import type { ImageBrowserProps as Props } from "./imageBrowser/types";
 
-type Sort = "newest" | "oldest";
-
 type ImageView =
   | { kind: "generated" }
   | { kind: "favorites" }
   | { kind: "all" }
-  | { kind: "folder"; folder: string }
-  | { kind: "day"; day: string };
+  | { kind: "folder"; folder: string };
 
 type ConfirmAction =
   | { kind: "deleteFolder"; folder: string; count: number }
@@ -34,24 +39,18 @@ function folderOf(item: GalleryItem): string | null {
   return at < 0 ? "" : item.path.slice(0, at);
 }
 
-function dayOf(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-/** Images browser: Generated Images (Output) by default, Favorites, All Images, and Folders */
+/** Images browser: Generated Images (Output) by default, Favorite Images, All Images, and Folders */
 export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBackend, ...actions }: Props) {
   const [query, setQuery] = useState("");
-  const [source, setSource] = useState<GallerySource | "all">("all");
+  /** "all", "source:<GallerySource>", or "model:<model name>" */
+  const [filter, setFilter] = useState("all");
   const [view, setView] = useState<ImageView>({ kind: "generated" });
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   /** Parent folder path when creating a new folder ("" = root Image folder), or null */
   const [addingFolder, setAddingFolder] = useState<string | null>(null);
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
-  const [showDates, setShowDates] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
-  const [sort, setSort] = useState<Sort>("newest");
+  const [sort, setSort] = useState<ImageSort>("newest");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -75,22 +74,21 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
     [items, outputTop],
   );
 
-  const days = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const item of items) counts.set(dayOf(item.createdAt), (counts.get(dayOf(item.createdAt)) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[0].localeCompare(a[0]));
-  }, [items]);
+  const models = useMemo(() => imageModels(items), [items]);
 
   const shown = useMemo(() => {
     const favoritesOnly = view.kind === "favorites";
-    const list = filterItems(items, query, source, favoritesOnly).filter((i) => {
+    const source: GallerySource | "all" = filter.startsWith("source:")
+      ? (filter.slice("source:".length) as GallerySource)
+      : "all";
+    const model = filter.startsWith("model:") ? filter.slice("model:".length) : null;
+    const list = filterItems(items, query, source, favoritesOnly, model).filter((i) => {
       if (view.kind === "generated") return !i.path || i.path.startsWith(`${outputTop}/`);
       if (view.kind === "folder") return folderOf(i) === view.folder;
-      if (view.kind === "day") return dayOf(i.createdAt) === view.day;
       return true;
     });
-    return sort === "oldest" ? list.slice().reverse() : list;
-  }, [items, query, source, view, sort, outputTop]);
+    return sortItems(list, sort);
+  }, [items, query, filter, view, sort, outputTop]);
 
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -395,7 +393,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
             className={`kind-item ${view.kind === "favorites" ? "active" : ""}`}
             onClick={() => setView({ kind: "favorites" })}
           >
-            <span>★ Favorites</span>
+            <span>Favorite Images</span>
             <span className="count">{favoriteCount}</span>
           </button>
         )}
@@ -459,32 +457,6 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
             {addingFolder === "" && <NewFolderInput onCreate={createFolder} onCancel={() => setAddingFolder(null)} />}
           </>
         )}
-
-        {days.length > 0 && (
-          <>
-            <div className="sidebar-divider" />
-            <button
-              type="button"
-              className="sidebar-heading sidebar-heading-button"
-              onClick={() => setShowDates((v) => !v)}
-            >
-              <span>Dates</span>
-              <span>{showDates ? "▾" : "▸"}</span>
-            </button>
-            {showDates &&
-              days.map(([d, count]) => (
-                <button
-                  key={d}
-                  type="button"
-                  className={`kind-item ${view.kind === "day" && view.day === d ? "active" : ""}`}
-                  onClick={() => setView({ kind: "day", day: d })}
-                >
-                  <span>{d}</span>
-                  <span className="count">{count}</span>
-                </button>
-              ))}
-          </>
-        )}
       </aside>
 
       <section className="models-main">
@@ -498,17 +470,42 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
-          <select className="text-input" value={source} onChange={(e) => setSource(e.target.value as GallerySource | "all")}>
+          <select className="text-input" value={filter} onChange={(e) => setFilter(e.target.value)}>
             <option value="all">All images</option>
-            {(Object.keys(SOURCE_LABELS) as GallerySource[]).map((s) => (
-              <option key={s} value={s}>
-                {SOURCE_LABELS[s]}
-              </option>
-            ))}
+            <optgroup label="Information">
+              {(Object.keys(SOURCE_LABELS) as GallerySource[]).map((s) => (
+                <option key={`source:${s}`} value={`source:${s}`}>
+                  {SOURCE_LABELS[s]}
+                </option>
+              ))}
+            </optgroup>
+            {models.length > 0 && (
+              <optgroup label="Model">
+                {models.map((m) => (
+                  <option key={`model:${m}`} value={`model:${m}`}>
+                    {m}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
-          <select className="text-input" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
+          <select className="text-input" value={sort} onChange={(e) => setSort(e.target.value as ImageSort)}>
+            <optgroup label="Date">
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+            </optgroup>
+            <optgroup label="File size">
+              <option value="size-desc">Size: largest first</option>
+              <option value="size-asc">Size: smallest first</option>
+            </optgroup>
+            <optgroup label="Steps">
+              <option value="steps-desc">Steps: highest first</option>
+              <option value="steps-asc">Steps: lowest first</option>
+            </optgroup>
+            <optgroup label="CFG">
+              <option value="cfg-desc">CFG: highest first</option>
+              <option value="cfg-asc">CFG: lowest first</option>
+            </optgroup>
           </select>
           <span className="spacer" />
           {selected.size > 1 && <span className="muted small">{selected.size} selected</span>}

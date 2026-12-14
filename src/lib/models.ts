@@ -162,6 +162,26 @@ export function kindCounts(entries: ModelEntry[]): [string, number][] {
   return [...counts].sort((a, b) => rank(a[0]) - rank(b[0]));
 }
 
+export type ModelSort =
+  | "name-asc"
+  | "name-desc"
+  | "size-desc"
+  | "size-asc"
+  | "modified-desc"
+  | "modified-asc";
+
+export function sortModels(entries: ModelEntry[], sort: ModelSort): ModelEntry[] {
+  return entries.slice().sort((a, b) => {
+    const byName = () => modelTitle(a).localeCompare(modelTitle(b), undefined, { sensitivity: "base" });
+    if (sort === "name-asc") return byName();
+    if (sort === "name-desc") return -byName();
+    if (sort === "size-desc") return b.size - a.size || byName();
+    if (sort === "size-asc") return a.size - b.size || byName();
+    if (sort === "modified-desc") return b.modified - a.modified || byName();
+    return a.modified - b.modified || byName();
+  });
+}
+
 const thumbnails = new Map<string, Promise<string | null>>();
 
 /** Thumbnail data URL, loaded once per path and kept until the list is reloaded */

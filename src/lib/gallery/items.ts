@@ -129,16 +129,58 @@ export function filterItems(
   query: string,
   source: GallerySource | "all" = "all",
   favoritesOnly = false,
+  model: string | null = null,
 ) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return items.filter((item) => {
     if (source !== "all" && item.source !== source) return false;
+    if (model !== null && item.model !== model) return false;
     if (favoritesOnly && !item.favorite) return false;
     if (words.length === 0) return true;
     const text = [item.prompt, item.negativePrompt, item.params?.prompt ?? "", item.model, item.seed ?? "", item.path ?? ""]
       .join("\n")
       .toLowerCase();
     return words.every((w) => text.includes(w));
+  });
+}
+
+export function imageModels(items: GalleryItem[]): string[] {
+  return [...new Set(items.map((i) => i.model).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+
+export type ImageSort =
+  | "newest"
+  | "oldest"
+  | "size-desc"
+  | "size-asc"
+  | "steps-desc"
+  | "steps-asc"
+  | "cfg-desc"
+  | "cfg-asc";
+
+function compareNullableNumber(a: number | null | undefined, b: number | null | undefined, desc: boolean): number {
+  const aHas = typeof a === "number";
+  const bHas = typeof b === "number";
+  if (aHas && bHas) return desc ? b - a : a - b;
+  if (aHas) return -1;
+  if (bHas) return 1;
+  return 0;
+}
+
+export function sortItems(items: GalleryItem[], sort: ImageSort): GalleryItem[] {
+  if (sort === "newest") return items;
+  if (sort === "oldest") return items.slice().reverse();
+  const desc = sort.endsWith("-desc");
+  return items.slice().sort((a, b) => {
+    let diff = 0;
+    if (sort === "size-desc" || sort === "size-asc") {
+      diff = compareNullableNumber(a.size, b.size, desc);
+    } else if (sort === "steps-desc" || sort === "steps-asc") {
+      diff = compareNullableNumber(a.params?.steps ?? a.recalled?.steps, b.params?.steps ?? b.recalled?.steps, desc);
+    } else if (sort === "cfg-desc" || sort === "cfg-asc") {
+      diff = compareNullableNumber(a.params?.cfg ?? a.recalled?.cfg, b.params?.cfg ?? b.recalled?.cfg, desc);
+    }
+    return diff !== 0 ? diff : b.createdAt - a.createdAt;
   });
 }
 

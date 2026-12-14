@@ -8,12 +8,14 @@ import {
   kindLabel,
   loadThumbnail,
   modelTitle,
+  sortModels,
   triggerWords,
   type InfoFilter,
   type JobSummary,
   type ModelEntry,
   type Models,
   type ModelSettings,
+  type ModelSort,
 } from "../lib/models";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu";
@@ -379,8 +381,9 @@ function Details({
 export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notify }: Props) {
   const [kind, setKind] = useState<string | null>(kindRequest.kind);
   const [query, setQuery] = useState("");
-  const [baseModel, setBaseModel] = useState<string | null>(null);
-  const [infoFilter, setInfoFilter] = useState<InfoFilter>("all");
+  /** "all", "base:<baseModel>", "kind:<kind>", or "info:<withInfo|withoutInfo>" */
+  const [filter, setFilter] = useState("all");
+  const [sort, setSort] = useState<ModelSort>("name-asc");
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -398,10 +401,13 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   const entries = list?.entries ?? [];
   const counts = useMemo(() => kindCounts(entries), [entries]);
   const bases = useMemo(() => baseModels(entries), [entries]);
-  const shown = useMemo(
-    () => filterModels(entries, { kind, query, baseModel, info: infoFilter }),
-    [entries, kind, query, baseModel, infoFilter],
-  );
+  const shown = useMemo(() => {
+    const baseModel = filter.startsWith("base:") ? filter.slice("base:".length) : null;
+    const filterKind = filter.startsWith("kind:") ? filter.slice("kind:".length) : null;
+    const info: InfoFilter = filter.startsWith("info:") ? (filter.slice("info:".length) as InfoFilter) : "all";
+    const filtered = filterModels(entries, { kind: filterKind ?? kind, query, baseModel, info });
+    return sortModels(filtered, sort);
+  }, [entries, kind, query, filter, sort]);
   const selected = entries.find((e) => e.path === selectedPath) ?? null;
   // Not looked up yet, and missing information or a preview: models with both (from a .cm-info.json and an image
   // next to the file, for example) are not looked up again
@@ -512,20 +518,44 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
-          <select className="text-input" value={baseModel ?? ""} onChange={(e) => setBaseModel(e.target.value || null)}>
-            <option value="">All base models</option>
-            {bases.map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
+          <select className="text-input" value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="all">All models</option>
+            {bases.length > 0 && (
+              <optgroup label="Base model">
+                {bases.map((b) => (
+                  <option key={`base:${b}`} value={`base:${b}`}>
+                    {b}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {counts.length > 0 && (
+              <optgroup label="Kind">
+                {counts.map(([k]) => (
+                  <option key={`kind:${k}`} value={`kind:${k}`}>
+                    {kindLabel(k)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <optgroup label="Information">
+              <option value="info:withInfo">{INFO_FILTERS.withInfo}</option>
+              <option value="info:withoutInfo">{INFO_FILTERS.withoutInfo}</option>
+            </optgroup>
           </select>
-          <select className="text-input" value={infoFilter} onChange={(e) => setInfoFilter(e.target.value as InfoFilter)}>
-            {(Object.keys(INFO_FILTERS) as InfoFilter[]).map((k) => (
-              <option key={k} value={k}>
-                {INFO_FILTERS[k]}
-              </option>
-            ))}
+          <select className="text-input" value={sort} onChange={(e) => setSort(e.target.value as ModelSort)}>
+            <optgroup label="Name">
+              <option value="name-asc">Name: A → Z</option>
+              <option value="name-desc">Name: Z → A</option>
+            </optgroup>
+            <optgroup label="File size">
+              <option value="size-desc">Size: largest first</option>
+              <option value="size-asc">Size: smallest first</option>
+            </optgroup>
+            <optgroup label="Modified">
+              <option value="modified-desc">Modified: newest first</option>
+              <option value="modified-asc">Modified: oldest first</option>
+            </optgroup>
           </select>
           <span className="spacer" />
           <button
