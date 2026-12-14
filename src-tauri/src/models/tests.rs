@@ -198,8 +198,9 @@ fn without_a_models_folder_the_list_is_empty() {
 #[test]
 fn renames_and_deletes_models_with_sidecars() {
     let (_data, models, manager, _) = setup();
-    let model_path = models.path().join("loras/old_name.safetensors");
-    let preview_path = models.path().join("loras/old_name.preview.png");
+    let loras = models.path().join("loras");
+    let model_path = loras.join("old_name.safetensors");
+    let preview_path = loras.join("old_name.preview.png");
     touch(&model_path, b"weights");
     touch(&preview_path, &png(32, 32));
     manager
@@ -213,7 +214,7 @@ fn renames_and_deletes_models_with_sidecars() {
     let renamed = manager.rename(&model_path.to_string_lossy(), "new_name").unwrap();
     assert!(Path::new(&renamed).is_file());
     assert!(!model_path.exists());
-    assert!(models.path().join("loras/new_name.preview.png").is_file());
+    assert!(loras.join("new_name.preview.png").is_file());
     assert!(!preview_path.exists());
     let list = manager.list();
     assert_eq!(list.entries.len(), 1);
@@ -221,7 +222,7 @@ fn renames_and_deletes_models_with_sidecars() {
     assert_eq!(list.entries[0].user.as_ref().and_then(|u| u.title.as_deref()), Some("My LoRA"));
 
     // Rejects invalid names and duplicates
-    touch(&models.path().join("loras/taken.safetensors"), b"x");
+    touch(&loras.join("taken.safetensors"), b"x");
     assert!(manager.rename(&renamed, "taken").is_err());
     assert!(manager.rename(&renamed, "a/b").is_err());
     assert!(manager.rename(&renamed, ".hidden").is_err());
@@ -232,7 +233,7 @@ fn renames_and_deletes_models_with_sidecars() {
         .delete_with(&renamed, |p| std::fs::remove_file(p).map_err(|e| e.to_string()))
         .unwrap();
     assert!(!Path::new(&renamed).exists());
-    assert!(!models.path().join("loras/new_name.preview.png").exists());
+    assert!(!loras.join("new_name.preview.png").exists());
     assert_eq!(manager.list().entries.len(), 1);
 }
 
