@@ -1,7 +1,8 @@
 /**
  * Random parts of a prompt, chosen from the seed so a seed gives the same text again:
  *
- * - `__name__` is a random line of the wildcard file `wildcards/name.txt` (`__folder/name__` for subfolders).
+ * - `<wildcard:name>` (or `__name__`) is a random line of the wildcard file `wildcards/name.txt`
+ *   (`<wildcard:folder/name>` for subfolders).
  * - `{a|b|c}` is one of the choices. `{prompt}` (no `|`) is left alone: Styles use it.
  *
  * Wildcard lines may hold choices and other wildcards; they are expanded too, up to a depth limit.
@@ -9,7 +10,7 @@
 
 export type WildcardFiles = Record<string, string[]>;
 
-const WILDCARD = /__([\w\-./ ]+?)__/g;
+const WILDCARD = /__([\w\-./ ]+?)__|<wildcard:([^<>\n]+)>/gi;
 const CHOICES = /\{([^{}]*\|[^{}]*)\}/g;
 const MAX_ROUNDS = 20;
 
@@ -53,7 +54,8 @@ export function expandRandom(text: string, random: () => number, files: Wildcard
     if (!hasRandomParts(current)) return current;
     current = current
       .replace(CHOICES, (_, body: string) => pick(body.split("|")).trim())
-      .replace(WILDCARD, (_, name: string) => {
+      .replace(WILDCARD, (_, underscored: string | undefined, tagged: string | undefined) => {
+        const name = underscored ?? tagged ?? "";
         if (!files) throw new WildcardError(`Wildcard __${name}__: wildcard files can only be used in the desktop app`);
         const lines = findFile(files, name);
         if (!lines) throw new WildcardError(`Wildcard file not found: ${name}.txt (in the wildcards folder)`);

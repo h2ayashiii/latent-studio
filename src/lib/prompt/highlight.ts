@@ -12,15 +12,17 @@ const COMMENT_LINE = /^\s*(#|\/\/)/;
 const INLINE = new RegExp(
   [
     "(<lora:[^<>\\n]*>)", // 1 LoRA tag
-    "((?:^|(?<=[\\s(,]))embedding:[^\\s,:()[\\]{}<>]+)", // 2 embedding
-    "(__[\\w\\-./ ]+?__)", // 3 wildcard
-    "(\\{[^{}\\n]*\\|[^{}\\n]*\\})", // 4 choices
-    "(:\\s*-?\\d+(?:\\.\\d+)?(?=\\s*\\)))", // 5 weight before a closing parenthesis
-    "([()[\\]])", // 6 parentheses
+    "(<embedding:[^<>\\n]*>)", // 2 embedding tag
+    "(<wildcard:[^<>\\n]*>)", // 3 wildcard tag
+    "((?:^|(?<=[\\s(,]))embedding:[^\\s,:()[\\]{}<>]+)", // 4 embedding without a tag
+    "(__[\\w\\-./ ]+?__)", // 5 wildcard with underscores
+    "(\\{[^{}\\n]*\\|[^{}\\n]*\\})", // 6 choices
+    "(:\\s*-?\\d+(?:\\.\\d+)?(?=\\s*\\)))", // 7 weight before a closing parenthesis
+    "([()[\\]])", // 8 parentheses
   ].join("|"),
   "g",
 );
-const KINDS: TokenKind[] = ["lora", "embedding", "wildcard", "choice", "weight", "paren"];
+const KINDS: TokenKind[] = ["lora", "embedding", "wildcard", "embedding", "wildcard", "choice", "weight", "paren"];
 
 export function highlightPrompt(text: string): Token[] {
   const tokens: Token[] = [];

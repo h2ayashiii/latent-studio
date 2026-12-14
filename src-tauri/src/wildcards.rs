@@ -29,7 +29,8 @@ pub fn list(dir: &Path) -> WildcardList {
     WildcardList { dir: dir.to_string_lossy().into_owned(), files }
 }
 
-fn collect(root: &Path, dir: &Path, depth: usize, files: &mut BTreeMap<String, Vec<String>>) {
+/// Calls `visit(path, key)` for each wildcard file; `key` is "name" or "folder/name"
+fn walk(root: &Path, dir: &Path, depth: usize, visit: &mut dyn FnMut(&Path, String)) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -40,7 +41,7 @@ fn collect(root: &Path, dir: &Path, depth: usize, files: &mut BTreeMap<String, V
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
             if depth < MAX_DEPTH {
-                collect(root, &path, depth + 1, files);
+                walk(root, &path, depth + 1, visit);
             }
             continue;
         }
@@ -48,7 +49,15 @@ fn collect(root: &Path, dir: &Path, depth: usize, files: &mut BTreeMap<String, V
         if !is_txt || meta.len() > MAX_FILE_BYTES {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Ok(rel) = path.with_extension("").strip_prefix(root).map(Path::to_path_buf) else { continue };
+        let key = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        visit(&path, key);
+    }
+}
+
+fn collect(root: &Path, dir: &Path, depth: usize, files: &mut BTreeMap<String, Vec<String>>) {
+    walk(root, dir, depth, &mut |path, key| {
+        let Ok(bytes) = std::fs::read(path) else { return };
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<String> = text
             .lines()
@@ -56,10 +65,16 @@ fn collect(root: &Path, dir: &Path, depth: usize, files: &mut BTreeMap<String, V
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(str::to_owned)
             .collect();
-        let Ok(rel) = path.with_extension("").strip_prefix(root).map(Path::to_path_buf) else { continue };
-        let key = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
         files.insert(key, lines);
-    }
+    });
+}
+
+/// Names only (no file is read), for the prompt's suggestions
+pub fn names(dir: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    walk(dir, dir, 0, &mut |_, key| names.push(key));
+    names.sort();
+    names
 }
 
 #[tauri::command]
@@ -71,6 +86,12 @@ pub async fn wildcards_list(app: AppHandle) -> Result<WildcardList, String> {
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn wildcards_names(app: AppHandle) -> Result<Vec<String>, String> {
+    let dir = dir(&app)?;
+    tokio::task::spawn_blocking(move || names(&dir)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -96,6 +117,7 @@ mod tests {
         assert_eq!(list.files.len(), 2);
         assert_eq!(list.files["color"], vec!["red", "blue"]);
         assert_eq!(list.files["people/hair"], vec!["long", "short"]);
+        assert_eq!(names(root.path()), vec!["color", "people/hair"]);
     }
 
     #[test]

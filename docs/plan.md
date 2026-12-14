@@ -105,7 +105,8 @@ Latent Studio（Tauri）
 | [19-icon-installer.md](history/19-icon-installer.md) | アイコンとインストーラーの画像 |
 | [20-images-sidebar-and-model-meta.md](history/20-images-sidebar-and-model-meta.md) | Images 画面のサイドバー改善・フォルダ操作と、Civitai メタ情報のサムネイル PNG 埋め込み |
 | [21-gallery-models-performance.md](history/21-gallery-models-performance.md) | Images / Models ギャラリーの高速化とキャッシュ最適化（仮想スクロール・`asset://` サムネイル・メタ情報キャッシュ・監視抑制） |
-| [22-images-models-ux-fixes.md](history/22-images-models-ux-fixes.md) | Images / Models タブのキーボード操作・状態保持・フィルター/ソート永続化とリセット・Folders UI 修正 |
+| [22-prompt-completion.md](history/22-prompt-completion.md) | プロンプトの `<種類:名前>` への統一と、タグの CSV による単語の候補 |
+| [23-images-models-ux-fixes.md](history/23-images-models-ux-fixes.md) | Images / Models タブのキーボード操作・状態保持・フィルター/ソート永続化とリセット・Folders UI 修正 |
 
 ## 7. 動作確認の分担
 

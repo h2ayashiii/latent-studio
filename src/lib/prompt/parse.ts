@@ -4,7 +4,10 @@
  * - `<lora:NAME>`, `<lora:NAME:WEIGHT>`, `<lora:NAME:MODEL_WEIGHT:CLIP_WEIGHT>`
  *   are taken out of the text and become LoraLoader nodes.
  * - Lines starting with `#` or `//` are comments and are dropped.
- * - `embedding:NAME` and `(word:1.2)` weights are ComfyUI's own syntax and pass through.
+ * - `<embedding:NAME>` and `<embedding:NAME:WEIGHT>` become ComfyUI's `embedding:NAME` (and
+ *   `(embedding:NAME:WEIGHT)`), with the spaces ComfyUI needs around it. The bare form still works.
+ * - `(word:1.2)` weights are ComfyUI's own syntax and pass through.
+ * - `<wildcard:NAME>` is expanded before this (see wildcards.ts).
  */
 
 export interface LoraRef {
@@ -29,6 +32,7 @@ export interface ParsedPrompt {
 }
 
 const LORA_TAG = /<lora:([^<>]*)>/gi;
+const EMBEDDING_TAG = /<embedding:([^:<>\n]*)(?::([^<>\n]*))?>/gi;
 const COMMENT_LINE = /^\s*(#|\/\/)/;
 const EMBEDDING = /(^|[^\w])embedding:([^\s,:()[\]{}<>]+)/gi;
 const DEFAULT_STRENGTH = 1;
@@ -53,9 +57,26 @@ export function parsePrompt(raw: string): ParsedPrompt {
   const issues: PromptIssue[] = [];
   const lines: string[] = [];
 
-  for (const line of raw.split(/\r?\n/)) {
+  for (let line of raw.split(/\r?\n/)) {
     if (COMMENT_LINE.test(line)) continue;
-    const hadTag = LORA_TAG.test(line);
+    const hadEmbeddingTag = /<embedding:/i.test(line);
+    if (hadEmbeddingTag) {
+      line = line.replace(EMBEDDING_TAG, (tag, name: string, weight: string | undefined) => {
+        const trimmedName = name.trim();
+        if (!trimmedName) {
+          issues.push({ severity: "error", message: `Embedding tag without a name: ${tag}` });
+          return " ";
+        }
+        if (weight === undefined) return ` embedding:${trimmedName} `;
+        const strength = parseStrength(weight, DEFAULT_STRENGTH);
+        if (strength === null) {
+          issues.push({ severity: "error", message: `Invalid weight in ${tag}` });
+          return " ";
+        }
+        return ` (embedding:${trimmedName}:${strength}) `;
+      });
+    }
+    const hadTag = LORA_TAG.test(line) || hadEmbeddingTag;
     LORA_TAG.lastIndex = 0;
     const rest = line.replace(LORA_TAG, (tag, body: string) => {
       const [name, model, clip, ...extra] = body.split(":");
@@ -77,7 +98,9 @@ export function parsePrompt(raw: string): ParsedPrompt {
       loras.push({ name: trimmedName, modelStrength, clipStrength });
       return " ";
     });
-    const tidied = hadTag ? tidyLine(rest) : rest;
+    let tidied = hadTag ? tidyLine(rest) : rest;
+    // "<embedding:a>,b" must not end up as "embedding:a,b": keep a space after the name
+    if (hadEmbeddingTag) tidied = tidied.replace(/(embedding:[^\s,:()<>]+),(?=\S)/gi, "$1, ");
     // A line that held only tags disappears instead of leaving an empty line
     if (hadTag && tidied === "") continue;
     lines.push(tidied);

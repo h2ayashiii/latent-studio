@@ -176,7 +176,7 @@ export function App() {
       setView("generate");
       return;
     }
-    const tag = entry.kind === "loras" ? `<lora:${loraTagName(name)}:1>` : `embedding:${loraTagName(name)}`;
+    const tag = entry.kind === "loras" ? `<lora:${loraTagName(name)}:1>` : `<embedding:${loraTagName(name)}>`;
     const field = use === "negativePrompt" ? "negativePrompt" : "prompt";
     const current = active.params[field].trimEnd();
     updateParams({ [field]: current ? `${current}, ${tag}` : tag });

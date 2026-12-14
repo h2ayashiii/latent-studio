@@ -20,6 +20,14 @@ describe("highlightPrompt", () => {
     expect(tokens.some((t) => t.kind === "paren" && t.text === "(")).toBe(true);
   });
 
+  it("marks <embedding:...> and <wildcard:...> tags", () => {
+    const text = "a <embedding:bad:1.2> <wildcard:people/hair>";
+    const tokens = highlightPrompt(text);
+    expect(tokens.map((t) => t.text).join("")).toBe(text);
+    const kinds = Object.fromEntries(tokens.filter((t) => t.kind !== "text").map((t) => [t.text, t.kind]));
+    expect(kinds).toEqual({ "<embedding:bad:1.2>": "embedding", "<wildcard:people/hair>": "wildcard" });
+  });
+
   it("does not mark a word that only contains embedding:", () => {
     expect(highlightPrompt("myembedding:x").every((t) => t.kind === "text")).toBe(true);
   });
@@ -35,6 +43,14 @@ describe("wildcards", () => {
     expect(a).toMatch(/^a (red|blue|green) cat, (long|short) hair, (big|small)$/);
     const seen = new Set(Array.from({ length: 30 }, (_, i) => expandRandom("__color__", seededRandom(i), files)));
     expect(seen.size).toBe(3);
+  });
+
+  it("expands <wildcard:name> like __name__", () => {
+    const text = "<wildcard:color>, <Wildcard:people/hair>";
+    expect(hasRandomParts(text)).toBe(true);
+    expect(expandRandom(text, seededRandom(7), files)).toMatch(/^(red|blue|green), (long|short) hair$/);
+    expect(expandRandom("<wildcard:color>", seededRandom(3), files)).toBe(expandRandom("__color__", seededRandom(3), files));
+    expect(() => expandRandom("<wildcard:nope>", seededRandom(1), files)).toThrow(/not found: nope.txt/);
   });
 
   it("leaves {prompt} and plain text alone", () => {
