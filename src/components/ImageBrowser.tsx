@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { filterItems, formatFolder, type GalleryItem, type GallerySource } from "../lib/gallery";
 import { GalleryThumb } from "./Gallery";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { ContextMenu, type ContextMenuItem, type ContextMenuState } from "./ContextMenu";
 import { imageMenuItems } from "./imageMenu";
 import { Details, SOURCE_LABELS } from "./imageBrowser/Details";
-import { FolderConfirmDialog } from "./imageBrowser/FolderConfirmDialog";
 import { NewFolderInput } from "./imageBrowser/NewFolderInput";
 import { NameSettings } from "./imageBrowser/Settings";
 import type { ImageBrowserProps as Props } from "./imageBrowser/types";
@@ -57,7 +56,9 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   const [focusId, setFocusId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [marquee, setMarquee] = useState<{ startX: number; startY: number; x: number; y: number } | null>(null);
   const anchor = useRef<string | null>(null);
+  const gridAreaRef = useRef<HTMLDivElement>(null);
   const { items, refresh } = gallery;
 
   useEffect(() => {
@@ -238,7 +239,12 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
         .catch((e) => notify("error", String(e)));
     } else if (action.kind === "emptyOutput") {
       const toDelete = items.filter((i) => i.path && i.path.startsWith(`${outputTop}/`));
-      if (toDelete.length > 0) remove(toDelete);
+      if (toDelete.length > 0) {
+        void gallery
+          .remove(toDelete)
+          .then((n) => notify("info", n === 1 ? "Moved to the recycle bin" : `Moved ${n} images to the recycle bin`))
+          .catch((e) => notify("error", String(e)));
+      }
     }
   };
 
@@ -254,6 +260,58 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
 
   const focus = items.find((i) => i.id === focusId) ?? null;
   const selectedItems = items.filter((i) => selected.has(i.id));
+
+  const startMarquee = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest(".model-card")) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const additive = e.ctrlKey || e.metaKey;
+    const base = additive ? new Set(selected) : new Set<string>();
+    let moved = false;
+
+    const onMove = (ev: MouseEvent) => {
+      if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+      moved = true;
+      ev.preventDefault();
+      setMarquee({ startX, startY, x: ev.clientX, y: ev.clientY });
+      const left = Math.min(startX, ev.clientX);
+      const right = Math.max(startX, ev.clientX);
+      const top = Math.min(startY, ev.clientY);
+      const bottom = Math.max(startY, ev.clientY);
+      const next = new Set(base);
+      let lastHit: string | null = null;
+      const cards = gridAreaRef.current?.querySelectorAll<HTMLElement>("[data-item-id]") ?? [];
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (rect.right >= left && rect.left <= right && rect.bottom >= top && rect.top <= bottom) {
+          const id = card.dataset.itemId;
+          if (id) {
+            next.add(id);
+            lastHit = id;
+          }
+        }
+      }
+      setSelected(next);
+      if (lastHit) {
+        anchor.current = lastHit;
+        setFocusId(lastHit);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setMarquee(null);
+      if (!moved && !additive) {
+        setSelected(new Set());
+        setFocusId(null);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const click = (item: GalleryItem, e: React.MouseEvent) => {
     if (e.shiftKey && anchor.current) {
@@ -281,7 +339,6 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   const remove = (list: GalleryItem[]) => {
     if (list.length === 0) return;
     onDelete(list);
-    if (focus && list.some((i) => i.id === focus.id)) setFocusId(null);
   };
 
   /** Right click: the image's menu. An image outside the selection is selected first, as in file managers */
@@ -428,16 +485,6 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
               ))}
           </>
         )}
-
-        {gallery.available && (
-          <div className="models-folder" title={gallery.dir ?? ""}>
-            <div className="model-section-label">Image folder</div>
-            <div className="folder-path">{gallery.dir}</div>
-            <button type="button" className="link-button small" onClick={() => void invoke("backend_open_output").catch((e) => notify("error", String(e)))}>
-              Open
-            </button>
-          </div>
-        )}
       </aside>
 
       <section className="models-main">
@@ -526,40 +573,58 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
         {shown.length === 0 ? (
           <div className="models-empty">{items.length ? "No images match" : "No images yet"}</div>
         ) : (
-          <div className="model-grid image-grid-view">
-            {shown.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`model-card ${selected.has(item.id) ? "selected" : ""}`}
-                onClick={(e) => click(item, e)}
-                onDoubleClick={() => actions.onOpen(item)}
-                onContextMenu={(e) => openMenu(item, e)}
-                draggable={!!item.path}
-                onDragStart={(e) => {
-                  // The selection when the image is in it, otherwise this image
-                  const group = selected.has(item.id) ? selectedItems : [item];
-                  if (!selected.has(item.id)) {
-                    setSelected(new Set([item.id]));
-                    setFocusId(item.id);
-                    anchor.current = item.id;
-                  }
-                  const paths = group.flatMap((i) => (i.path ? [i.path] : []));
-                  e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(paths));
-                  e.dataTransfer.effectAllowed = "move";
+          <div
+            ref={gridAreaRef}
+            className={`image-grid-area ${marquee ? "selecting" : ""}`}
+            onMouseDown={startMarquee}
+          >
+            <div className="model-grid image-grid-view">
+              {shown.map((item) => (
+                <button
+                  key={item.id}
+                  data-item-id={item.id}
+                  type="button"
+                  className={`model-card ${selected.has(item.id) ? "selected" : ""}`}
+                  onClick={(e) => click(item, e)}
+                  onDoubleClick={() => actions.onOpen(item)}
+                  onContextMenu={(e) => openMenu(item, e)}
+                  draggable={!!item.path}
+                  onDragStart={(e) => {
+                    // The selection when the image is in it, otherwise this image
+                    const group = selected.has(item.id) ? selectedItems : [item];
+                    if (!selected.has(item.id)) {
+                      setSelected(new Set([item.id]));
+                      setFocusId(item.id);
+                      anchor.current = item.id;
+                    }
+                    const paths = group.flatMap((i) => (i.path ? [i.path] : []));
+                    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(paths));
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragEnd={() => setDropTarget(null)}
+                  title={item.prompt || item.path || ""}
+                >
+                  <GalleryThumb item={item} className="fixed" />
+                  <div className="model-card-sub">
+                    {item.favorite && <span className="favorite-star" title="Favorite">★</span>}
+                    <span>{new Date(item.createdAt).toLocaleTimeString()}</span>
+                    {item.seed !== null && <span>Seed {item.seed}</span>}
+                    {!item.path && <span className="muted">not saved</span>}
+                  </div>
+                </button>
+              ))}
+            </div>
+            {marquee && (
+              <div
+                className="selection-box"
+                style={{
+                  left: Math.min(marquee.startX, marquee.x),
+                  top: Math.min(marquee.startY, marquee.y),
+                  width: Math.abs(marquee.x - marquee.startX),
+                  height: Math.abs(marquee.y - marquee.startY),
                 }}
-                onDragEnd={() => setDropTarget(null)}
-                title={item.prompt || item.path || ""}
-              >
-                <GalleryThumb item={item} className="fixed" />
-                <div className="model-card-sub">
-                  {item.favorite && <span className="favorite-star" title="Favorite">★</span>}
-                  <span>{new Date(item.createdAt).toLocaleTimeString()}</span>
-                  {item.seed !== null && <span>Seed {item.seed}</span>}
-                  {!item.path && <span className="muted">not saved</span>}
-                </div>
-              </button>
-            ))}
+              />
+            )}
           </div>
         )}
       </section>
@@ -572,6 +637,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
             {...actions}
             onDelete={() => remove([focus])}
             onFavorite={(value) => favorite([focus], value)}
+            onRename={gallery.available ? () => onRename([focus]) : undefined}
             onContextMenu={(e) => openMenu(focus, e)}
           />
         ) : (
@@ -580,7 +646,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
       </aside>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       {confirm && (
-        <FolderConfirmDialog
+        <ConfirmDialog
           title={confirm.kind === "deleteFolder" ? "Delete folder" : `Empty ${outputTop}`}
           message={
             confirm.kind === "deleteFolder"

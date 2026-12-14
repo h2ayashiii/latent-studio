@@ -9,8 +9,8 @@ interface Props {
   onCancel: () => void;
 }
 
-/** Confirmation dialog for destructive folder actions (delete folder, empty Output) */
-export function FolderConfirmDialog({ title, message, detail, confirmLabel, onConfirm, onCancel }: Props) {
+/** Confirmation dialog for destructive actions (delete images, folders, models, empty Output) */
+export function ConfirmDialog({ title, message, detail, confirmLabel, onConfirm, onCancel }: Props) {
   const cancelRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => cancelRef.current?.focus(), []);

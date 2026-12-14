@@ -93,6 +93,8 @@ pub fn run() {
             models::models_settings,
             models::models_save_settings,
             models::models_save_user_info,
+            models::models_rename,
+            models::models_delete,
             gallery::gallery_list,
             gallery::gallery_thumbnail,
             gallery::gallery_read,

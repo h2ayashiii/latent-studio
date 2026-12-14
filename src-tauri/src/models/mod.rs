@@ -506,6 +506,85 @@ impl ModelManager {
     pub fn save_settings(&self, settings: ModelSettings) -> Result<(), String> {
         self.store.save_settings(&settings)
     }
+
+    /// Renames a model file in its folder (keeping its extension) along with any sidecar preview/info files.
+    pub fn rename(&self, path: &str, name: &str) -> Result<String, String> {
+        let file = self.files_for(&[path.to_string()])?.remove(0);
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.contains(['/', '\\']) || trimmed.starts_with('.') {
+            return Err("Invalid file name".into());
+        }
+        let clean = crate::gallery::sanitize_file_stem(trimmed);
+        if clean.is_empty() {
+            return Err("Invalid file name".into());
+        }
+        let parent = file.path.parent().ok_or("Model has no parent folder")?;
+        let old_stem = file.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = file.path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let new_name = if ext.is_empty() { clean.clone() } else { format!("{clean}.{ext}") };
+        let new_path = parent.join(&new_name);
+        if new_path == file.path {
+            return Ok(key(&new_path));
+        }
+        let old_name = file.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if new_path.exists() && !old_name.eq_ignore_ascii_case(&new_name) {
+            return Err(format!("{new_name} already exists"));
+        }
+        std::fs::rename(&file.path, &new_path).map_err(|e| format!("Cannot rename {old_name}: {e}"))?;
+
+        // Move sidecars (preview image, .cm-info.json, .civitai.info) alongside the renamed model
+        let old_prefix = format!("{old_stem}.");
+        for sidecar in [file.preview.as_ref(), file.cm_info.as_ref(), file.civitai_info.as_ref()].into_iter().flatten() {
+            if let Some(sidecar_name) = sidecar.file_name().and_then(|n| n.to_str()) {
+                if let Some(suffix) = sidecar_name.strip_prefix(&old_prefix) {
+                    let target = parent.join(format!("{clean}.{suffix}"));
+                    if !target.exists() || sidecar_name.eq_ignore_ascii_case(&format!("{clean}.{suffix}")) {
+                        let _ = std::fs::rename(sidecar, target);
+                    }
+                }
+            }
+        }
+
+        let old_key = key(&file.path);
+        let new_key = key(&new_path);
+        let mut index = self.store.index();
+        if let Some(rec) = index.hashes.remove(&old_key) {
+            index.hashes.insert(new_key.clone(), rec);
+            let _ = self.store.save_index(&index);
+        }
+        let mut users = self.store.user_infos();
+        if let Some(user_info) = users.remove(&old_key) {
+            let _ = self.store.save_user_info(&old_key, store::UserInfo::default());
+            let _ = self.store.save_user_info(&new_key, user_info);
+        }
+        Ok(new_key)
+    }
+
+    /// Moves a model file and its sidecar preview/info files to the recycle bin.
+    pub fn delete(&self, path: &str) -> Result<(), String> {
+        self.delete_with(path, |p| {
+            trash::delete(p).map_err(|e| format!("Could not move to the recycle bin: {e}"))
+        })
+    }
+
+    fn delete_with(&self, path: &str, mut remove: impl FnMut(&Path) -> Result<(), String>) -> Result<(), String> {
+        let file = self.files_for(&[path.to_string()])?.remove(0);
+        remove(&file.path)?;
+        for sidecar in [file.preview.as_ref(), file.cm_info.as_ref(), file.civitai_info.as_ref()].into_iter().flatten() {
+            if sidecar.is_file() {
+                let _ = remove(sidecar);
+            }
+        }
+        let old_key = key(&file.path);
+        let mut index = self.store.index();
+        if index.hashes.remove(&old_key).is_some() {
+            let _ = self.store.save_index(&index);
+        }
+        if self.store.user_infos().contains_key(&old_key) {
+            let _ = self.store.save_user_info(&old_key, store::UserInfo::default());
+        }
+        Ok(())
+    }
 }
 
 pub struct ModelHandle(pub Arc<ModelManager>);
@@ -580,6 +659,18 @@ pub async fn models_thumbnail(models: State<'_, ModelHandle>, path: String) -> R
 #[tauri::command]
 pub fn models_save_user_info(models: State<'_, ModelHandle>, path: String, info: store::UserInfo) -> Result<(), String> {
     models.0.save_user_info(&path, info)
+}
+
+#[tauri::command]
+pub async fn models_rename(models: State<'_, ModelHandle>, path: String, name: String) -> Result<String, String> {
+    let models = models.0.clone();
+    tokio::task::spawn_blocking(move || models.rename(&path, &name)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn models_delete(models: State<'_, ModelHandle>, path: String) -> Result<(), String> {
+    let models = models.0.clone();
+    tokio::task::spawn_blocking(move || models.delete(&path)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -243,6 +243,15 @@ export function useModels() {
       await invoke<void>("models_save_user_info", { path, info });
       await refresh();
     },
+    rename: async (path: string, name: string) => {
+      const next = await invoke<string>("models_rename", { path, name });
+      await refresh();
+      return next;
+    },
+    remove: async (path: string) => {
+      await invoke<void>("models_delete", { path });
+      await refresh();
+    },
     settings: () => invoke<ModelSettings>("models_settings"),
     saveSettings: (settings: ModelSettings) => invoke<void>("models_save_settings", { settings }),
   };

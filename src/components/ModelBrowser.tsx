@@ -15,11 +15,14 @@ import {
   type Models,
   type ModelSettings,
 } from "../lib/models";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
+import { modelMenuItems, modelUses, type ModelUse } from "./modelMenu";
+import { RenameDialog } from "./RenameDialog";
 
-/** What a model can be used for in the active project */
-export type ModelUse = "model" | "vae" | "prompt" | "negativePrompt";
+export type { ModelUse };
 
 interface Props {
   models: Models;
@@ -211,38 +214,40 @@ function UserInfoEditor({
   );
 }
 
+function splitFileName(fileName: string): { stem: string; ext: string } {
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0) return { stem: fileName, ext: "" };
+  return { stem: fileName.slice(0, dot), ext: fileName.slice(dot) };
+}
+
 function Details({
   entry,
   models,
+  editing,
+  onSetEditing,
   onUse,
+  onRename,
+  onDelete,
+  onContextMenu,
   run,
   notify,
 }: {
   entry: ModelEntry;
   models: Models;
+  editing: boolean;
+  onSetEditing: (v: boolean) => void;
   onUse: Props["onUse"];
+  onRename: () => void;
+  onDelete: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
   run: (job: () => Promise<JobSummary>) => void;
   notify: Props["notify"];
 }) {
   const info = entry.info;
-  const [editing, setEditing] = useState(false);
-  useEffect(() => setEditing(false), [entry.path]);
   const words = triggerWords(entry);
   const description = useMemo(() => (info?.description ? plainText(info.description) : ""), [info?.description]);
   const [showDescription, setShowDescription] = useState(false);
-  const uses: [ModelUse, string][] =
-    entry.kind === "checkpoints"
-      ? [["model", "Use as model"]]
-      : entry.kind === "vae"
-        ? [["vae", "Use as VAE"]]
-        : entry.kind === "loras"
-          ? [["prompt", "Add to prompt"]]
-          : entry.kind === "embeddings"
-            ? [
-                ["prompt", "Add to prompt"],
-                ["negativePrompt", "Add to negative"],
-              ]
-            : [];
+  const uses = modelUses(entry);
 
   const rows: [string, string | null | undefined][] = [
     ["File", entry.comfyName],
@@ -259,37 +264,11 @@ function Details({
 
   return (
     <div className="model-details">
-      <Thumbnail entry={entry} large />
-      <div className="model-details-title">{modelTitle(entry)}</div>
-      <div className="model-actions">
-        {uses.map(([use, label]) => (
-          <button key={use} type="button" className="primary-button" onClick={() => onUse(entry, use)}>
-            {label}
-          </button>
-        ))}
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={models.busy}
-          onClick={() => run(() => models.fetchCivitai([entry.path], entry.civitai !== null))}
-        >
-          {entry.civitai ? "Refresh from Civitai" : "Get info from Civitai"}
-        </button>
-        {!entry.sha256 && (
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={models.busy}
-            onClick={() => run(() => models.hash([entry.path]))}
-          >
-            Compute hash
-          </button>
-        )}
-        <button type="button" className="secondary-button" onClick={() => setEditing((v) => !v)}>
-          Edit info
-        </button>
+      <div onContextMenu={onContextMenu}>
+        <Thumbnail entry={entry} large />
       </div>
-      {editing && <UserInfoEditor entry={entry} models={models} onClose={() => setEditing(false)} notify={notify} />}
+      <div className="model-details-title">{modelTitle(entry)}</div>
+      {editing && <UserInfoEditor entry={entry} models={models} onClose={() => onSetEditing(false)} notify={notify} />}
       {entry.user?.notes && !editing && <div className="model-notes">{entry.user.notes}</div>}
       <dl className="model-fields">
         {rows
@@ -339,24 +318,58 @@ function Details({
           {showDescription && <p>{description}</p>}
         </div>
       )}
-      <div className="model-links">
-        {info?.url && (
+      <div className="detail-actions-section">
+        <div className="model-actions">
+          {uses.map(([use, label]) => (
+            <button key={use} type="button" className="primary-button" onClick={() => onUse(entry, use)}>
+              {label}
+            </button>
+          ))}
           <button
             type="button"
-            className="link-button small"
-            title={`Open ${info.url} in the browser`}
-            onClick={() => openUrl(info.url!).catch((e) => notify("error", `Could not open the page: ${String(e)}`))}
+            className="secondary-button"
+            disabled={models.busy}
+            onClick={() => run(() => models.fetchCivitai([entry.path], entry.civitai !== null))}
           >
-            Civitai ↗
+            {entry.civitai ? "Refresh from Civitai" : "Get info from Civitai"}
           </button>
-        )}
-        <button
-          type="button"
-          className="link-button small"
-          onClick={() => revealItemInDir(entry.path).catch((e) => notify("error", `Could not show the file: ${String(e)}`))}
-        >
-          Show in folder
-        </button>
+          {!entry.sha256 && (
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={models.busy}
+              onClick={() => run(() => models.hash([entry.path]))}
+            >
+              Compute hash
+            </button>
+          )}
+          <button type="button" className="secondary-button" onClick={() => onSetEditing(!editing)}>
+            Edit info
+          </button>
+          {info?.url && (
+            <button
+              type="button"
+              className="secondary-button"
+              title={`Open ${info.url} in the browser`}
+              onClick={() => openUrl(info.url!).catch((e) => notify("error", `Could not open the page: ${String(e)}`))}
+            >
+              Civitai ↗
+            </button>
+          )}
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => revealItemInDir(entry.path).catch((e) => notify("error", `Could not show the file: ${String(e)}`))}
+          >
+            Show in folder
+          </button>
+          <button type="button" className="secondary-button" onClick={onRename}>
+            Rename file
+          </button>
+          <button type="button" className="secondary-button danger" onClick={onDelete}>
+            Move to the recycle bin
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -369,7 +382,11 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   const [baseModel, setBaseModel] = useState<string | null>(null);
   const [infoFilter, setInfoFilter] = useState<InfoFilter>("all");
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [editingPath, setEditingPath] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [renaming, setRenaming] = useState<ModelEntry | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ModelEntry | null>(null);
   const { list, refresh } = models;
 
   useEffect(() => setKind(kindRequest.kind), [kindRequest]);
@@ -399,6 +416,55 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
       .catch((e) => notify("error", String(e)));
   };
 
+  const openModelMenu = (entry: ModelEntry, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedPath(entry.path);
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: modelMenuItems(entry, {
+        busy: models.busy,
+        onUse,
+        onFetchCivitai: (target) => run(() => models.fetchCivitai([target.path], target.civitai !== null)),
+        onHash: (target) => run(() => models.hash([target.path])),
+        onEditInfo: (target) => {
+          setSelectedPath(target.path);
+          setEditingPath(target.path);
+        },
+        onRename: (target) => setRenaming(target),
+        onDelete: (target) => setConfirmDelete(target),
+        notify,
+      }),
+    });
+  };
+
+  const executeRename = (entry: ModelEntry, newName: string) => {
+    setRenaming(null);
+    const { stem } = splitFileName(entry.fileName);
+    if (newName === stem) return;
+    void models
+      .rename(entry.path, newName)
+      .then((nextPath) => {
+        notify("info", `Renamed to ${nextPath.split(/[\\/]/).pop() ?? newName}`);
+        if (selectedPath === entry.path) setSelectedPath(nextPath);
+        if (editingPath === entry.path) setEditingPath(nextPath);
+      })
+      .catch((e) => notify("error", String(e)));
+  };
+
+  const executeDelete = (entry: ModelEntry) => {
+    setConfirmDelete(null);
+    void models
+      .remove(entry.path)
+      .then(() => {
+        notify("info", `Moved ${entry.fileName} to the recycle bin`);
+        if (selectedPath === entry.path) setSelectedPath(null);
+        if (editingPath === entry.path) setEditingPath(null);
+      })
+      .catch((e) => notify("error", String(e)));
+  };
+
   if (!models.available) {
     return (
       <div className="models-empty">
@@ -419,6 +485,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   }
 
   const progress = models.progress;
+  const renamingParts = renaming ? splitFileName(renaming.fileName) : null;
   return (
     <div className="models-view">
       <aside className="models-sidebar">
@@ -525,10 +592,14 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
                 key={entry.path}
                 type="button"
                 className={`model-card ${entry.path === selectedPath ? "selected" : ""}`}
-                onClick={() => setSelectedPath(entry.path)}
+                onClick={() => {
+                  setSelectedPath(entry.path);
+                  if (editingPath !== entry.path) setEditingPath(null);
+                }}
                 onDoubleClick={() => {
                   if (entry.kind === "checkpoints") onUse(entry, "model");
                 }}
+                onContextMenu={(e) => openModelMenu(entry, e)}
                 title={entry.comfyName}
               >
                 <Thumbnail entry={entry} />
@@ -547,11 +618,43 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
 
       <aside className="models-detail-panel">
         {selected ? (
-          <Details entry={selected} models={models} onUse={onUse} run={run} notify={notify} />
+          <Details
+            entry={selected}
+            models={models}
+            editing={editingPath === selected.path}
+            onSetEditing={(v) => setEditingPath(v ? selected.path : null)}
+            onUse={onUse}
+            onRename={() => setRenaming(selected)}
+            onDelete={() => setConfirmDelete(selected)}
+            onContextMenu={(e) => openModelMenu(selected, e)}
+            run={run}
+            notify={notify}
+          />
         ) : (
           <div className="models-empty small">Select a model to see its details</div>
         )}
       </aside>
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+      {renaming && renamingParts && (
+        <RenameDialog
+          title="Rename model file"
+          initialValue={renamingParts.stem}
+          suffix={renamingParts.ext}
+          detail="Sidecar preview and info files are renamed along with the model."
+          onConfirm={(name) => executeRename(renaming, name)}
+          onCancel={() => setRenaming(null)}
+        />
+      )}
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete model"
+          message={`Move "${confirmDelete.fileName}" to the recycle bin?`}
+          detail="Any preview image or info files beside this model will also be moved to the recycle bin."
+          confirmLabel="Move to recycle bin"
+          onConfirm={() => executeDelete(confirmDelete)}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
     </div>
   );
 }

@@ -158,6 +158,40 @@
   background: #d95656;
 }
 
+.secondary-button.danger {
+  color: #ef6b6b;
+  border-color: #5c3030;
+}
+
+.secondary-button.danger:hover:not(:disabled) {
+  background: #3d2222;
+  border-color: #ef6b6b;
+}
+
+.detail-actions-section {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid #333;
+}
+
+.image-grid-area {
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 24px;
+}
+
+.image-grid-area.selecting {
+  user-select: none;
+}
+
+.selection-box {
+  position: fixed;
+  border: 1px solid var(--accent, #ef6b6b);
+  background: rgba(239, 107, 107, 0.16);
+  pointer-events: none;
+  z-index: 20;
+}
+
 .models-folder {
   margin-top: auto;
   padding: 10px 6px 4px;
