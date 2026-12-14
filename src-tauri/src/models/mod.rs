@@ -258,7 +258,7 @@ impl ModelManager {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("png"));
             if is_png {
-                let (rec, c) = cached_sidecar(index, preview, seen_sidecars.as_deref_mut(), |p| {
+                let (rec, c) = cached_sidecar(index, preview, seen_sidecars, |p| {
                     info::read_embedded(p).map_or((None, None, false), |m| (Some(m.info), m.sha256, true))
                 });
                 changed |= c;
