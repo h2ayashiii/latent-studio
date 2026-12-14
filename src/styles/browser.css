@@ -82,17 +82,28 @@
   font-size: 12px;
 }
 
+.sidebar-divider {
+  margin: 6px 4px;
+  border-top: 1px solid #333;
+}
+
 .sidebar-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   min-height: 26px;
-  margin-top: 8px;
+  margin-top: 2px;
   padding: 0 4px 0 10px;
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
+}
+
+.sidebar-folder-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .folder-name {
@@ -118,6 +129,54 @@
 
 .new-folder-input {
   margin: 2px 0;
+}
+
+.danger-button {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 6px;
+  background: #c94848;
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.danger-button:hover {
+  background: #d95656;
+}
+
+.secondary-button.danger {
+  color: #ef6b6b;
+  border-color: #5c3030;
+}
+
+.secondary-button.danger:hover:not(:disabled) {
+  background: #3d2222;
+  border-color: #ef6b6b;
+}
+
+.detail-actions-section {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid #333;
+}
+
+.image-grid-area {
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 24px;
+}
+
+.image-grid-area.selecting {
+  user-select: none;
+}
+
+.selection-box {
+  position: fixed;
+  border: 1px solid var(--accent, #ef6b6b);
+  background: rgba(239, 107, 107, 0.16);
+  pointer-events: none;
+  z-index: 20;
 }
 
 .models-folder {

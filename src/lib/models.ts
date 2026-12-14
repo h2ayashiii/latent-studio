@@ -35,8 +35,6 @@ export interface ModelEntry {
   hasThumbnail: boolean;
   /** What the user wrote about the model in this app */
   user: UserInfo | null;
-  /** Civitai's preview images, when the model was looked up (remote URLs) */
-  previewUrls?: string[];
 }
 
 export interface UserInfo {
@@ -164,15 +162,39 @@ export function kindCounts(entries: ModelEntry[]): [string, number][] {
   return [...counts].sort((a, b) => rank(a[0]) - rank(b[0]));
 }
 
-const thumbnails = new Map<string, Promise<string | null>>();
+export type ModelSort =
+  | "name-asc"
+  | "name-desc"
+  | "size-desc"
+  | "size-asc"
+  | "modified-desc"
+  | "modified-asc";
 
-/** Thumbnail data URL, loaded once per path and kept until the list is reloaded */
+export function sortModels(entries: ModelEntry[], sort: ModelSort): ModelEntry[] {
+  return entries.slice().sort((a, b) => {
+    const byName = () => modelTitle(a).localeCompare(modelTitle(b), undefined, { sensitivity: "base" });
+    if (sort === "name-asc") return byName();
+    if (sort === "name-desc") return -byName();
+    if (sort === "size-desc") return b.size - a.size || byName();
+    if (sort === "size-asc") return a.size - b.size || byName();
+    if (sort === "modified-desc") return b.modified - a.modified || byName();
+    return a.modified - b.modified || byName();
+  });
+}
+
+const thumbnails = new Map<string, Promise<string | null>>();
+const MAX_THUMBNAILS = 1000;
+
+/** Thumbnail data URL, loaded once per path (LRU-bounded) and cleared when the list is reloaded */
 export function loadThumbnail(path: string): Promise<string | null> {
   let promise = thumbnails.get(path);
-  if (!promise) {
+  if (promise) {
+    thumbnails.delete(path);
+  } else {
     promise = invoke<string | null>("models_thumbnail", { path }).catch(() => null);
-    thumbnails.set(path, promise);
   }
+  thumbnails.set(path, promise);
+  if (thumbnails.size > MAX_THUMBNAILS) thumbnails.delete(thumbnails.keys().next().value!);
   return promise;
 }
 
@@ -243,6 +265,15 @@ export function useModels() {
     cancel: () => invoke<void>("models_cancel"),
     saveUserInfo: async (path: string, info: UserInfo) => {
       await invoke<void>("models_save_user_info", { path, info });
+      await refresh();
+    },
+    rename: async (path: string, name: string) => {
+      const next = await invoke<string>("models_rename", { path, name });
+      await refresh();
+      return next;
+    },
+    remove: async (path: string) => {
+      await invoke<void>("models_delete", { path });
       await refresh();
     },
     settings: () => invoke<ModelSettings>("models_settings"),

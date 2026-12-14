@@ -103,7 +103,8 @@ Latent Studio（Tauri）
 | [17-ci-trigger.md](history/17-ci-trigger.md) | CI を動かすタイミングの変更（PR の作成時とラベル `run-ci`） |
 | [18-release-build.md](history/18-release-build.md) | Windows のビルドとリリース（タグからの GitHub Release） |
 | [19-icon-installer.md](history/19-icon-installer.md) | アイコンとインストーラーの画像 |
-| [20-prompt-completion.md](history/20-prompt-completion.md) | プロンプトの `<種類:名前>` への統一と、タグの CSV による単語の候補 |
+| [20-images-sidebar-and-model-meta.md](history/20-images-sidebar-and-model-meta.md) | Images 画面のサイドバー改善・フォルダ操作と、Civitai メタ情報のサムネイル PNG 埋め込み |
+| [21-prompt-completion.md](history/21-prompt-completion.md) | プロンプトの `<種類:名前>` への統一と、タグの CSV による単語の候補 |
 
 ## 7. 動作確認の分担
 

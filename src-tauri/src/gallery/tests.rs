@@ -309,6 +309,52 @@ fn deletes_to_trash() {
     assert!(gallery.list().images.is_empty());
 }
 
+#[test]
+fn renames_and_deletes_folders() {
+    let (dir, gallery) = setup();
+    let out = dir.path().join("output");
+    gallery.create_folder("alpha/sub").unwrap();
+    std::fs::write(out.join("alpha/sub/a.png"), png_with_text(2, 2, &[])).unwrap();
+    gallery.list();
+    gallery.set_favorite(&["alpha/sub/a.png".into()], true).unwrap();
+
+    // Rename top-level folder: moves contents, favorites and index entries
+    assert_eq!(gallery.rename_folder("alpha", "beta").unwrap(), "beta");
+    assert!(!out.join("alpha").exists());
+    assert!(out.join("beta/sub/a.png").is_file());
+    let list = gallery.list();
+    assert_eq!(list.folders, ["beta", "beta/sub"]);
+    assert_eq!(list.images.len(), 1);
+    assert_eq!(list.images[0].path, "beta/sub/a.png");
+    assert!(list.images[0].favorite);
+
+    // Rename nested folder
+    assert_eq!(gallery.rename_folder("beta/sub", "nested").unwrap(), "beta/nested");
+    assert!(out.join("beta/nested/a.png").is_file());
+    assert!(gallery.list().images[0].favorite);
+
+    // Rejects invalid names and duplicates
+    gallery.create_folder("taken").unwrap();
+    assert!(gallery.rename_folder("beta", "taken").is_err());
+    assert!(gallery.rename_folder("beta", "a/b").is_err());
+    assert!(gallery.rename_folder("beta", ".hidden").is_err());
+    assert!(gallery.rename_folder("beta", " ").is_err());
+    assert!(gallery.rename_folder("../x", "y").is_err());
+    assert!(gallery.rename_folder("missing", "y").is_err());
+
+    // Delete folder (using a local remover so the real recycle bin is untouched)
+    assert!(gallery.delete_folder_with("", |_| Ok(())).is_err());
+    assert!(gallery.delete_folder_with("../x", |_| Ok(())).is_err());
+    assert!(gallery.delete_folder_with("missing", |_| Ok(())).is_err());
+    gallery
+        .delete_folder_with("beta", |p| std::fs::remove_dir_all(p).map_err(|e| e.to_string()))
+        .unwrap();
+    assert!(!out.join("beta").exists());
+    let list = gallery.list();
+    assert_eq!(list.folders, ["taken"]);
+    assert!(list.images.is_empty());
+}
+
 /// Reads a real ComfyUI output folder after `npm run test:integration`:
 /// `LATENT_STUDIO_COMFY_OUTPUT=<ComfyUI>/output cargo test --lib comfy_output -- --ignored`
 #[test]

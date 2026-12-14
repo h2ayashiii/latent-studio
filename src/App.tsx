@@ -4,6 +4,7 @@ import { ConfigPanel } from "./components/ConfigPanel";
 import { ConnectionDialog } from "./components/ConnectionDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { CloseDialog } from "./components/CloseDialog";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { Panel } from "./components/Controls";
 import { Gallery, GALLERY_DRAG_TYPE } from "./components/Gallery";
 import { ImageViewer } from "./components/ImageViewer";
@@ -62,6 +63,7 @@ export function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [viewing, setViewing] = useState<GalleryItem | null>(null);
+  const [confirmDeleteImages, setConfirmDeleteImages] = useState<GalleryItem[] | null>(null);
   const closeViewer = useCallback(() => setViewing(null), []);
   const [dropOver, setDropOver] = useState(false);
   const fileOverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -357,7 +359,7 @@ export function App() {
     setView("generate");
   };
 
-  const deleteImages = (items: GalleryItem[]) => {
+  const executeDeleteImages = (items: GalleryItem[]) => {
     gallery
       .remove(items)
       .then((n) => {
@@ -365,6 +367,11 @@ export function App() {
         else if (items.some((i) => i.path)) notify("info", n === 1 ? "Moved to the recycle bin" : `Moved ${n} images to the recycle bin`);
       })
       .catch((e) => notify("error", String(e)));
+  };
+
+  const deleteImages = (items: GalleryItem[]) => {
+    if (items.length === 0) return;
+    setConfirmDeleteImages(items);
   };
 
   // Ctrl+Enter generates from anywhere on the Generate view, and stops the generation while it runs
@@ -639,6 +646,28 @@ export function App() {
       )}
       {showHelp && <HelpDialog onClose={() => setShowHelp(false)} />}
       {viewing && <ImageViewer item={viewing} onClose={closeViewer} />}
+      {confirmDeleteImages && (
+        <ConfirmDialog
+          title={confirmDeleteImages.length === 1 ? "Delete image" : "Delete images"}
+          message={
+            confirmDeleteImages.some((i) => i.path)
+              ? confirmDeleteImages.length === 1
+                ? `Move "${confirmDeleteImages[0].path?.split("/").pop() ?? "this image"}" to the recycle bin?`
+                : `Move ${confirmDeleteImages.length} selected images to the recycle bin?`
+              : confirmDeleteImages.length === 1
+                ? "Remove this unsaved image from the session?"
+                : `Remove ${confirmDeleteImages.length} unsaved images from the session?`
+          }
+          detail={confirmDeleteImages.some((i) => i.path) ? "You can restore deleted files from the system recycle bin." : undefined}
+          confirmLabel={confirmDeleteImages.some((i) => i.path) ? "Move to recycle bin" : "Remove"}
+          onConfirm={() => {
+            const list = confirmDeleteImages;
+            setConfirmDeleteImages(null);
+            executeDeleteImages(list);
+          }}
+          onCancel={() => setConfirmDeleteImages(null)}
+        />
+      )}
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
     </div>

@@ -1,5 +1,6 @@
 import { KIND_LABELS, SAMPLERS, SCHEDULERS, STEP_MODULE_LABELS } from "../../defaults";
 import type { GalleryItem, GallerySource } from "../../lib/gallery";
+import { copyImage, saveImageAs } from "../../lib/imageActions";
 import { formatSize } from "../../lib/models";
 import { revealImage } from "../Gallery";
 import type { ImageBrowserProps as Props } from "./types";
@@ -25,12 +26,14 @@ function copy(text: string, notify: Props["notify"]) {
 export function Details({
   item,
   onFavorite,
+  onRename,
   onContextMenu,
   ...props
 }: Omit<Props, "gallery" | "onDelete" | "onRename" | "onRestartBackend"> & {
   item: GalleryItem;
   onDelete: () => void;
   onFavorite: (favorite: boolean) => void;
+  onRename?: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
 }) {
   const p = item.params;
@@ -72,32 +75,6 @@ export function Details({
       >
         <img src={item.url} alt="" draggable={false} />
       </a>
-      <div className="model-actions">
-        <button
-          type="button"
-          className="primary-button"
-          disabled={!item.params && !item.recalled}
-          onClick={() => props.onUseParameters(item)}
-        >
-          Use parameters
-        </button>
-        <button type="button" className="secondary-button" onClick={() => props.onSendToImageToImage(item)}>
-          Send to Image to Image
-        </button>
-        <button type="button" className="secondary-button" onClick={() => props.onOpen(item)}>
-          View
-        </button>
-        {item.path && (
-          <button
-            type="button"
-            className={`secondary-button ${item.favorite ? "active" : ""}`}
-            title={item.favorite ? "Remove from favorites" : "Add to favorites"}
-            onClick={() => onFavorite(!item.favorite)}
-          >
-            {item.favorite ? "★ Favorite" : "☆ Favorite"}
-          </button>
-        )}
-      </div>
       <dl className="model-fields">
         {fields
           .filter(([, v]) => v !== null && v !== undefined && v !== "")
@@ -125,15 +102,75 @@ export function Details({
             </div>
           ),
       )}
-      <div className="model-links">
-        {item.file && (
-          <button type="button" className="link-button small" onClick={() => revealImage(item)}>
-            Show in folder
+      <div className="detail-actions-section">
+        <div className="model-actions">
+          <button
+            type="button"
+            className="primary-button"
+            disabled={!item.params && !item.recalled}
+            onClick={() => props.onUseParameters(item)}
+          >
+            Use parameters
           </button>
-        )}
-        <button type="button" className="link-button small danger" onClick={props.onDelete}>
-          {item.path ? "Move to the recycle bin" : "Remove"}
-        </button>
+          <button type="button" className="secondary-button" onClick={() => props.onSendToImageToImage(item)}>
+            Send to Image to Image
+          </button>
+          <button type="button" className="secondary-button" onClick={() => props.onOpen(item)}>
+            View
+          </button>
+          {item.path && (
+            <button
+              type="button"
+              className={`secondary-button ${item.favorite ? "active" : ""}`}
+              title={item.favorite ? "Remove from favorites" : "Add to favorites"}
+              onClick={() => onFavorite(!item.favorite)}
+            >
+              {item.favorite ? "★ Favorite" : "☆ Favorite"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() =>
+              void saveImageAs(item).then(
+                (dest) => dest && props.notify("info", `Saved to ${dest}`),
+                (e) => props.notify("error", String(e)),
+              )
+            }
+          >
+            Save image as...
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() =>
+              void copyImage(item).then(
+                () => props.notify("info", "Copied the image"),
+                (e) => props.notify("error", `Could not copy the image: ${String(e)}`),
+              )
+            }
+          >
+            Copy image
+          </button>
+          {item.file && (
+            <button type="button" className="secondary-button" onClick={() => revealImage(item)}>
+              Show in folder
+            </button>
+          )}
+          {item.path && onRename && (
+            <button
+              type="button"
+              className="secondary-button"
+              title="Rename with the file name format"
+              onClick={onRename}
+            >
+              Rename
+            </button>
+          )}
+          <button type="button" className="secondary-button danger" onClick={props.onDelete}>
+            {item.path ? "Move to the recycle bin" : "Remove"}
+          </button>
+        </div>
       </div>
     </div>
   );

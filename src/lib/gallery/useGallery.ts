@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { GeneratedImage } from "../../types";
 import type { ImageRef } from "../comfy/client";
@@ -33,6 +33,9 @@ export interface Gallery {
   /** Moves saved images to a folder below the output folder ("": the output folder); returns how many moved */
   move: (items: GalleryItem[], folder: string) => Promise<number>;
   createFolder: (path: string) => Promise<string>;
+  renameFolder: (path: string, name: string) => Promise<string>;
+  deleteFolder: (path: string) => Promise<void>;
+  openFolder: (path: string) => Promise<void>;
 }
 
 export function useGallery(): Gallery {
@@ -176,14 +179,26 @@ export function useGallery(): Gallery {
 
   const move = useCallback(
     async (list: GalleryItem[], folder: string) => {
-      const paths = list.flatMap((i) => (i.path ? [i.path] : []));
+      const target = folder.trim();
+      const paths = list.flatMap((i) => {
+        if (!i.path) return [];
+        const at = i.path.lastIndexOf("/");
+        const currentFolder = at < 0 ? "" : i.path.slice(0, at);
+        return currentFolder === target ? [] : [i.path];
+      });
       if (paths.length === 0) return 0;
-      const moved = await invoke<GalleryFile[]>("gallery_move", { paths, folder });
-      // The watcher reads the list again too; this updates it at once
-      await refresh();
+      const moved = await invoke<GalleryFile[]>("gallery_move", { paths, folder: target });
+      if (moved.length === paths.length) {
+        const movedSet = new Set(paths);
+        const replacements = moved.map((f) => itemFromFile(f, dir));
+        const newIds = new Set(replacements.map((r) => r.id));
+        setFiles((all) => [...replacements, ...all.filter((i) => (!i.path || !movedSet.has(i.path)) && !newIds.has(i.id))]);
+      } else {
+        await refresh();
+      }
       return moved.length;
     },
-    [refresh],
+    [dir, refresh],
   );
 
   const createFolder = useCallback(
@@ -197,6 +212,42 @@ export function useGallery(): Gallery {
     },
     [],
   );
+
+  const renameFolder = useCallback(
+    async (path: string, name: string) => {
+      const renamed = await invoke<string>("gallery_rename_folder", { path, name });
+      if (renamed !== path) {
+        const oldPrefix = `${path}/`;
+        const newPrefix = `${renamed}/`;
+        const rewrite = (p: string) => (p === path ? renamed : p.startsWith(oldPrefix) ? `${newPrefix}${p.slice(oldPrefix.length)}` : p);
+        const sep = dir?.includes("\\") ? "\\" : "/";
+        const base = dir?.replace(/[\\/]+$/, "") ?? null;
+        setFolders((list) => [...new Set(list.map(rewrite))].sort());
+        setFiles((all) =>
+          all.map((i) => {
+            if (!i.path || !i.path.startsWith(oldPrefix)) return i;
+            const nextPath = `${newPrefix}${i.path.slice(oldPrefix.length)}`;
+            const nextFile = base ? `${base}${sep}${nextPath.split("/").join(sep)}` : i.file;
+            const nextUrl = nextFile && isTauri() ? convertFileSrc(nextFile) : i.url;
+            return { ...i, id: nextPath, path: nextPath, file: nextFile, url: nextUrl };
+          }),
+        );
+      }
+      return renamed;
+    },
+    [dir],
+  );
+
+  const deleteFolder = useCallback(async (path: string) => {
+    await invoke<void>("gallery_delete_folder", { path });
+    const prefix = `${path}/`;
+    setFolders((list) => list.filter((f) => f !== path && !f.startsWith(prefix)));
+    setFiles((all) => all.filter((i) => !i.path || !i.path.startsWith(prefix)));
+  }, []);
+
+  const openFolder = useCallback(async (path: string) => {
+    await invoke<void>("gallery_open_folder", { path });
+  }, []);
 
   const items = useMemo(
     () => [...session, ...files].sort((a, b) => b.createdAt - a.createdAt),
@@ -222,5 +273,8 @@ export function useGallery(): Gallery {
     remove,
     move,
     createFolder,
+    renameFolder,
+    deleteFolder,
+    openFolder,
   };
 }

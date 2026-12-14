@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { baseModels, filterModels, formatSize, kindCounts, modelTitle, triggerWords, type ModelEntry, type ModelInfo } from "../models";
+import { baseModels, filterModels, formatSize, kindCounts, modelTitle, sortModels, triggerWords, type ModelEntry, type ModelInfo } from "../models";
 
 function entry(kind: string, comfyName: string, info: Partial<ModelInfo> | null = null): ModelEntry {
   return {
@@ -54,6 +54,20 @@ describe("model filters", () => {
     expect(filterModels(entries, { kind: "loras", query: "", baseModel: null, info: "all" })).toHaveLength(2);
     expect(filterModels(entries, { kind: null, query: "", baseModel: "SD 1.5", info: "all" })).toHaveLength(1);
     expect(filterModels(entries, { kind: "loras", query: "", baseModel: null, info: "withoutInfo" })).toHaveLength(1);
+  });
+
+  it("sorts by name, size and modified time", () => {
+    const list = [
+      { ...entry("loras", "b.safetensors"), size: 300, modified: 10 },
+      { ...entry("loras", "a.safetensors"), size: 100, modified: 30 },
+      { ...entry("loras", "c.safetensors"), size: 200, modified: 20 },
+    ];
+    expect(sortModels(list, "name-asc").map((e) => e.fileName)).toEqual(["a.safetensors", "b.safetensors", "c.safetensors"]);
+    expect(sortModels(list, "name-desc").map((e) => e.fileName)).toEqual(["c.safetensors", "b.safetensors", "a.safetensors"]);
+    expect(sortModels(list, "size-desc").map((e) => e.fileName)).toEqual(["b.safetensors", "c.safetensors", "a.safetensors"]);
+    expect(sortModels(list, "size-asc").map((e) => e.fileName)).toEqual(["a.safetensors", "c.safetensors", "b.safetensors"]);
+    expect(sortModels(list, "modified-desc").map((e) => e.fileName)).toEqual(["a.safetensors", "c.safetensors", "b.safetensors"]);
+    expect(sortModels(list, "modified-asc").map((e) => e.fileName)).toEqual(["b.safetensors", "c.safetensors", "a.safetensors"]);
   });
 
   it("summarizes", () => {

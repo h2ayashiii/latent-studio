@@ -110,6 +110,25 @@ pub async fn gallery_create_folder(gallery: State<'_, GalleryHandle>, path: Stri
     blocking(&gallery, move |g| g.create_folder(&path)).await?
 }
 
+#[tauri::command]
+pub async fn gallery_rename_folder(
+    gallery: State<'_, GalleryHandle>,
+    path: String,
+    name: String,
+) -> Result<String, String> {
+    blocking(&gallery, move |g| g.rename_folder(&path, &name)).await?
+}
+
+#[tauri::command]
+pub async fn gallery_delete_folder(gallery: State<'_, GalleryHandle>, path: String) -> Result<(), String> {
+    blocking(&gallery, move |g| g.delete_folder(&path)).await?
+}
+
+#[tauri::command]
+pub async fn gallery_open_folder(gallery: State<'_, GalleryHandle>, path: String) -> Result<(), String> {
+    blocking(&gallery, move |g| g.open_folder(&path)).await?
+}
+
 /// The parameters of an image file dropped on the window (its bytes are the request body)
 #[tauri::command]
 pub async fn image_metadata(request: tauri::ipc::Request<'_>) -> Result<meta::ImageMeta, String> {
