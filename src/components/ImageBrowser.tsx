@@ -55,14 +55,18 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   const [focusId, setFocusId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
-  const [marquee, setMarquee] = useState<{ startX: number; startY: number; x: number; y: number } | null>(null);
+  const [selecting, setSelecting] = useState(false);
   const anchor = useRef<string | null>(null);
   const gridAreaRef = useRef<HTMLDivElement>(null);
+  const selectionBoxRef = useRef<HTMLDivElement>(null);
+  const marqueeCleanupRef = useRef<(() => void) | null>(null);
   const { items, refresh } = gallery;
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => () => marqueeCleanupRef.current?.(), []);
 
   const outputTop = useMemo(
     () => formatFolder(gallery.settings.folderFormat, new Date()).split("/")[0],
@@ -75,6 +79,20 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   );
 
   const models = useMemo(() => imageModels(items), [items]);
+
+  // Reset a model filter if that model is no longer in the list (e.g. after deleting images)
+  useEffect(() => {
+    if (filter.startsWith("model:") && items.length > 0 && !models.includes(filter.slice("model:".length))) {
+      setFilter("all");
+    }
+  }, [filter, models, items.length]);
+
+  const selectView = (next: ImageView) => {
+    setView(next);
+    setSelected(new Set());
+    setFocusId(null);
+    anchor.current = null;
+  };
 
   const shown = useMemo(() => {
     const favoritesOnly = view.kind === "favorites";
@@ -117,9 +135,11 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
         await gallery.createFolder(target);
       }
       const n = await gallery.move(list, target);
-      if (n > 0) notify("info", `Moved ${n === 1 ? "1 image" : `${n} images`} to ${target || rootName}`);
-      setSelected(new Set());
-      setFocusId(null);
+      if (n > 0) {
+        notify("info", `Moved ${n === 1 ? "1 image" : `${n} images`} to ${target || rootName}`);
+        setSelected(new Set());
+        setFocusId(null);
+      }
     } catch (e) {
       notify("error", String(e));
     }
@@ -257,56 +277,102 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   }, [items]);
 
   const focus = items.find((i) => i.id === focusId) ?? null;
-  const selectedItems = items.filter((i) => selected.has(i.id));
+  const selectedItems = useMemo(() => shown.filter((i) => selected.has(i.id)), [shown, selected]);
 
   const startMarquee = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest(".model-card")) return;
+    marqueeCleanupRef.current?.();
     const startX = e.clientX;
     const startY = e.clientY;
     const additive = e.ctrlKey || e.metaKey;
     const base = additive ? new Set(selected) : new Set<string>();
+    const cardNodes = gridAreaRef.current?.querySelectorAll<HTMLElement>("[data-item-id]") ?? [];
+    const scrollHost = gridAreaRef.current?.closest<HTMLElement>(".models-main") ?? null;
+    const startScrollTop = scrollHost?.scrollTop ?? 0;
+    const startScrollLeft = scrollHost?.scrollLeft ?? 0;
+    // Snapshot card geometry once so mousemove does not force layout per card on every frame
+    const cachedCards = Array.from(cardNodes).flatMap((card) => {
+      const id = card.dataset.itemId;
+      if (!id) return [];
+      const r = card.getBoundingClientRect();
+      return [{ id, left: r.left, right: r.right, top: r.top, bottom: r.bottom }];
+    });
     let moved = false;
+    let prevSet = new Set(base);
+    let rafId = 0;
+    let lastX = startX;
+    let lastY = startY;
 
-    const onMove = (ev: MouseEvent) => {
-      if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
-      moved = true;
-      ev.preventDefault();
-      setMarquee({ startX, startY, x: ev.clientX, y: ev.clientY });
-      const left = Math.min(startX, ev.clientX);
-      const right = Math.max(startX, ev.clientX);
-      const top = Math.min(startY, ev.clientY);
-      const bottom = Math.max(startY, ev.clientY);
+    const applyFrame = () => {
+      rafId = 0;
+      const dx = (scrollHost?.scrollLeft ?? 0) - startScrollLeft;
+      const dy = (scrollHost?.scrollTop ?? 0) - startScrollTop;
+      const box = selectionBoxRef.current;
+      const left = Math.min(startX, lastX);
+      const right = Math.max(startX, lastX);
+      const top = Math.min(startY, lastY);
+      const bottom = Math.max(startY, lastY);
+      if (box) {
+        box.style.display = "block";
+        box.style.left = `${left}px`;
+        box.style.top = `${top}px`;
+        box.style.width = `${right - left}px`;
+        box.style.height = `${bottom - top}px`;
+      }
       const next = new Set(base);
       let lastHit: string | null = null;
-      const cards = gridAreaRef.current?.querySelectorAll<HTMLElement>("[data-item-id]") ?? [];
-      for (const card of cards) {
-        const rect = card.getBoundingClientRect();
-        if (rect.right >= left && rect.left <= right && rect.bottom >= top && rect.top <= bottom) {
-          const id = card.dataset.itemId;
-          if (id) {
-            next.add(id);
-            lastHit = id;
-          }
+      for (const c of cachedCards) {
+        if (c.right - dx >= left && c.left - dx <= right && c.bottom - dy >= top && c.top - dy <= bottom) {
+          next.add(c.id);
+          lastHit = c.id;
         }
       }
-      setSelected(next);
-      if (lastHit) {
-        anchor.current = lastHit;
-        setFocusId(lastHit);
+      const changed = next.size !== prevSet.size || Array.from(next).some((id) => !prevSet.has(id));
+      if (changed) {
+        prevSet = next;
+        setSelected(next);
+        if (lastHit) {
+          anchor.current = lastHit;
+          setFocusId(lastHit);
+        }
       }
     };
 
-    const onUp = () => {
+    const onMove = (ev: MouseEvent) => {
+      if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+      if (!moved) {
+        moved = true;
+        setSelecting(true);
+      }
+      ev.preventDefault();
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      if (!rafId) rafId = requestAnimationFrame(applyFrame);
+    };
+
+    const cleanup = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
-      setMarquee(null);
-      if (!moved && !additive) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (selectionBoxRef.current) selectionBoxRef.current.style.display = "none";
+      setSelecting(false);
+      marqueeCleanupRef.current = null;
+    };
+
+    const onUp = () => {
+      const didMove = moved;
+      cleanup();
+      if (!didMove && !additive) {
         setSelected(new Set());
         setFocusId(null);
       }
     };
 
+    marqueeCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
@@ -369,8 +435,13 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
       className="models-view images-view"
       tabIndex={-1}
       onKeyDown={(e) => {
-        if (e.key === "Delete" && !(e.target instanceof HTMLInputElement)) remove(selectedItems);
-        if (e.key === "a" && (e.ctrlKey || e.metaKey) && !(e.target instanceof HTMLInputElement)) {
+        const inField =
+          e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement ||
+          e.target instanceof HTMLSelectElement;
+        if (confirm || inField) return;
+        if (e.key === "Delete") remove(selectedItems);
+        if (e.key === "a" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           setSelected(new Set(shown.map((i) => i.id)));
         }
@@ -381,7 +452,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
           type="button"
           className={`kind-item folder-item ${view.kind === "generated" ? "active" : ""} ${dropTarget === "__generated__" ? "drop-target" : ""}`}
           title={`Generated images (${outputTop}) · Drop images here to move them to ${outputTop}`}
-          onClick={() => setView({ kind: "generated" })}
+          onClick={() => selectView({ kind: "generated" })}
           {...(gallery.available ? dropProps(outputTop, "__generated__") : {})}
         >
           <span>Generated Images</span>
@@ -391,7 +462,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
           <button
             type="button"
             className={`kind-item ${view.kind === "favorites" ? "active" : ""}`}
-            onClick={() => setView({ kind: "favorites" })}
+            onClick={() => selectView({ kind: "favorites" })}
           >
             <span>Favorite Images</span>
             <span className="count">{favoriteCount}</span>
@@ -400,7 +471,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
         <button
           type="button"
           className={`kind-item ${view.kind === "all" ? "active" : ""}`}
-          onClick={() => setView({ kind: "all" })}
+          onClick={() => selectView({ kind: "all" })}
         >
           <span>All Images</span>
           <span className="count">{items.length}</span>
@@ -432,7 +503,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
                       className={`kind-item folder-item ${view.kind === "folder" && view.folder === f ? "active" : ""} ${dropTarget === f ? "drop-target" : ""}`}
                       style={{ paddingLeft: 14 + depth * 12 }}
                       title={`${rootName}/${f} · Drop images here to move them`}
-                      onClick={() => setView({ kind: "folder", folder: f })}
+                      onClick={() => selectView({ kind: "folder", folder: f })}
                       onContextMenu={(e) => openFolderMenu(f, e)}
                       {...dropProps(f)}
                     >
@@ -508,7 +579,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
             </optgroup>
           </select>
           <span className="spacer" />
-          {selected.size > 1 && <span className="muted small">{selected.size} selected</span>}
+          {selectedItems.length > 1 && <span className="muted small">{selectedItems.length} selected</span>}
           {gallery.available && (
             <>
               <button
@@ -572,7 +643,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
         ) : (
           <div
             ref={gridAreaRef}
-            className={`image-grid-area ${marquee ? "selecting" : ""}`}
+            className={`image-grid-area ${selecting ? "selecting" : ""}`}
             onMouseDown={startMarquee}
           >
             <div className="model-grid image-grid-view">
@@ -611,17 +682,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
                 </button>
               ))}
             </div>
-            {marquee && (
-              <div
-                className="selection-box"
-                style={{
-                  left: Math.min(marquee.startX, marquee.x),
-                  top: Math.min(marquee.startY, marquee.y),
-                  width: Math.abs(marquee.x - marquee.startX),
-                  height: Math.abs(marquee.y - marquee.startY),
-                }}
-              />
-            )}
+            <div ref={selectionBoxRef} className="selection-box" style={{ display: "none" }} />
           </div>
         )}
       </section>

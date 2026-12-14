@@ -183,14 +183,18 @@ export function sortModels(entries: ModelEntry[], sort: ModelSort): ModelEntry[]
 }
 
 const thumbnails = new Map<string, Promise<string | null>>();
+const MAX_THUMBNAILS = 1000;
 
-/** Thumbnail data URL, loaded once per path and kept until the list is reloaded */
+/** Thumbnail data URL, loaded once per path (LRU-bounded) and cleared when the list is reloaded */
 export function loadThumbnail(path: string): Promise<string | null> {
   let promise = thumbnails.get(path);
-  if (!promise) {
+  if (promise) {
+    thumbnails.delete(path);
+  } else {
     promise = invoke<string | null>("models_thumbnail", { path }).catch(() => null);
-    thumbnails.set(path, promise);
   }
+  thumbnails.set(path, promise);
+  if (thumbnails.size > MAX_THUMBNAILS) thumbnails.delete(thumbnails.keys().next().value!);
   return promise;
 }
 

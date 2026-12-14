@@ -416,31 +416,45 @@ impl ModelManager {
                 let image = images
                     .iter()
                     .find(|img| settings.show_nsfw_previews || img.nsfw_level.unwrap_or(1) <= 1);
-                let mut wrote_embedded = false;
-                if let Some(image) = image {
-                    // A smaller copy than the original; a missing preview falls back to local metadata cache
-                    let resized = info::resized_image_url(&image.url, PREVIEW_WIDTH);
-                    let downloaded = match client.download(&resized).await {
-                        Ok(bytes) => Ok(bytes),
-                        Err(_) => client.download(&image.url).await,
-                    };
-                    if let Ok(bytes) = downloaded {
-                        if let Ok(png) = store::make_png_thumbnail(&bytes, THUMBNAIL_SIZE) {
-                            let embedded = info::EmbeddedModelMeta {
-                                version: info::EMBEDDED_META_VERSION,
-                                fetched_at: now(),
-                                sha256: Some(sha.clone()),
-                                info: model_info,
-                            };
-                            let with_meta = info::embed_in_png(&png, &embedded)?;
-                            let target = preview_path_for(&file.path)?;
-                            write_preview_atomic(&target, &with_meta)?;
-                            self.store.remove_civitai(&sha);
-                            wrote_embedded = true;
+                let target = preview_path_for(&file.path)?;
+                let downloaded = match image {
+                    Some(image) => {
+                        // A smaller copy than the original; a missing preview falls back to existing PNG or local cache
+                        let resized = info::resized_image_url(&image.url, PREVIEW_WIDTH);
+                        match client.download(&resized).await {
+                            Ok(bytes) => Some(bytes),
+                            Err(_) => client.download(&image.url).await.ok(),
                         }
                     }
-                }
-                if !wrote_embedded {
+                    None => None,
+                };
+                let embedded = info::EmbeddedModelMeta {
+                    version: info::EMBEDDED_META_VERSION,
+                    fetched_at: now(),
+                    sha256: Some(sha.clone()),
+                    info: model_info,
+                };
+                // Encode thumbnail and write PNG metadata on a blocking thread to keep the async runtime responsive
+                let wrote_embedded = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+                    let png = match downloaded {
+                        Some(bytes) => store::make_png_thumbnail(&bytes, THUMBNAIL_SIZE).ok(),
+                        // When refreshing a model that already has a preview PNG without downloading a new image, update its metadata in place
+                        None if target.is_file() => std::fs::read(&target).ok(),
+                        None => None,
+                    };
+                    let Some(png) = png else { return Ok(false) };
+                    let with_meta = match info::embed_in_png(&png, &embedded) {
+                        Ok(bytes) => bytes,
+                        Err(_) => return Ok(false),
+                    };
+                    write_preview_atomic(&target, &with_meta)?;
+                    Ok(true)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                if wrote_embedded {
+                    self.store.remove_civitai(&sha);
+                } else {
                     let response = serde_json::from_str(&body).map_err(|e| e.to_string())?;
                     let model = model_text.and_then(|t| serde_json::from_str(&t).ok());
                     self.store.save_civitai(
@@ -463,7 +477,7 @@ impl ModelManager {
             let bytes = std::fs::read(preview).map_err(|e| e.to_string())?;
             let ext = preview.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             // Serve compact previews directly (including embedded-metadata .preview.png) without caching in local app data
-            let direct_mime = if bytes.len() <= 512 * 1024 {
+            let direct_mime = if bytes.len() <= 1024 * 1024 {
                 match ext.as_str() {
                     "png" => Some("image/png"),
                     "jpg" | "jpeg" => Some("image/jpeg"),
@@ -536,9 +550,14 @@ impl ModelManager {
         let old_prefix = format!("{old_stem}.");
         for sidecar in [file.preview.as_ref(), file.cm_info.as_ref(), file.civitai_info.as_ref()].into_iter().flatten() {
             if let Some(sidecar_name) = sidecar.file_name().and_then(|n| n.to_str()) {
-                if let Some(suffix) = sidecar_name.strip_prefix(&old_prefix) {
-                    let target = parent.join(format!("{clean}.{suffix}"));
-                    if !target.exists() || sidecar_name.eq_ignore_ascii_case(&format!("{clean}.{suffix}")) {
+                let suffix = sidecar_name
+                    .get(..old_prefix.len())
+                    .filter(|p| p.eq_ignore_ascii_case(&old_prefix))
+                    .map(|_| &sidecar_name[old_prefix.len()..]);
+                if let Some(suffix) = suffix {
+                    let target_name = format!("{clean}.{suffix}");
+                    let target = parent.join(&target_name);
+                    if !target.exists() || sidecar_name.eq_ignore_ascii_case(&target_name) {
                         let _ = std::fs::rename(sidecar, target);
                     }
                 }

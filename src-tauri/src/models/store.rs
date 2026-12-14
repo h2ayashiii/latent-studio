@@ -182,8 +182,13 @@ pub fn make_thumbnail(bytes: &[u8], size: u32) -> Result<Vec<u8>, String> {
 pub fn make_png_thumbnail(bytes: &[u8], size: u32) -> Result<Vec<u8>, String> {
     let image = image::load_from_memory(bytes).map_err(|e| format!("Not a supported image: {e}"))?;
     let thumb = image.thumbnail(size, size);
+    let normalized = if thumb.color().has_alpha() {
+        image::DynamicImage::ImageRgba8(thumb.to_rgba8())
+    } else {
+        image::DynamicImage::ImageRgb8(thumb.to_rgb8())
+    };
     let mut out = Vec::new();
-    thumb
+    normalized
         .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
     Ok(out)

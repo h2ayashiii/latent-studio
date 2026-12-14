@@ -392,7 +392,10 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   const [confirmDelete, setConfirmDelete] = useState<ModelEntry | null>(null);
   const { list, refresh } = models;
 
-  useEffect(() => setKind(kindRequest.kind), [kindRequest]);
+  useEffect(() => {
+    setKind(kindRequest.kind);
+    setFilter((f) => (f.startsWith("kind:") ? "all" : f));
+  }, [kindRequest]);
   useEffect(() => {
     if (models.available && !list) refresh().catch((e) => notify("error", String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -401,6 +404,27 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   const entries = list?.entries ?? [];
   const counts = useMemo(() => kindCounts(entries), [entries]);
   const bases = useMemo(() => baseModels(entries), [entries]);
+
+  // Reset a base-model or kind filter if it is no longer present in the list
+  useEffect(() => {
+    if (entries.length === 0) return;
+    if (filter.startsWith("base:") && !bases.includes(filter.slice("base:".length))) {
+      setFilter("all");
+    } else if (filter.startsWith("kind:") && !counts.some(([k]) => k === filter.slice("kind:".length))) {
+      setFilter("all");
+    }
+  }, [filter, bases, counts, entries.length]);
+
+  const selectKind = (next: string | null) => {
+    setKind(next);
+    if (filter.startsWith("kind:")) setFilter("all");
+  };
+
+  const selectFilter = (next: string) => {
+    setFilter(next);
+    if (next.startsWith("kind:")) setKind(null);
+  };
+
   const shown = useMemo(() => {
     const baseModel = filter.startsWith("base:") ? filter.slice("base:".length) : null;
     const filterKind = filter.startsWith("kind:") ? filter.slice("kind:".length) : null;
@@ -408,6 +432,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
     const filtered = filterModels(entries, { kind: filterKind ?? kind, query, baseModel, info });
     return sortModels(filtered, sort);
   }, [entries, kind, query, filter, sort]);
+  const effectiveKind = filter.startsWith("kind:") ? filter.slice("kind:".length) : kind;
   const selected = entries.find((e) => e.path === selectedPath) ?? null;
   // Not looked up yet, and missing information or a preview: models with both (from a .cm-info.json and an image
   // next to the file, for example) are not looked up again
@@ -495,12 +520,12 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   return (
     <div className="models-view">
       <aside className="models-sidebar">
-        <button type="button" className={`kind-item ${kind === null ? "active" : ""}`} onClick={() => setKind(null)}>
+        <button type="button" className={`kind-item ${kind === null ? "active" : ""}`} onClick={() => selectKind(null)}>
           <span>All models</span>
           <span className="count">{entries.length}</span>
         </button>
         {counts.map(([k, count]) => (
-          <button key={k} type="button" className={`kind-item ${kind === k ? "active" : ""}`} onClick={() => setKind(k)}>
+          <button key={k} type="button" className={`kind-item ${kind === k ? "active" : ""}`} onClick={() => selectKind(k)}>
             <span>{kindLabel(k)}</span>
             <span className="count">{count}</span>
           </button>
@@ -518,7 +543,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
-          <select className="text-input" value={filter} onChange={(e) => setFilter(e.target.value)}>
+          <select className="text-input" value={filter} onChange={(e) => selectFilter(e.target.value)}>
             <option value="all">All models</option>
             {bases.length > 0 && (
               <optgroup label="Base model">
@@ -635,7 +660,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
                 <Thumbnail entry={entry} />
                 <div className="model-card-title">{modelTitle(entry)}</div>
                 <div className="model-card-sub">
-                  {kind === null && <span className="kind-badge">{kindLabel(entry.kind)}</span>}
+                  {effectiveKind === null && <span className="kind-badge">{kindLabel(entry.kind)}</span>}
                   {entry.info?.baseModel && <span>{entry.info.baseModel}</span>}
                   <span>{formatSize(entry.size)}</span>
                   {entry.civitai === "notFound" && <span className="muted">not on Civitai</span>}
