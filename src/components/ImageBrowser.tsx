@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   filterItems,
   formatFolder,
@@ -8,6 +8,7 @@ import {
   type GallerySource,
   type ImageSort,
 } from "../lib/gallery";
+import { useVirtualGrid } from "../lib/useVirtualGrid";
 import { GalleryThumb } from "./Gallery";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
@@ -32,6 +33,9 @@ type ConfirmAction =
 /** Drag data of images dragged from the grid: their paths in the output folder (JSON) */
 const DRAG_TYPE = "application/x-latent-studio-images";
 
+/** Fixed card height for 1:1 thumbnail + padding/border + single footer row */
+const imageCardHeight = (cardWidth: number) => Math.ceil(cardWidth + 28);
+
 /** The folder of an image in the output folder ("" for the output folder itself); null for unsaved images */
 function folderOf(item: GalleryItem): string | null {
   if (!item.path) return null;
@@ -42,6 +46,7 @@ function folderOf(item: GalleryItem): string | null {
 /** Images browser: Generated Images (Output) by default, Favorite Images, All Images, and Folders */
 export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBackend, ...actions }: Props) {
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   /** "all", "source:<GallerySource>", or "model:<model name>" */
   const [filter, setFilter] = useState("all");
   const [view, setView] = useState<ImageView>({ kind: "generated" });
@@ -57,14 +62,18 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [selecting, setSelecting] = useState(false);
   const anchor = useRef<string | null>(null);
+  const scrollRef = useRef<HTMLElement>(null);
   const gridAreaRef = useRef<HTMLDivElement>(null);
+  const virtualGridRef = useRef<HTMLDivElement>(null);
   const selectionBoxRef = useRef<HTMLDivElement>(null);
   const marqueeCleanupRef = useRef<(() => void) | null>(null);
-  const { items, refresh } = gallery;
+  const { items, refresh, loadDetails } = gallery;
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (gallery.available && gallery.dir === null) {
+      void refresh();
+    }
+  }, [gallery.available, gallery.dir, refresh]);
 
   useEffect(() => () => marqueeCleanupRef.current?.(), []);
 
@@ -100,13 +109,22 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
       ? (filter.slice("source:".length) as GallerySource)
       : "all";
     const model = filter.startsWith("model:") ? filter.slice("model:".length) : null;
-    const list = filterItems(items, query, source, favoritesOnly, model).filter((i) => {
+    const list = filterItems(items, deferredQuery, source, favoritesOnly, model).filter((i) => {
       if (view.kind === "generated") return !i.path || i.path.startsWith(`${outputTop}/`);
       if (view.kind === "folder") return folderOf(i) === view.folder;
       return true;
     });
     return sortItems(list, sort);
-  }, [items, query, filter, view, sort, outputTop]);
+  }, [items, deferredQuery, filter, view, sort, outputTop]);
+
+  const virtual = useVirtualGrid({
+    scrollRef,
+    gridRef: virtualGridRef,
+    count: shown.length,
+    minCardWidth: 170,
+    gap: 10,
+    cardHeightForWidth: imageCardHeight,
+  });
 
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -279,6 +297,13 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   const focus = items.find((i) => i.id === focusId) ?? null;
   const selectedItems = useMemo(() => shown.filter((i) => selected.has(i.id)), [shown, selected]);
 
+  // Load full metadata on demand when the user selects an image in the grid
+  useEffect(() => {
+    if (focus?.path && !focus.detailsLoaded && focus.hasParams) {
+      void loadDetails(focus);
+    }
+  }, [focus, loadDetails]);
+
   const startMarquee = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest(".model-card")) return;
@@ -287,17 +312,14 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
     const startY = e.clientY;
     const additive = e.ctrlKey || e.metaKey;
     const base = additive ? new Set(selected) : new Set<string>();
-    const cardNodes = gridAreaRef.current?.querySelectorAll<HTMLElement>("[data-item-id]") ?? [];
-    const scrollHost = gridAreaRef.current?.closest<HTMLElement>(".models-main") ?? null;
+    const scrollHost = scrollRef.current;
+    const gridEl = virtualGridRef.current;
     const startScrollTop = scrollHost?.scrollTop ?? 0;
     const startScrollLeft = scrollHost?.scrollLeft ?? 0;
-    // Snapshot card geometry once so mousemove does not force layout per card on every frame
-    const cachedCards = Array.from(cardNodes).flatMap((card) => {
-      const id = card.dataset.itemId;
-      if (!id) return [];
-      const r = card.getBoundingClientRect();
-      return [{ id, left: r.left, right: r.right, top: r.top, bottom: r.bottom }];
-    });
+    const gridRect = gridEl?.getBoundingClientRect() ?? null;
+    const { columns, cardWidth, cardHeight, rowStride, gap } = virtual;
+    const colStride = cardWidth + gap;
+    const totalRows = Math.ceil(shown.length / columns);
     let moved = false;
     let prevSet = new Set(base);
     let rafId = 0;
@@ -322,10 +344,30 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
       }
       const next = new Set(base);
       let lastHit: string | null = null;
-      for (const c of cachedCards) {
-        if (c.right - dx >= left && c.left - dx <= right && c.bottom - dy >= top && c.top - dy <= bottom) {
-          next.add(c.id);
-          lastHit = c.id;
+      if (gridRect && shown.length > 0) {
+        const relLeft = left - (gridRect.left - dx);
+        const relRight = right - (gridRect.left - dx);
+        const relTop = top - (gridRect.top - dy);
+        const relBottom = bottom - (gridRect.top - dy);
+        const r0 = Math.max(0, Math.floor(relTop / rowStride));
+        const r1 = Math.min(totalRows - 1, Math.floor(relBottom / rowStride));
+        const c0 = Math.max(0, Math.floor(relLeft / colStride));
+        const c1 = Math.min(columns - 1, Math.floor(relRight / colStride));
+        for (let r = r0; r <= r1; r++) {
+          const cardTop = r * rowStride;
+          const cardBottom = cardTop + cardHeight;
+          if (cardBottom < relTop || cardTop > relBottom) continue;
+          for (let c = c0; c <= c1; c++) {
+            const idx = r * columns + c;
+            if (idx >= shown.length) break;
+            const cardLeft = c * colStride;
+            const cardRight = cardLeft + cardWidth;
+            if (cardRight >= relLeft && cardLeft <= relRight) {
+              const id = shown[idx].id;
+              next.add(id);
+              lastHit = id;
+            }
+          }
         }
       }
       const changed = next.size !== prevSet.size || Array.from(next).some((id) => !prevSet.has(id));
@@ -530,7 +572,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
         )}
       </aside>
 
-      <section className="models-main">
+      <section className="models-main" ref={scrollRef}>
         <div className="models-toolbar">
           <div className="search-box">
             <Icon name="search" size={14} />
@@ -615,7 +657,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
             icon="repeat"
             title="Rescan the output folder"
             disabled={gallery.loading}
-            onClick={() => void refresh()}
+            onClick={() => void refresh(true)}
           />
           {gallery.available && (
             <IconButton icon="settings" title="Output folder and file names" onClick={() => setShowSettings((v) => !v)} />
@@ -646,41 +688,50 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
             className={`image-grid-area ${selecting ? "selecting" : ""}`}
             onMouseDown={startMarquee}
           >
-            <div className="model-grid image-grid-view">
-              {shown.map((item) => (
-                <button
-                  key={item.id}
-                  data-item-id={item.id}
-                  type="button"
-                  className={`model-card ${selected.has(item.id) ? "selected" : ""}`}
-                  onClick={(e) => click(item, e)}
-                  onDoubleClick={() => actions.onOpen(item)}
-                  onContextMenu={(e) => openMenu(item, e)}
-                  draggable={!!item.path}
-                  onDragStart={(e) => {
-                    // The selection when the image is in it, otherwise this image
-                    const group = selected.has(item.id) ? selectedItems : [item];
-                    if (!selected.has(item.id)) {
-                      setSelected(new Set([item.id]));
-                      setFocusId(item.id);
-                      anchor.current = item.id;
-                    }
-                    const paths = group.flatMap((i) => (i.path ? [i.path] : []));
-                    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(paths));
-                    e.dataTransfer.effectAllowed = "move";
-                  }}
-                  onDragEnd={() => setDropTarget(null)}
-                  title={item.prompt || item.path || ""}
-                >
-                  <GalleryThumb item={item} className="fixed" />
-                  <div className="model-card-sub">
-                    {item.favorite && <span className="favorite-star" title="Favorite">★</span>}
-                    <span>{new Date(item.createdAt).toLocaleTimeString()}</span>
-                    {item.seed !== null && <span>Seed {item.seed}</span>}
-                    {!item.path && <span className="muted">not saved</span>}
-                  </div>
-                </button>
-              ))}
+            <div ref={virtualGridRef} className="virtual-grid-shell" style={{ height: virtual.totalHeight }}>
+              <div
+                className="model-grid image-grid-view"
+                style={{
+                  transform: `translateY(${virtual.offsetTop}px)`,
+                  gridTemplateColumns: `repeat(${virtual.columns}, minmax(0, 1fr))`,
+                  gridAutoRows: `${virtual.cardHeight}px`,
+                }}
+              >
+                {shown.slice(virtual.startIndex, virtual.endIndex).map((item) => (
+                  <button
+                    key={item.id}
+                    data-item-id={item.id}
+                    type="button"
+                    className={`model-card ${selected.has(item.id) ? "selected" : ""}`}
+                    onClick={(e) => click(item, e)}
+                    onDoubleClick={() => actions.onOpen(item)}
+                    onContextMenu={(e) => openMenu(item, e)}
+                    draggable={!!item.path}
+                    onDragStart={(e) => {
+                      // The selection when the image is in it, otherwise this image
+                      const group = selected.has(item.id) ? selectedItems : [item];
+                      if (!selected.has(item.id)) {
+                        setSelected(new Set([item.id]));
+                        setFocusId(item.id);
+                        anchor.current = item.id;
+                      }
+                      const paths = group.flatMap((i) => (i.path ? [i.path] : []));
+                      e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(paths));
+                      e.dataTransfer.effectAllowed = "move";
+                    }}
+                    onDragEnd={() => setDropTarget(null)}
+                    title={item.prompt || item.path || ""}
+                  >
+                    <GalleryThumb item={item} className="fixed" />
+                    <div className="model-card-sub">
+                      {item.favorite && <span className="favorite-star" title="Favorite">★</span>}
+                      <span>{new Date(item.createdAt).toLocaleTimeString()}</span>
+                      {item.seed !== null && <span>Seed {item.seed}</span>}
+                      {!item.path && <span className="muted">not saved</span>}
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
             <div ref={selectionBoxRef} className="selection-box" style={{ display: "none" }} />
           </div>

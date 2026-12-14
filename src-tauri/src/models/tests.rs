@@ -154,11 +154,11 @@ async fn lists_hashes_and_looks_up_on_civitai() {
     assert_eq!((summary.found, summary.not_found), (0, 0));
     assert_eq!(requests.lock().unwrap().len(), before);
 
-    // Thumbnails: the local preview, and the one from Civitai (served directly as PNG)
+    // Thumbnails: the local preview, and the one from Civitai (returned as local file paths for asset://)
     let thumb = manager.thumbnail(&base.path).unwrap().unwrap();
-    assert!(thumb.starts_with("data:image/png;base64,"));
+    assert!(Path::new(&thumb).is_file() && thumb.ends_with("base.preview.png"));
     let detail_thumb = manager.thumbnail(&detail.path).unwrap().unwrap();
-    assert!(detail_thumb.starts_with("data:image/png;base64,"));
+    assert!(Path::new(&detail_thumb).is_file() && detail_thumb.ends_with("detail.preview.png"));
     assert!(manager.thumbnail(&unknown.path).unwrap().is_none());
 
     // Paths outside the models folder are refused

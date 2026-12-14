@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { GeneratedImage } from "../../types";
 import type { ImageRef } from "../comfy/client";
-import { itemFromFile, itemFromGenerated } from "./items";
+import { applyItemMeta, itemFromFile, itemFromGenerated, itemFromSummary } from "./items";
 import { DEFAULT_FOLDER_FORMAT, DEFAULT_NAME_FORMAT } from "./naming";
-import type { GalleryFile, GalleryItem, GalleryList, GallerySettings, OutputInfo, StoreResult } from "./types";
+import type {
+  GalleryFile,
+  GalleryImageMeta,
+  GalleryItem,
+  GalleryList,
+  GallerySettings,
+  OutputInfo,
+  RenamedImage,
+  StoreResult,
+} from "./types";
 
 export interface Gallery {
   available: boolean;
@@ -15,7 +24,9 @@ export interface Gallery {
   items: GalleryItem[];
   loading: boolean;
   error: string | null;
-  refresh: () => Promise<void>;
+  refresh: (prune?: boolean) => Promise<void>;
+  /** Loads full metadata (`params` / `recalled`) for an item on demand */
+  loadDetails: (item: GalleryItem) => Promise<GalleryItem>;
   /** Saves an image ComfyUI returned; returns null outside the desktop app */
   store: (ref: ImageRef, data: Uint8Array, name?: string, parameters?: string) => Promise<GalleryItem | null>;
   setFavorite: (items: GalleryItem[], favorite: boolean) => Promise<void>;
@@ -46,22 +57,64 @@ export function useGallery(): Gallery {
   const [session, setSession] = useState<GalleryItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pendingMetaRef = useRef<Map<string, Promise<GalleryItem>>>(new Map());
 
-  const refresh = useCallback(async () => {
-    if (!available) return;
-    setLoading(true);
-    try {
-      const list = await invoke<GalleryList>("gallery_list");
-      setDir(list.dir);
-      setFolders(list.folders ?? []);
-      setFiles(list.images.map((f) => itemFromFile(f, list.dir)));
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [available]);
+  const refresh = useCallback(
+    async (prune = false) => {
+      if (!available) return;
+      setLoading(true);
+      try {
+        const list = await invoke<GalleryList>("gallery_list", { prune });
+        setDir(list.dir);
+        setFolders(list.folders ?? []);
+        setFiles((prev) => {
+          const hydrated = new Map<string, GalleryItem>();
+          for (const item of prev) {
+            if (item.path && item.detailsLoaded) {
+              hydrated.set(`${item.path}|${item.size}|${item.createdAt}`, item);
+            }
+          }
+          return list.images.map((s) => {
+            const existing = hydrated.get(`${s.path}|${s.size}|${s.modified}`);
+            if (existing) {
+              return existing.favorite === !!s.favorite ? existing : { ...existing, favorite: !!s.favorite };
+            }
+            return itemFromSummary(s, list.dir);
+          });
+        });
+        setError(null);
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [available],
+  );
+
+  const loadDetails = useCallback(
+    async (item: GalleryItem): Promise<GalleryItem> => {
+      if (!available || !item.path || item.detailsLoaded) return item;
+      const key = `${item.path}|${item.size}|${item.createdAt}`;
+      const existing = pendingMetaRef.current.get(key);
+      if (existing) return existing;
+      const promise = invoke<GalleryImageMeta>("gallery_item_meta", { path: item.path })
+        .then((meta) => {
+          const full = applyItemMeta(item, meta, dir);
+          setFiles((all) =>
+            all.map((i) => (i.path === item.path && i.size === item.size && i.createdAt === item.createdAt ? full : i)),
+          );
+          return full;
+        })
+        .catch(() => ({ ...item, detailsLoaded: true }))
+        .finally(() => {
+          pendingMetaRef.current.delete(key);
+        });
+      pendingMetaRef.current.set(key, promise);
+      return promise;
+    },
+    [available, dir],
+  );
 
   useEffect(() => {
     void refresh();
@@ -108,7 +161,7 @@ export function useGallery(): Gallery {
     async (path: string | null) => {
       const info = await invoke<OutputInfo>("gallery_set_output", { path });
       setOutputInfo(info);
-      await refresh();
+      await refresh(true);
       return info;
     },
     [refresh],
@@ -146,14 +199,16 @@ export function useGallery(): Gallery {
 
   const rename = useCallback(
     async (renames: { item: GalleryItem; name: string }[]) => {
+      const requests = renames.flatMap(({ item, name }) => (item.path ? [{ path: item.path, name }] : []));
+      if (requests.length === 0) return 0;
+      const results = await invoke<RenamedImage[]>("gallery_rename_batch", { renames: requests });
+      const byOld = new Map<string, GalleryItem>();
       let count = 0;
-      for (const { item, name } of renames) {
-        if (!item.path) continue;
-        const image = await invoke<GalleryFile>("gallery_rename", { path: item.path, name });
-        const next = itemFromFile(image, dir);
-        setFiles((all) => all.map((i) => (i.path === item.path ? next : i)));
-        if (image.path !== item.path) count++;
+      for (const { oldPath, image } of results) {
+        byOld.set(oldPath, itemFromFile(image, dir));
+        if (image.path !== oldPath) count++;
       }
+      setFiles((all) => all.map((i) => (i.path ? (byOld.get(i.path) ?? i) : i)));
       return count;
     },
     [dir],
@@ -262,6 +317,7 @@ export function useGallery(): Gallery {
     loading,
     error,
     refresh,
+    loadDetails,
     store,
     setFavorite,
     rename,
