@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 /** Model files in the models folder and their information (src-tauri/src/models) */
@@ -33,8 +33,12 @@ export interface ModelEntry {
   info: ModelInfo | null;
   civitai: "found" | "notFound" | null;
   hasThumbnail: boolean;
+  /** Modification time (ms) of the preview image file, used to bust thumbnail cache when preview changes */
+  previewModified?: number | null;
   /** What the user wrote about the model in this app */
   user: UserInfo | null;
+  /** Precomputed lowercase search haystack */
+  searchText?: string;
 }
 
 export interface UserInfo {
@@ -120,6 +124,26 @@ export interface ModelFilter {
   info: InfoFilter;
 }
 
+function buildModelSearchText(e: ModelEntry): string {
+  return [
+    e.comfyName,
+    e.info?.modelName,
+    e.info?.versionName,
+    e.info?.baseModel,
+    e.info?.modelType,
+    e.info?.author,
+    ...(e.info?.trainedWords ?? []),
+    ...(e.info?.tags ?? []),
+    e.user?.title,
+    ...(e.user?.trainedWords ?? []),
+    e.user?.notes,
+    e.autoV2,
+  ]
+    .filter(Boolean)
+    .join("\n")
+    .toLowerCase();
+}
+
 /** Words of the query must all appear in the name, path, Civitai names, base model, trigger words or tags */
 export function filterModels(entries: ModelEntry[], filter: ModelFilter): ModelEntry[] {
   const words = filter.query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -129,23 +153,7 @@ export function filterModels(entries: ModelEntry[], filter: ModelFilter): ModelE
     if (filter.info === "withInfo" && !e.info) return false;
     if (filter.info === "withoutInfo" && e.info) return false;
     if (!words.length) return true;
-    const haystack = [
-      e.comfyName,
-      e.info?.modelName,
-      e.info?.versionName,
-      e.info?.baseModel,
-      e.info?.modelType,
-      e.info?.author,
-      ...(e.info?.trainedWords ?? []),
-      ...(e.info?.tags ?? []),
-      e.user?.title,
-      ...(e.user?.trainedWords ?? []),
-      e.user?.notes,
-      e.autoV2,
-    ]
-      .filter(Boolean)
-      .join("\n")
-      .toLowerCase();
+    const haystack = e.searchText ?? buildModelSearchText(e);
     return words.every((w) => haystack.includes(w));
   });
 }
@@ -170,9 +178,11 @@ export type ModelSort =
   | "modified-desc"
   | "modified-asc";
 
+const nameCollator = new Intl.Collator(undefined, { sensitivity: "base" });
+
 export function sortModels(entries: ModelEntry[], sort: ModelSort): ModelEntry[] {
   return entries.slice().sort((a, b) => {
-    const byName = () => modelTitle(a).localeCompare(modelTitle(b), undefined, { sensitivity: "base" });
+    const byName = () => nameCollator.compare(modelTitle(a), modelTitle(b));
     if (sort === "name-asc") return byName();
     if (sort === "name-desc") return -byName();
     if (sort === "size-desc") return b.size - a.size || byName();
@@ -183,19 +193,48 @@ export function sortModels(entries: ModelEntry[], sort: ModelSort): ModelEntry[]
 }
 
 const thumbnails = new Map<string, Promise<string | null>>();
+const resolvedThumbnails = new Map<string, string | null>();
 const MAX_THUMBNAILS = 1000;
 
-/** Thumbnail data URL, loaded once per path (LRU-bounded) and cleared when the list is reloaded */
-export function loadThumbnail(path: string): Promise<string | null> {
-  let promise = thumbnails.get(path);
+function thumbCacheKey(path: string, revision?: number | null): string {
+  return `${path}|${revision ?? ""}`;
+}
+
+export function peekThumbnail(path: string, revision?: number | null): string | null {
+  return resolvedThumbnails.get(thumbCacheKey(path, revision)) ?? null;
+}
+
+/** Thumbnail asset URL, loaded once per (path, revision) and LRU-bounded */
+export function loadThumbnail(path: string, revision?: number | null): Promise<string | null> {
+  const key = thumbCacheKey(path, revision);
+  let promise = thumbnails.get(key);
   if (promise) {
-    thumbnails.delete(path);
+    thumbnails.delete(key);
   } else {
-    promise = invoke<string | null>("models_thumbnail", { path }).catch(() => null);
+    promise = invoke<string | null>("models_thumbnail", { path })
+      .then((thumbPath) => {
+        const url = thumbPath ? (isTauri() ? `${convertFileSrc(thumbPath)}${revision ? `?v=${revision}` : ""}` : thumbPath) : null;
+        resolvedThumbnails.set(key, url);
+        if (resolvedThumbnails.size > MAX_THUMBNAILS) {
+          resolvedThumbnails.delete(resolvedThumbnails.keys().next().value!);
+        }
+        return url;
+      })
+      .catch(() => null);
   }
-  thumbnails.set(path, promise);
+  thumbnails.set(key, promise);
   if (thumbnails.size > MAX_THUMBNAILS) thumbnails.delete(thumbnails.keys().next().value!);
   return promise;
+}
+
+function evictThumbnail(path: string) {
+  const prefix = `${path}|`;
+  for (const key of thumbnails.keys()) {
+    if (key.startsWith(prefix)) thumbnails.delete(key);
+  }
+  for (const key of resolvedThumbnails.keys()) {
+    if (key.startsWith(prefix)) resolvedThumbnails.delete(key);
+  }
 }
 
 /** The model list and the actions on it. `available` is false outside the Tauri app. */
@@ -210,8 +249,11 @@ export function useModels() {
     if (!available) return;
     setLoading(true);
     try {
-      thumbnails.clear();
-      setList(await invoke<ModelList>("models_list"));
+      const next = await invoke<ModelList>("models_list");
+      setList({
+        ...next,
+        entries: next.entries.map((e) => ({ ...e, searchText: buildModelSearchText(e) })),
+      });
     } finally {
       setLoading(false);
     }
@@ -269,11 +311,13 @@ export function useModels() {
     },
     rename: async (path: string, name: string) => {
       const next = await invoke<string>("models_rename", { path, name });
+      evictThumbnail(path);
       await refresh();
       return next;
     },
     remove: async (path: string) => {
       await invoke<void>("models_delete", { path });
+      evictThumbnail(path);
       await refresh();
     },
     settings: () => invoke<ModelSettings>("models_settings"),

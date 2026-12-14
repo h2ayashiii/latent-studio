@@ -68,8 +68,8 @@ fn lists_and_caches() {
     let paths: HashSet<_> = list.images.iter().map(|i| i.path.as_str()).collect();
     assert_eq!(paths, HashSet::from(["LatentStudio/2026-12-10/img_00001_.png", "other.png", "broken.png"]));
     let ours = list.images.iter().find(|i| i.path.starts_with("LatentStudio")).unwrap();
-    assert_eq!(ours.meta.latent_studio.as_ref().unwrap()["version"], 1);
-    assert_eq!(ours.meta.width, 4);
+    assert_eq!(ours.width, 4);
+    assert_eq!(gallery.item_meta(&ours.path).unwrap().latent_studio.as_ref().unwrap()["version"], 1);
     assert!(dir.path().join("cache/index.json").exists());
 
     // A fresh instance reads the cache; removed files drop out of it
@@ -284,13 +284,47 @@ fn changes_the_output_folder() {
 fn thumbnails() {
     let (dir, gallery) = setup();
     gallery.store("", "a.png", None, &png_with_text(600, 300, &[]), None).unwrap();
-    let url = gallery.thumbnail("a.png").unwrap();
-    assert!(url.starts_with("data:image/jpeg;base64,"));
+    let thumb_path = gallery.thumbnail("a.png").unwrap();
+    assert!(Path::new(&thumb_path).is_file());
+    assert!(thumb_path.ends_with(".jpg"));
     assert_eq!(std::fs::read_dir(dir.path().join("cache/thumbs")).unwrap().count(), 1);
-    // Thumbnails of removed files are pruned
+    // Thumbnails of removed files are pruned when index shrinks
     std::fs::remove_file(dir.path().join("output/a.png")).unwrap();
     gallery.list();
     assert_eq!(std::fs::read_dir(dir.path().join("cache/thumbs")).unwrap().count(), 0);
+}
+
+#[test]
+fn item_meta_and_rename_batch() {
+    let (_dir, gallery) = setup();
+    let text = "a cat\nNegative prompt: blurry\nSteps: 25, CFG scale: 7.5, Seed: 42, Model: sdxl";
+    gallery.store("day", "a.png", None, &png_with_text(4, 4, &[]), Some(text)).unwrap();
+    gallery.store("day", "b.png", None, &png_with_text(3, 3, &[]), None).unwrap();
+    gallery.set_favorite(&["day/a.png".into()], true).unwrap();
+
+    let list = gallery.list();
+    let a = list.images.iter().find(|i| i.path == "day/a.png").unwrap();
+    assert_eq!(a.source, "parameters");
+    assert_eq!(a.prompt, "a cat");
+    assert_eq!(a.negative_prompt, "blurry");
+    assert_eq!(a.model, "sdxl");
+    assert_eq!(a.steps, Some(25));
+    assert_eq!(a.cfg, Some(7.5));
+    assert_eq!(a.seed, Some(42));
+    assert!(a.has_params);
+
+    let full = gallery.item_meta("day/a.png").unwrap();
+    assert_eq!(full.parameters.as_deref(), Some(text));
+
+    let renamed = gallery
+        .rename_batch(&[("day/a.png".into(), "cat".into()), ("day/b.png".into(), "dog".into())])
+        .unwrap();
+    assert_eq!(renamed.len(), 2);
+    assert_eq!(renamed[0].old_path, "day/a.png");
+    assert_eq!(renamed[0].image.path, "day/cat.png");
+    assert!(renamed[0].image.favorite);
+    assert_eq!(renamed[1].old_path, "day/b.png");
+    assert_eq!(renamed[1].image.path, "day/dog.png");
 }
 
 #[test]
@@ -362,10 +396,12 @@ fn renames_and_deletes_folders() {
 fn comfy_output() {
     let dir = PathBuf::from(std::env::var("LATENT_STUDIO_COMFY_OUTPUT").expect("LATENT_STUDIO_COMFY_OUTPUT"));
     let cache = tempfile::tempdir().unwrap();
-    let list = Gallery::new(dir, cache.path().to_path_buf(), cache.path().join("data")).list();
-    let ours = list.images.iter().find(|i| i.meta.latent_studio.is_some()).expect("an image with parameters");
-    assert_eq!(ours.meta.latent_studio.as_ref().unwrap()["params"]["prompt"], "a red square");
-    assert!(ours.meta.comfy_graph);
+    let src_gallery = Gallery::new(dir, cache.path().to_path_buf(), cache.path().join("data"));
+    let list = src_gallery.list();
+    let ours = list.images.iter().find(|i| i.source == "latentStudio").expect("an image with parameters");
+    let ours_meta = src_gallery.item_meta(&ours.path).unwrap();
+    assert_eq!(ours_meta.latent_studio.as_ref().unwrap()["params"]["prompt"], "a red square");
+    assert!(ours_meta.comfy_graph);
     println!("{} images, read {}", list.images.len(), ours.path);
 
     // A PNG that ComfyUI wrote keeps its chunks and decodes after the parameters are added
@@ -374,6 +410,6 @@ fn comfy_output() {
     let gallery = Gallery::new(copy.path().join("out"), copy.path().join("cache"), copy.path().join("data"));
     let stored = gallery.store("x", "a.png", Some("named"), &bytes, Some("a red square\nSteps: 2, Seed: 1")).unwrap();
     assert_eq!(stored.image.meta.parameters.as_deref(), Some("a red square\nSteps: 2, Seed: 1"));
-    assert_eq!(stored.image.meta.latent_studio, ours.meta.latent_studio);
+    assert_eq!(stored.image.meta.latent_studio, ours_meta.latent_studio);
     assert!(image::load_from_memory(&gallery.read(&stored.image.path).unwrap()).is_ok());
 }

@@ -318,45 +318,51 @@ export function App() {
   };
 
   const useParameters = (item: GalleryItem) => {
-    if (!item.params && !item.recalled) {
-      notify("warning", "This image has no parameters that the app can read");
-      return;
-    }
-    updateProject(active.id, (p) => {
-      const isI2I = p.kind === "imageToImage";
-      if (item.params) {
-        // Image to image tabs keep their own input image unless the image says which one it used
-        const inputImage = isI2I ? (item.params.inputImage?.url ? item.params.inputImage : p.params.inputImage) : null;
+    void (async () => {
+      const full = item.path && !item.detailsLoaded && item.hasParams ? await gallery.loadDetails(item) : item;
+      if (!full.params && !full.recalled) {
+        notify("warning", "This image has no parameters that the app can read");
+        return;
+      }
+      updateProject(active.id, (p) => {
+        const isI2I = p.kind === "imageToImage";
+        if (full.params) {
+          // Image to image tabs keep their own input image unless the image says which one it used
+          const inputImage = isI2I ? (full.params.inputImage?.url ? full.params.inputImage : p.params.inputImage) : null;
+          return {
+            ...p,
+            params: {
+              ...full.params,
+              inputImage,
+              denoise: isI2I ? (full.kind === "imageToImage" ? full.params.denoise : p.params.denoise) : 1,
+              randomizeSeed: false,
+            },
+          };
+        }
+        const { denoise, ...recalled } = full.recalled!;
         return {
           ...p,
-          params: {
-            ...item.params,
-            inputImage,
-            denoise: isI2I ? (item.kind === "imageToImage" ? item.params.denoise : p.params.denoise) : 1,
-            randomizeSeed: false,
-          },
+          params: { ...p.params, ...recalled, ...(isI2I && denoise !== undefined ? { denoise } : {}), randomizeSeed: false },
         };
-      }
-      const { denoise, ...recalled } = item.recalled!;
-      return {
-        ...p,
-        params: { ...p.params, ...recalled, ...(isI2I && denoise !== undefined ? { denoise } : {}), randomizeSeed: false },
-      };
-    });
-    setView("generate");
-    if (item.recalled) notify("info", "Applied the parameters the image states. Other settings were kept.");
+      });
+      setView("generate");
+      if (full.recalled) notify("info", "Applied the parameters the image states. Other settings were kept.");
+    })();
   };
 
   const sendToImageToImage = (item: GalleryItem) => {
-    const target = projects.find((p) => p.kind === "imageToImage");
-    const inputImage = inputImageFromItem(item);
-    if (target) {
-      updateProject(target.id, (p) => ({ ...p, params: { ...p.params, inputImage } }));
-      setActiveId(target.id);
-    } else {
-      addProject("imageToImage", { ...(item.params ?? { ...active.params, ...item.recalled }), inputImage, denoise: 0.7 });
-    }
-    setView("generate");
+    void (async () => {
+      const target = projects.find((p) => p.kind === "imageToImage");
+      const inputImage = inputImageFromItem(item);
+      if (target) {
+        updateProject(target.id, (p) => ({ ...p, params: { ...p.params, inputImage } }));
+        setActiveId(target.id);
+      } else {
+        const full = item.path && !item.detailsLoaded && item.hasParams ? await gallery.loadDetails(item) : item;
+        addProject("imageToImage", { ...(full.params ?? { ...active.params, ...full.recalled }), inputImage, denoise: 0.7 });
+      }
+      setView("generate");
+    })();
   };
 
   const executeDeleteImages = (items: GalleryItem[]) => {
@@ -393,13 +399,12 @@ export function App() {
   /** Renames saved images with the current file name format (date and time of the file) */
   const renameImages = async (items: GalleryItem[]) => {
     const format = gallery.settings.fileNameFormat;
-    const known = items.filter((i) => i.path && (i.params || i.recalled));
+    const known = items.filter((i) => i.path && (i.hasParams || i.params || i.recalled));
     const skipped = items.filter((i) => i.path).length - known.length;
     try {
       const renames = [];
       for (const item of known) {
-        const params = item.params ?? item.recalled ?? {};
-        const hash = format.includes("{model_hash}") && params.model ? await modelHash(params.model, false).catch(() => null) : null;
+        const hash = format.includes("{model_hash}") && item.model ? await modelHash(item.model, false).catch(() => null) : null;
         renames.push({
           item,
           name: formatFileName(format, {

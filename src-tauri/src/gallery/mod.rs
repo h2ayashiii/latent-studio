@@ -14,10 +14,9 @@ pub(crate) mod meta;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
 
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -43,6 +42,31 @@ pub struct GalleryImage {
     pub meta: ImageMeta,
 }
 
+/// Lightweight image info returned by `gallery_list` for grid rendering, filtering and sorting.
+/// Full `ImageMeta` (params JSON, A1111 text, ComfyUI graph params) is loaded on demand via `gallery_item_meta`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryImageSummary {
+    pub path: String,
+    pub file: String,
+    pub size: u64,
+    pub modified: i64,
+    pub favorite: bool,
+    pub width: u32,
+    pub height: u32,
+    pub source: String,
+    pub kind: Option<String>,
+    pub prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_prompt: Option<String>,
+    pub negative_prompt: String,
+    pub model: String,
+    pub seed: Option<i64>,
+    pub steps: Option<u64>,
+    pub cfg: Option<f64>,
+    pub has_params: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GalleryList {
@@ -50,7 +74,7 @@ pub struct GalleryList {
     /// Folders below the output folder (`/` separated), including empty ones; hidden folders are skipped
     pub folders: Vec<String>,
     /// Newest first
-    pub images: Vec<GalleryImage>,
+    pub images: Vec<GalleryImageSummary>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,6 +83,13 @@ pub struct StoreResult {
     pub image: GalleryImage,
     /// False when the file was already in the output folder (made by the app's own ComfyUI)
     pub written: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenamedImage {
+    pub old_path: String,
+    pub image: GalleryImage,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +121,7 @@ pub struct Gallery {
     index: Mutex<Option<Index>>,
     favorites: Mutex<Option<HashSet<String>>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    pub(crate) suppress: Arc<crate::watch::WatchSuppress>,
 }
 
 /// Emitted when files in the output folder change
@@ -264,13 +296,293 @@ fn free_name(dir: &Path, stem: &str, ext: &str, bytes: &[u8], skip: Option<&Path
     unreachable!()
 }
 
-/// A file directly in `dir` with exactly these bytes
+/// Like `free_name`, but reads `source` bytes lazily only if a candidate target already exists.
+fn free_name_lazy(dir: &Path, stem: &str, ext: &str, source: &Path) -> Result<Slot, String> {
+    let mut cached_bytes: Option<Vec<u8>> = None;
+    for n in 0.. {
+        let name = if n == 0 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") };
+        let path = dir.join(name);
+        if path == source {
+            return Ok(Slot::Free(path));
+        }
+        if !path.exists() {
+            return Ok(Slot::Free(path));
+        }
+        let bytes = match &cached_bytes {
+            Some(b) => b.as_slice(),
+            None => {
+                let b = std::fs::read(source).map_err(|e| e.to_string())?;
+                cached_bytes = Some(b);
+                cached_bytes.as_deref().unwrap()
+            }
+        };
+        if same_content(&path, bytes) {
+            return Ok(Slot::Same(path));
+        }
+    }
+    unreachable!()
+}
+
+/// A file directly in `dir` with exactly these bytes (checks file size via DirEntry metadata first).
 fn same_content_in(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
-    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
-        is_image(p)
-            && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
-            && same_content(p, bytes)
-    })
+    let target_len = bytes.len() as u64;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if !is_image(&path) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || meta.len() != target_len {
+            continue;
+        }
+        if std::fs::read(&path).is_ok_and(|existing| existing == bytes) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Parses key/value pairs from an A1111 settings line (`Steps: 20, CFG scale: 7, ...`).
+fn parse_a1111_settings(line: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] == b',' || bytes[i].is_ascii_whitespace()) {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let key_start = i;
+        while i < bytes.len() && bytes[i] != b':' && bytes[i] != b',' {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b':' {
+            while i < bytes.len() && bytes[i] != b',' {
+                i += 1;
+            }
+            continue;
+        }
+        let key = line[key_start..i].trim().to_ascii_lowercase();
+        i += 1; // skip ':'
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let value = if i < bytes.len() && bytes[i] == b'"' {
+            let val_start = i;
+            i += 1;
+            let mut escaped = false;
+            while i < bytes.len() {
+                if escaped {
+                    escaped = false;
+                } else if bytes[i] == b'\\' {
+                    escaped = true;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            let raw = &line[val_start..i];
+            serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.trim_matches('"').to_string())
+        } else {
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != b',' {
+                i += 1;
+            }
+            line[val_start..i].trim().to_string()
+        };
+        if !key.is_empty() {
+            out.insert(key, value);
+        }
+    }
+    out
+}
+
+struct ParameterSummary {
+    prompt: String,
+    negative_prompt: String,
+    model: String,
+    seed: Option<i64>,
+    steps: Option<u64>,
+    cfg: Option<f64>,
+}
+
+/// Extracts lightweight summary fields from A1111 / Forge `parameters` text.
+fn summarize_parameters(text: &str) -> ParameterSummary {
+    let normalized = text.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let settings_idx = lines.iter().rposition(|l| {
+        let trimmed = l.trim_start();
+        trimmed
+            .strip_prefix("Steps:")
+            .is_some_and(|rest| rest.trim_start().chars().next().is_some_and(|c| c.is_ascii_digit()))
+    });
+    let body = match settings_idx {
+        Some(idx) => &lines[..idx],
+        None => &lines[..],
+    };
+    let neg_idx = body.iter().position(|l| l.starts_with("Negative prompt:"));
+    let prompt = match neg_idx {
+        Some(idx) => body[..idx].join("\n").trim().to_string(),
+        None => body.join("\n").trim().to_string(),
+    };
+    let negative_prompt = match neg_idx {
+        Some(idx) => {
+            let mut parts = Vec::with_capacity(body.len() - idx);
+            parts.push(body[idx].strip_prefix("Negative prompt:").unwrap_or(""));
+            parts.extend_from_slice(&body[idx + 1..]);
+            parts.join("\n").trim().to_string()
+        }
+        None => String::new(),
+    };
+    let Some(idx) = settings_idx else {
+        return ParameterSummary {
+            prompt,
+            negative_prompt,
+            model: String::new(),
+            seed: None,
+            steps: None,
+            cfg: None,
+        };
+    };
+    let s = parse_a1111_settings(lines[idx]);
+    let model = s.get("model").cloned().unwrap_or_default();
+    let seed = s.get("seed").and_then(|v| v.parse::<i64>().ok());
+    let steps = s.get("steps").and_then(|v| v.parse::<u64>().ok());
+    let cfg = s.get("cfg scale").and_then(|v| v.parse::<f64>().ok()).filter(|n| n.is_finite());
+    ParameterSummary { prompt, negative_prompt, model, seed, steps, cfg }
+}
+
+fn summarize_image(
+    path: String,
+    file: String,
+    size: u64,
+    modified: i64,
+    favorite: bool,
+    meta: &ImageMeta,
+) -> GalleryImageSummary {
+    let default_prompt = meta.comfy_texts.first().cloned().unwrap_or_default();
+    let default_neg = meta.comfy_texts.get(1).cloned().unwrap_or_default();
+
+    if let Some(ls) = meta.latent_studio.as_ref().and_then(|v| v.as_object()) {
+        if let Some(params) = ls.get("params").and_then(|v| v.as_object()) {
+            let kind = match ls.get("kind").and_then(|v| v.as_str()) {
+                Some("imageToImage") => Some("imageToImage".to_string()),
+                _ => Some("textToImage".to_string()),
+            };
+            let params_prompt = params.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let params_neg = params.get("negativePrompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let expanded = ls.get("expanded").and_then(|v| v.as_object());
+            let exp_prompt = expanded.and_then(|e| e.get("prompt")).and_then(|v| v.as_str());
+            let exp_neg = expanded.and_then(|e| e.get("negativePrompt")).and_then(|v| v.as_str());
+            let prompt = exp_prompt.map(str::to_string).unwrap_or_else(|| params_prompt.clone());
+            let raw_prompt = (exp_prompt.is_some() && prompt != params_prompt).then_some(params_prompt);
+            let negative_prompt = exp_neg.map(str::to_string).unwrap_or(params_neg);
+            let model = params.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let seed = params.get("seed").and_then(|v| v.as_i64());
+            let steps = params.get("steps").and_then(|v| v.as_u64());
+            let cfg = params.get("cfg").and_then(|v| v.as_f64()).filter(|n| n.is_finite());
+            return GalleryImageSummary {
+                path,
+                file,
+                size,
+                modified,
+                favorite,
+                width: meta.width,
+                height: meta.height,
+                source: "latentStudio".into(),
+                kind,
+                prompt,
+                raw_prompt,
+                negative_prompt,
+                model,
+                seed,
+                steps,
+                cfg,
+                has_params: true,
+            };
+        }
+    }
+
+    if let Some(text) = meta.parameters.as_deref().filter(|t| !t.is_empty()) {
+        let p = summarize_parameters(text);
+        return GalleryImageSummary {
+            path,
+            file,
+            size,
+            modified,
+            favorite,
+            width: meta.width,
+            height: meta.height,
+            source: "parameters".into(),
+            kind: None,
+            prompt: p.prompt,
+            raw_prompt: None,
+            negative_prompt: p.negative_prompt,
+            model: p.model,
+            seed: p.seed,
+            steps: p.steps,
+            cfg: p.cfg,
+            has_params: true,
+        };
+    }
+
+    if meta.comfy_graph {
+        let cp = meta.comfy_params.as_ref().and_then(|v| v.as_object());
+        let prompt = cp.and_then(|m| m.get("prompt")).and_then(|v| v.as_str()).map(str::to_string).unwrap_or(default_prompt);
+        let negative_prompt =
+            cp.and_then(|m| m.get("negativePrompt")).and_then(|v| v.as_str()).map(str::to_string).unwrap_or(default_neg);
+        let model = cp.and_then(|m| m.get("model")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let seed = cp.and_then(|m| m.get("seed")).and_then(|v| v.as_i64());
+        let steps = cp.and_then(|m| m.get("steps")).and_then(|v| v.as_u64());
+        let cfg = cp.and_then(|m| m.get("cfg")).and_then(|v| v.as_f64()).filter(|n| n.is_finite());
+        let has_params = cp.is_some_and(|m| !m.is_empty());
+        return GalleryImageSummary {
+            path,
+            file,
+            size,
+            modified,
+            favorite,
+            width: meta.width,
+            height: meta.height,
+            source: "comfyui".into(),
+            kind: None,
+            prompt,
+            raw_prompt: None,
+            negative_prompt,
+            model,
+            seed,
+            steps,
+            cfg,
+            has_params,
+        };
+    }
+
+    GalleryImageSummary {
+        path,
+        file,
+        size,
+        modified,
+        favorite,
+        width: meta.width,
+        height: meta.height,
+        source: "none".into(),
+        kind: None,
+        prompt: default_prompt,
+        raw_prompt: None,
+        negative_prompt: default_neg,
+        model: String::new(),
+        seed: None,
+        steps: None,
+        cfg: None,
+        has_params: false,
+    }
 }
 
 /// Decodes `%XX` escapes (header values are ASCII; the frontend escapes with encodeURIComponent)
@@ -315,6 +627,7 @@ impl Gallery {
             index: Mutex::new(None),
             favorites: Mutex::new(None),
             watcher: Mutex::new(None),
+            suppress: Arc::new(crate::watch::WatchSuppress::default()),
         }
     }
 
@@ -388,34 +701,82 @@ impl Gallery {
         (image, changed)
     }
 
+    #[cfg(test)]
     pub fn list(&self) -> GalleryList {
+        self.list_with_prune(false)
+    }
+
+    pub fn list_with_prune(&self, force_prune: bool) -> GalleryList {
         let mut files = Vec::new();
         let mut folders = Vec::new();
         let output = self.output();
         walk(&output, &output, &mut files, &mut folders);
         folders.sort();
-        let mut images = self.with_index(|index| {
+        let favorites = self.with_favorites(|f| f.clone());
+        let (mut images, removed) = self.with_index(|index| {
             let mut changed = false;
             let mut images = Vec::with_capacity(files.len());
             for (rel, path, metadata) in &files {
-                let (image, c) = self.image(index, rel, path, metadata);
-                changed |= c;
-                images.push(image);
+                let size = metadata.len();
+                let modified = modified_ms(metadata);
+                let cached = index.entries.get(rel).filter(|e| e.size == size && e.modified == modified);
+                let meta = match cached {
+                    Some(entry) => &entry.meta,
+                    None => {
+                        let meta = meta::read(path).unwrap_or_default();
+                        index.entries.insert(rel.clone(), IndexEntry { size, modified, meta });
+                        changed = true;
+                        &index.entries[rel].meta
+                    }
+                };
+                images.push(summarize_image(
+                    rel.clone(),
+                    path.to_string_lossy().into_owned(),
+                    size,
+                    modified,
+                    favorites.contains(rel),
+                    meta,
+                ));
             }
             let present: HashSet<&str> = files.iter().map(|(rel, ..)| rel.as_str()).collect();
             let before = index.entries.len();
             index.entries.retain(|k, _| present.contains(k.as_str()));
-            if changed || index.entries.len() != before {
+            let removed = index.entries.len() < before;
+            if changed || removed {
                 self.save_index(index);
             }
-            images
+            (images, removed)
         });
-        self.prune_thumbnails(&images);
+        if force_prune || removed {
+            self.prune_thumbnails(&images);
+        }
         images.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.path.cmp(&a.path)));
         GalleryList { dir: output.to_string_lossy().into_owned(), folders, images }
     }
 
-    fn prune_thumbnails(&self, images: &[GalleryImage]) {
+    /// Returns full metadata for a single image (from the in-memory index, or by reading the file if uncached).
+    pub fn item_meta(&self, rel: &str) -> Result<ImageMeta, String> {
+        let rel_buf = checked_relative(rel)?;
+        let rel_str = relative_name(&rel_buf);
+        let path = self.output().join(&rel_buf);
+        if !is_image(&path) || !path.is_file() {
+            return Err(format!("No such image: {rel}"));
+        }
+        let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+        let size = metadata.len();
+        let modified = modified_ms(&metadata);
+        Ok(self.with_index(|index| {
+            if let Some(entry) = index.entries.get(&rel_str).filter(|e| e.size == size && e.modified == modified) {
+                return entry.meta.clone();
+            }
+            let meta = meta::read(&path).unwrap_or_default();
+            index.entries.insert(rel_str, IndexEntry { size, modified, meta: meta.clone() });
+            self.save_index(index);
+            meta
+        }))
+    }
+
+    fn prune_thumbnails(&self, images: &[GalleryImageSummary]) {
         let keep: HashSet<String> =
             images.iter().map(|i| format!("{}.jpg", thumb_key(&i.path, i.size, i.modified))).collect();
         let Ok(entries) = std::fs::read_dir(self.thumbs_dir()) else { return };
@@ -444,23 +805,28 @@ impl Gallery {
         std::fs::copy(&source, dest).map(|_| ()).map_err(|e| format!("Cannot save to {}: {e}", dest.display()))
     }
 
+    /// Ensures the cached JPEG thumbnail exists on disk and returns its absolute path for the asset protocol.
     pub fn thumbnail(&self, rel: &str) -> Result<String, String> {
         let path = self.resolve(rel)?;
         let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
         let thumb = self
             .thumbs_dir()
             .join(format!("{}.jpg", thumb_key(&relative_name(&checked_relative(rel)?), metadata.len(), modified_ms(&metadata))));
-        let bytes = match std::fs::read(&thumb) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                let source = std::fs::read(&path).map_err(|e| e.to_string())?;
-                let bytes = crate::models::store::make_thumbnail(&source, THUMBNAIL_SIZE)?;
-                let _ = std::fs::create_dir_all(self.thumbs_dir());
-                let _ = std::fs::write(&thumb, &bytes);
-                bytes
+        if !thumb.is_file() {
+            let source = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let bytes = crate::models::store::make_thumbnail(&source, THUMBNAIL_SIZE)?;
+            let _ = std::fs::create_dir_all(self.thumbs_dir());
+            let tmp = thumb.with_extension("jpg.tmp");
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                if std::fs::rename(&tmp, &thumb).is_err() {
+                    let _ = std::fs::write(&thumb, &bytes);
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            } else {
+                std::fs::write(&thumb, &bytes).map_err(|e| e.to_string())?;
             }
-        };
-        Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+        }
+        Ok(thumb.to_string_lossy().into_owned())
     }
 
     pub fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
@@ -509,6 +875,7 @@ impl Gallery {
         };
         let final_bytes: &[u8] = with_parameters.as_deref().unwrap_or(bytes);
 
+        self.suppress.suppress(&source);
         let (target, written) = if with_parameters.is_some() && same_content(&source, bytes) {
             // The app's own ComfyUI wrote it: replace that file by the one with the parameters
             match free_name(&dir, &stem, &ext, final_bytes, Some(&source)) {
@@ -517,6 +884,7 @@ impl Gallery {
                     (existing, false)
                 }
                 Slot::Free(target) => {
+                    self.suppress.suppress(&target);
                     write_atomic(&dir, &target, final_bytes)?;
                     if target != source {
                         let _ = std::fs::remove_file(&source);
@@ -535,6 +903,7 @@ impl Gallery {
                         (existing, false)
                     }
                     Slot::Free(target) => {
+                        self.suppress.suppress(&target);
                         std::fs::rename(&source, &target).map_err(|e| format!("Cannot rename {}: {e}", source.display()))?;
                         (target, false)
                     }
@@ -546,6 +915,7 @@ impl Gallery {
             match free_name(&dir, &stem, &ext, final_bytes, None) {
                 Slot::Same(existing) => (existing, false),
                 Slot::Free(target) => {
+                    self.suppress.suppress(&target);
                     write_atomic(&dir, &target, final_bytes)?;
                     (target, true)
                 }
@@ -611,6 +981,7 @@ impl Gallery {
         if path.exists() {
             return Err(format!("{} already exists", relative_name(&rel)));
         }
+        self.suppress.suppress(&path);
         std::fs::create_dir_all(&path).map_err(|e| format!("Cannot create {}: {e}", relative_name(&rel)))?;
         Ok(relative_name(&rel))
     }
@@ -644,6 +1015,8 @@ impl Gallery {
         if target.exists() && !old_rel.eq_ignore_ascii_case(&new_rel) {
             return Err(format!("{new_rel} already exists"));
         }
+        self.suppress.suppress(&source);
+        self.suppress.suppress(&target);
         std::fs::rename(&source, &target).map_err(|e| format!("Cannot rename {old_rel}: {e}"))?;
         let old_prefix = format!("{old_rel}/");
         let new_prefix = format!("{new_rel}/");
@@ -691,6 +1064,7 @@ impl Gallery {
         if !path.is_dir() {
             return Err(format!("No such folder: {rel}"));
         }
+        self.suppress.suppress(&path);
         remove(&path)?;
         let prefix = format!("{rel_str}/");
         self.with_index(|index| {
@@ -744,6 +1118,8 @@ impl Gallery {
                 .map(|n| dir.join(if n == 0 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") }))
                 .find(|p| !p.exists())
                 .expect("a free name");
+            self.suppress.suppress(&source);
+            self.suppress.suppress(&target);
             // Inside one folder tree a rename is enough; copy and delete when the folder is on another drive
             let result = std::fs::rename(&source, &target).or_else(|_| {
                 std::fs::copy(&source, &target).and_then(|_| std::fs::remove_file(&source))
@@ -753,25 +1129,36 @@ impl Gallery {
                 Err(e) => errors.push(format!("{rel}: {e}")),
             }
         }
+        let pairs: Vec<(String, String, PathBuf)> = moved
+            .into_iter()
+            .filter_map(|(old_rel, target)| {
+                let rel = target.strip_prefix(&output).ok()?;
+                Some((old_rel, relative_name(rel), target))
+            })
+            .collect();
+        self.with_favorites(|set| {
+            let mut fav_changed = false;
+            for (old_rel, new_rel, _) in &pairs {
+                if set.remove(old_rel) {
+                    set.insert(new_rel.clone());
+                    fav_changed = true;
+                }
+            }
+            if fav_changed {
+                let _ = self.save_favorites(set);
+            }
+        });
         let images = self.with_index(|index| {
-            let mut images = Vec::new();
-            for (old_rel, target) in &moved {
+            let mut images = Vec::with_capacity(pairs.len());
+            for (old_rel, new_rel, target) in &pairs {
                 let prev = index.entries.remove(old_rel);
-                let Ok(rel) = target.strip_prefix(&output) else { continue };
-                let new_rel = relative_name(rel);
-                self.with_favorites(|set| {
-                    if set.remove(old_rel) {
-                        set.insert(new_rel.clone());
-                        let _ = self.save_favorites(set);
-                    }
-                });
                 if let Ok(metadata) = std::fs::metadata(target) {
                     if let Some(entry) = prev {
                         if entry.size == metadata.len() && entry.modified == modified_ms(&metadata) {
                             index.entries.insert(new_rel.clone(), entry);
                         }
                     }
-                    images.push(self.image(index, &new_rel, target, &metadata).0);
+                    images.push(self.image(index, new_rel, target, &metadata).0);
                 }
             }
             self.save_index(index);
@@ -783,8 +1170,8 @@ impl Gallery {
         Ok(images)
     }
 
-    /// Renames an image in its folder (the extension stays). A name that is taken gets `-1`, ...
-    pub fn rename(&self, rel: &str, name: &str) -> Result<GalleryImage, String> {
+    /// Renames one file on disk, returning `(old_rel, new_rel, target_path)`.
+    fn rename_on_disk(&self, rel: &str, name: &str) -> Result<(String, String, PathBuf), String> {
         let source = self.resolve(rel)?;
         let stem = sanitize_file_stem(name);
         if stem.is_empty() {
@@ -792,8 +1179,7 @@ impl Gallery {
         }
         let dir = source.parent().ok_or("No folder")?.to_path_buf();
         let ext = source.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let bytes = std::fs::read(&source).map_err(|e| e.to_string())?;
-        let target = match free_name(&dir, &stem, &ext, &bytes, Some(&source)) {
+        let target = match free_name_lazy(&dir, &stem, &ext, &source)? {
             Slot::Free(target) => target,
             Slot::Same(existing) => {
                 let existing = relative_name(existing.strip_prefix(self.output()).map_err(|e| e.to_string())?);
@@ -801,10 +1187,18 @@ impl Gallery {
             }
         };
         if target != source {
+            self.suppress.suppress(&source);
+            self.suppress.suppress(&target);
             std::fs::rename(&source, &target).map_err(|e| format!("Cannot rename {rel}: {e}"))?;
         }
         let new_rel = relative_name(target.strip_prefix(self.output()).map_err(|e| e.to_string())?);
         let old_rel = relative_name(&checked_relative(rel)?);
+        Ok((old_rel, new_rel, target))
+    }
+
+    /// Renames an image in its folder (the extension stays). A name that is taken gets `-1`, ...
+    pub fn rename(&self, rel: &str, name: &str) -> Result<GalleryImage, String> {
+        let (old_rel, new_rel, target) = self.rename_on_disk(rel, name)?;
         self.with_favorites(|set| {
             if set.remove(&old_rel) {
                 set.insert(new_rel.clone());
@@ -813,11 +1207,59 @@ impl Gallery {
         });
         let metadata = std::fs::metadata(&target).map_err(|e| e.to_string())?;
         Ok(self.with_index(|index| {
-            index.entries.remove(&old_rel);
+            let prev = index.entries.remove(&old_rel);
+            if let Some(entry) = prev {
+                if entry.size == metadata.len() && entry.modified == modified_ms(&metadata) {
+                    index.entries.insert(new_rel.clone(), entry);
+                }
+            }
             let (image, _) = self.image(index, &new_rel, &target, &metadata);
             self.save_index(index);
             image
         }))
+    }
+
+    /// Renames multiple images in a single batch, updating `favorites.json` and `index.json` once.
+    pub fn rename_batch(&self, renames: &[(String, String)]) -> Result<Vec<RenamedImage>, String> {
+        let mut done = Vec::with_capacity(renames.len());
+        for (rel, name) in renames {
+            done.push(self.rename_on_disk(rel, name)?);
+        }
+        self.with_favorites(|set| {
+            let mut fav_changed = false;
+            for (old_rel, new_rel, _) in &done {
+                if old_rel != new_rel && set.remove(old_rel) {
+                    set.insert(new_rel.clone());
+                    fav_changed = true;
+                }
+            }
+            if fav_changed {
+                let _ = self.save_favorites(set);
+            }
+        });
+        let results = self.with_index(|index| {
+            let mut out = Vec::with_capacity(done.len());
+            let mut index_changed = false;
+            for (old_rel, new_rel, target) in done {
+                let prev = if old_rel != new_rel { index.entries.remove(&old_rel) } else { None };
+                if let Ok(metadata) = std::fs::metadata(&target) {
+                    if let Some(entry) = prev {
+                        if entry.size == metadata.len() && entry.modified == modified_ms(&metadata) {
+                            index.entries.insert(new_rel.clone(), entry);
+                            index_changed = true;
+                        }
+                    }
+                    let (image, c) = self.image(index, &new_rel, &target, &metadata);
+                    index_changed |= c || old_rel != new_rel;
+                    out.push(RenamedImage { old_path: old_rel, image });
+                }
+            }
+            if index_changed {
+                self.save_index(index);
+            }
+            out
+        });
+        Ok(results)
     }
 
     fn settings_file(&self) -> PathBuf {
@@ -847,6 +1289,7 @@ impl Gallery {
         let mut removed = Vec::new();
         let mut errors = Vec::new();
         for (rel, path) in files {
+            self.suppress.suppress(&path);
             match trash::delete(&path) {
                 Ok(()) => removed.push(rel),
                 Err(e) => errors.push(format!("{rel}: {e}")),

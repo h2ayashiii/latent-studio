@@ -1,18 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { KIND_LABELS } from "../defaults";
-import { filterItems, loadGalleryThumbnail, type GalleryItem } from "../lib/gallery";
+import { filterItems, loadGalleryThumbnail, peekGalleryThumbnail, type GalleryItem } from "../lib/gallery";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
 
 /** A thumbnail that loads when it scrolls into view */
 export function GalleryThumb({ item, className }: { item: GalleryItem; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [src, setSrc] = useState<string | null>(item.path ? null : item.url);
+  const { path, url, size, createdAt } = item;
+  const [src, setSrc] = useState<string | null>(() => peekGalleryThumbnail({ path, url, size, createdAt }));
 
   useEffect(() => {
-    if (!item.path) {
-      setSrc(item.url);
+    if (!path) {
+      setSrc(url);
+      return;
+    }
+    const cached = peekGalleryThumbnail({ path, url, size, createdAt });
+    if (cached) {
+      setSrc(cached);
       return;
     }
     setSrc(null);
@@ -22,14 +28,14 @@ export function GalleryThumb({ item, className }: { item: GalleryItem; className
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;
       observer.disconnect();
-      void loadGalleryThumbnail(item).then((url) => !cancelled && setSrc(url));
+      void loadGalleryThumbnail({ path, url, size, createdAt }).then((next) => !cancelled && setSrc(next));
     });
     observer.observe(el);
     return () => {
       cancelled = true;
       observer.disconnect();
     };
-  }, [item]);
+  }, [path, url, size, createdAt]);
 
   return (
     <div
@@ -104,7 +110,7 @@ export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, 
                 icon="restore"
                 title="Use these parameters"
                 size={14}
-                disabled={!item.params && !item.recalled}
+                disabled={!item.hasParams && !item.params && !item.recalled}
                 onClick={() => onUseParameters(item)}
               />
               <IconButton icon="send" title="Send to Image to Image" size={14} onClick={() => onSendToImageToImage(item)} />

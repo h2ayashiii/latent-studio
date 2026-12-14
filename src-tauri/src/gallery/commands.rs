@@ -5,17 +5,22 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Manager, State};
 
-use super::{meta, percent_decode, Gallery, GalleryImage, GalleryList, GallerySettings, StoreResult, CHANGED_EVENT};
+use super::{
+    meta, percent_decode, Gallery, GalleryImage, GalleryList, GallerySettings, RenamedImage, StoreResult, CHANGED_EVENT,
+};
 
 pub struct GalleryHandle(pub Arc<Gallery>);
 
 pub fn create(app: &AppHandle, output_dir: PathBuf) -> Result<Gallery, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let local_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    // Full-size images are shown with the asset protocol, limited to this folder
+    let thumbs_dir = local_dir.join("gallery").join("thumbs");
+    let _ = std::fs::create_dir_all(&thumbs_dir);
+    // Full-size images and cached JPEG thumbnails are shown with the asset protocol, limited to these folders
     app.asset_protocol_scope().allow_directory(&output_dir, true).map_err(|e| e.to_string())?;
+    app.asset_protocol_scope().allow_directory(&thumbs_dir, true).map_err(|e| e.to_string())?;
     let gallery = Gallery::new(output_dir.clone(), local_dir.join("gallery"), data_dir.join("gallery"));
-    *gallery.watcher.lock().unwrap() = crate::watch::watch(app, &output_dir, CHANGED_EVENT);
+    *gallery.watcher.lock().unwrap() = crate::watch::watch(app, &output_dir, CHANGED_EVENT, gallery.suppress.clone());
     Ok(gallery)
 }
 
@@ -41,7 +46,7 @@ pub async fn gallery_set_output(
     if dir != gallery.output() {
         app.asset_protocol_scope().allow_directory(&dir, true).map_err(|e| e.to_string())?;
         gallery.set_output(dir.clone());
-        *gallery.watcher.lock().unwrap() = crate::watch::watch(&app, &dir, CHANGED_EVENT);
+        *gallery.watcher.lock().unwrap() = crate::watch::watch(&app, &dir, CHANGED_EVENT, gallery.suppress.clone());
     }
     Ok(output.info())
 }
@@ -55,8 +60,14 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn gallery_list(gallery: State<'_, GalleryHandle>) -> Result<GalleryList, String> {
-    blocking(&gallery, |g| g.list()).await
+pub async fn gallery_list(gallery: State<'_, GalleryHandle>, prune: Option<bool>) -> Result<GalleryList, String> {
+    let force_prune = prune.unwrap_or(false);
+    blocking(&gallery, move |g| g.list_with_prune(force_prune)).await
+}
+
+#[tauri::command]
+pub async fn gallery_item_meta(gallery: State<'_, GalleryHandle>, path: String) -> Result<meta::ImageMeta, String> {
+    blocking(&gallery, move |g| g.item_meta(&path)).await?
 }
 
 #[tauri::command]
@@ -189,6 +200,21 @@ pub async fn gallery_set_favorite(
 #[tauri::command]
 pub async fn gallery_rename(gallery: State<'_, GalleryHandle>, path: String, name: String) -> Result<GalleryImage, String> {
     blocking(&gallery, move |g| g.rename(&path, &name)).await?
+}
+
+#[derive(serde::Deserialize)]
+pub struct RenameRequest {
+    pub path: String,
+    pub name: String,
+}
+
+#[tauri::command]
+pub async fn gallery_rename_batch(
+    gallery: State<'_, GalleryHandle>,
+    renames: Vec<RenameRequest>,
+) -> Result<Vec<RenamedImage>, String> {
+    let pairs: Vec<(String, String)> = renames.into_iter().map(|r| (r.path, r.name)).collect();
+    blocking(&gallery, move |g| g.rename_batch(&pairs)).await?
 }
 
 #[tauri::command]

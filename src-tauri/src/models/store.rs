@@ -14,11 +14,28 @@ pub struct HashRecord {
     pub sha256: String,
 }
 
+/// Cached parsed metadata from a sidecar file (`.preview.png`, `.cm-info.json`, `.civitai.info`)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarMetaRecord {
+    pub size: u64,
+    pub modified: i64,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub info: Option<super::info::ModelInfo>,
+    /// True when parsed from embedded Civitai metadata in `<stem>.preview.png`
+    #[serde(default)]
+    pub embedded: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Index {
     /// By model file path
     pub hashes: HashMap<String, HashRecord>,
+    /// By sidecar file path (`.preview.png`, `.cm-info.json`, `.civitai.info`)
+    pub sidecars: HashMap<String, SidecarMetaRecord>,
 }
 
 /// One Civitai lookup

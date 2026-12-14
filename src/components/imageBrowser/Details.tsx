@@ -51,8 +51,8 @@ export function Details({
     ["VAE", p ? p.vae || "From the model" : null],
     ["Sampler", p ? label(SAMPLERS, p.sampler) : r?.sampler ? label(SAMPLERS, r.sampler) : null],
     ["Scheduler", p ? label(SCHEDULERS, p.scheduler) : r?.scheduler ? label(SCHEDULERS, r.scheduler) : null],
-    ["Steps", p?.steps ?? r?.steps],
-    ["CFG", p?.cfg ?? r?.cfg],
+    ["Steps", p?.steps ?? r?.steps ?? item.steps],
+    ["CFG", p?.cfg ?? r?.cfg ?? item.cfg],
     ["Seed", item.seed],
     ["Generation size", p ? `${p.width}×${p.height}` : r?.width ? `${r.width}×${r.height}` : null],
     ["Denoise", item.kind === "imageToImage" ? p?.denoise : r?.denoise],
@@ -107,7 +107,7 @@ export function Details({
           <button
             type="button"
             className="primary-button"
-            disabled={!item.params && !item.recalled}
+            disabled={!item.hasParams && !item.params && !item.recalled}
             onClick={() => props.onUseParameters(item)}
           >
             Use parameters
