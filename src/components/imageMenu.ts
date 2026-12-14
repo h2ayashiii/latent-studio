@@ -34,7 +34,7 @@ export function imageMenuItems(item: GalleryItem, actions: ImageMenuActions): Co
     actions.onOpen && { label: "View", onSelect: () => actions.onOpen!(item) },
     actions.onUseParameters && {
       label: "Use parameters",
-      disabled: !item.params && !item.recalled,
+      disabled: !item.hasParams && !item.params && !item.recalled,
       onSelect: () => actions.onUseParameters!(item),
     },
     actions.onSendToImageToImage && {

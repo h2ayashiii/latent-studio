@@ -1,5 +1,6 @@
 //! Finding the model files in the models folder, and the files that other tools keep beside them.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -15,6 +16,15 @@ const PREVIEW_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct SidecarFile {
+    pub path: PathBuf,
+    pub size: u64,
+    /// Seconds since 1970
+    pub modified: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelFile {
     /// ComfyUI's folder name: checkpoints, loras, vae, ...
     pub kind: String,
@@ -25,11 +35,11 @@ pub struct ModelFile {
     /// Seconds since 1970
     pub modified: i64,
     /// A preview image beside the model file
-    pub preview: Option<PathBuf>,
+    pub preview: Option<SidecarFile>,
     /// Stability Matrix's `.cm-info.json` beside it
-    pub cm_info: Option<PathBuf>,
+    pub cm_info: Option<SidecarFile>,
     /// `.civitai.info` beside it
-    pub civitai_info: Option<PathBuf>,
+    pub civitai_info: Option<SidecarFile>,
 }
 
 fn is_model_file(path: &Path) -> bool {
@@ -37,16 +47,87 @@ fn is_model_file(path: &Path) -> bool {
     MODEL_EXTENSIONS.iter().any(|m| m.eq_ignore_ascii_case(ext))
 }
 
-fn existing(path: PathBuf) -> Option<PathBuf> {
-    path.is_file().then_some(path)
+fn modified_secs(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// `name.preview.png` (Stability Matrix and others) or `name.png`
-fn find_preview(dir: &Path, stem: &str) -> Option<PathBuf> {
+fn sidecar_from_path(path: PathBuf) -> Option<SidecarFile> {
+    let meta = std::fs::metadata(&path).ok()?;
+    meta.is_file().then(|| SidecarFile { path, size: meta.len(), modified: modified_secs(&meta) })
+}
+
+/// `name.preview.png` (Stability Matrix and others) or `name.png`, resolved from an in-memory directory listing.
+fn find_preview_in_map(files: &HashMap<String, SidecarFile>, stem_lower: &str) -> Option<SidecarFile> {
+    PREVIEW_EXTENSIONS
+        .iter()
+        .flat_map(|ext| [format!("{stem_lower}.preview.{ext}"), format!("{stem_lower}.{ext}")])
+        .find_map(|name| files.get(&name).cloned())
+}
+
+fn find_preview_on_disk(dir: &Path, stem: &str) -> Option<SidecarFile> {
     PREVIEW_EXTENSIONS
         .iter()
         .flat_map(|ext| [format!("{stem}.preview.{ext}"), format!("{stem}.{ext}")])
-        .find_map(|name| existing(dir.join(name)))
+        .find_map(|name| sidecar_from_path(dir.join(name)))
+}
+
+/// Inspects a single model file directly without scanning the whole models folder.
+/// Refuses paths outside `models_dir`, hidden paths, or non-model files.
+pub fn inspect_model_file(models_dir: &Path, target: &Path) -> Option<ModelFile> {
+    if !is_model_file(target) {
+        return None;
+    }
+    let root_canon = std::fs::canonicalize(models_dir).ok()?;
+    let file_canon = std::fs::canonicalize(target).ok()?;
+    let rel_from_models = file_canon.strip_prefix(&root_canon).ok()?;
+    if rel_from_models
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+    {
+        return None;
+    }
+    let meta = std::fs::metadata(target).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    // Match against known ComfyUI model subfolders
+    let mut matched: Option<(&str, String)> = None;
+    for (kind, folders) in model_folders() {
+        if *kind == "configs" {
+            continue;
+        }
+        for folder in *folders {
+            let folder_path = root_canon.join(folder);
+            if let Ok(rel) = file_canon.strip_prefix(&folder_path) {
+                let comfy_name = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                matched = Some((*kind, comfy_name));
+                break;
+            }
+        }
+        if matched.is_some() {
+            break;
+        }
+    }
+    let (kind, comfy_name) = matched?;
+    let stem = target.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let parent = target.parent()?;
+    Some(ModelFile {
+        kind: kind.to_string(),
+        comfy_name,
+        size: meta.len(),
+        modified: modified_secs(&meta),
+        preview: find_preview_on_disk(parent, &stem),
+        cm_info: sidecar_from_path(parent.join(format!("{stem}.cm-info.json"))),
+        civitai_info: sidecar_from_path(parent.join(format!("{stem}.civitai.info"))),
+        path: target.to_path_buf(),
+    })
 }
 
 /// Every model file under the models folder, by ComfyUI folder name
@@ -67,43 +148,58 @@ pub fn scan(models_dir: &Path) -> Vec<ModelFile> {
 
 fn walk(root: &Path, dir: &Path, kind: &str, files: &mut Vec<ModelFile>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut subdirs = Vec::new();
+    let mut dir_files: HashMap<String, SidecarFile> = HashMap::new();
+    let mut models = Vec::new();
+
     for entry in entries.flatten() {
-        let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
+        let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
-            walk(root, &path, kind, files);
+            subdirs.push(path);
             continue;
         }
-        if !is_model_file(&path) {
+        if !meta.is_file() {
             continue;
         }
-        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let parent = path.parent().unwrap_or(dir);
+        let size = meta.len();
+        let modified = modified_secs(&meta);
+        if is_model_file(&path) {
+            models.push((path, size, modified));
+        } else {
+            dir_files.insert(name.to_ascii_lowercase(), SidecarFile { path, size, modified });
+        }
+    }
+
+    for (path, size, modified) in models {
+        let stem_lower = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
         let relative = path.strip_prefix(root).unwrap_or(&path);
         let comfy_name = relative
             .components()
             .map(|c| c.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs() as i64);
         files.push(ModelFile {
             kind: kind.to_string(),
             comfy_name,
-            size: meta.len(),
+            size,
             modified,
-            preview: find_preview(parent, &stem),
-            cm_info: existing(parent.join(format!("{stem}.cm-info.json"))),
-            civitai_info: existing(parent.join(format!("{stem}.civitai.info"))),
+            preview: find_preview_in_map(&dir_files, &stem_lower),
+            cm_info: dir_files.get(&format!("{stem_lower}.cm-info.json")).cloned(),
+            civitai_info: dir_files.get(&format!("{stem_lower}.civitai.info")).cloned(),
             path,
         });
+    }
+
+    for subdir in subdirs {
+        walk(root, &subdir, kind, files);
     }
 }
 
@@ -163,11 +259,19 @@ mod tests {
             names,
             vec![("checkpoints", "SDXL/base.safetensors"), ("loras", "detail.safetensors"), ("loras", "style.safetensors")]
         );
-        assert!(files[0].preview.as_ref().unwrap().ends_with("base.preview.jpeg"));
+        assert!(files[0].preview.as_ref().unwrap().path.ends_with("base.preview.jpeg"));
         assert!(files[0].cm_info.is_some());
-        assert!(files[1].preview.as_ref().unwrap().ends_with("detail.png"));
+        assert!(files[1].preview.as_ref().unwrap().path.ends_with("detail.png"));
         assert_eq!(files[1].size, 2);
         assert!(files[2].civitai_info.is_some());
+
+        // Direct single-file inspection matches scan() and rejects outside/hidden paths
+        let inspected = inspect_model_file(root, &root.join("checkpoints/SDXL/base.safetensors")).unwrap();
+        assert_eq!(inspected.kind, "checkpoints");
+        assert_eq!(inspected.comfy_name, "SDXL/base.safetensors");
+        assert!(inspected.preview.as_ref().unwrap().path.ends_with("base.preview.jpeg"));
+        assert!(inspect_model_file(root, &root.join("checkpoints/.hidden/x.safetensors")).is_none());
+        assert!(inspect_model_file(root, &root.join("Lora/other.safetensors")).is_none());
     }
 
     #[test]

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createDefaultParams } from "../../defaults";
 import {
   a1111Parameters,
+  applyItemMeta,
   checkFolderFormat,
   checkNameFormat,
   DEFAULT_NAME_FORMAT,
@@ -11,6 +12,7 @@ import {
   formatFolder,
   imageModels,
   itemFromFile,
+  itemFromSummary,
   metadataFor,
   paramsFromMetadata,
   parseParametersText,
@@ -228,6 +230,46 @@ describe("file name format", () => {
     expect(sortItems(list, "steps-asc").map((i) => i.path)).toEqual(["a.png", "b.png", "c.png"]);
     expect(sortItems(list, "cfg-desc").map((i) => i.path)).toEqual(["a.png", "b.png", "c.png"]);
     expect(sortItems(list, "cfg-asc").map((i) => i.path)).toEqual(["b.png", "a.png", "c.png"]);
+  });
+
+  it("converts lightweight summaries and hydrates full metadata on demand", () => {
+    const summaryItem = itemFromSummary({
+      path: "Output/a.png",
+      file: "/out/Output/a.png",
+      size: 1234,
+      modified: 5000,
+      favorite: true,
+      width: 512,
+      height: 768,
+      source: "parameters",
+      kind: null,
+      prompt: "a blue cat",
+      negativePrompt: "blurry",
+      model: "sdxl",
+      seed: 42,
+      steps: 28,
+      cfg: 6.5,
+      hasParams: true,
+    });
+    expect(summaryItem.detailsLoaded).toBe(false);
+    expect(summaryItem.hasParams).toBe(true);
+    expect(summaryItem.steps).toBe(28);
+    expect(summaryItem.cfg).toBe(6.5);
+    expect(filterItems([summaryItem], "blue sdxl 42")).toHaveLength(1);
+    expect(sortItems([summaryItem], "steps-desc")[0].path).toBe("Output/a.png");
+
+    const hydrated = applyItemMeta(summaryItem, {
+      width: 512,
+      height: 768,
+      latentStudio: null,
+      parameters: "a blue cat\nNegative prompt: blurry\nSteps: 28, CFG scale: 6.5, Seed: 42, Model: sdxl",
+      comfyGraph: false,
+      comfyTexts: [],
+    });
+    expect(hydrated.detailsLoaded).toBe(true);
+    expect(hydrated.recalled?.steps).toBe(28);
+    expect(hydrated.recalled?.cfg).toBe(6.5);
+    expect(hydrated.favorite).toBe(true);
   });
 
   it("checks the format", () => {

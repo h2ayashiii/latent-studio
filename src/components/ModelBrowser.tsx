@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   baseModels,
@@ -8,6 +8,7 @@ import {
   kindLabel,
   loadThumbnail,
   modelTitle,
+  peekThumbnail,
   sortModels,
   triggerWords,
   type InfoFilter,
@@ -17,6 +18,7 @@ import {
   type ModelSettings,
   type ModelSort,
 } from "../lib/models";
+import { useVirtualGrid } from "../lib/useVirtualGrid";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu";
 import { IconButton } from "./Controls";
@@ -25,6 +27,9 @@ import { modelMenuItems, modelUses, type ModelUse } from "./modelMenu";
 import { RenameDialog } from "./RenameDialog";
 
 export type { ModelUse };
+
+/** Fixed card height for 3:4 thumbnail + padding/border + title + metadata line */
+const modelCardHeight = (cardWidth: number) => Math.ceil((cardWidth - 14) * (4 / 3) + 68);
 
 interface Props {
   models: Models;
@@ -66,24 +71,34 @@ function plainText(html: string) {
 
 function Thumbnail({ entry, large }: { entry: ModelEntry; large?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [src, setSrc] = useState<string | null>(null);
+  const revision = entry.previewModified ?? entry.modified;
+  const [src, setSrc] = useState<string | null>(() => (entry.hasThumbnail ? peekThumbnail(entry.path, revision) : null));
 
   useEffect(() => {
+    if (!entry.hasThumbnail) {
+      setSrc(null);
+      return;
+    }
+    const cached = peekThumbnail(entry.path, revision);
+    if (cached) {
+      setSrc(cached);
+      return;
+    }
     setSrc(null);
     const el = ref.current;
-    if (!el || !entry.hasThumbnail) return;
+    if (!el) return;
     let cancelled = false;
     const observer = new IntersectionObserver((items) => {
       if (!items.some((i) => i.isIntersecting)) return;
       observer.disconnect();
-      void loadThumbnail(entry.path).then((url) => !cancelled && setSrc(url));
+      void loadThumbnail(entry.path, revision).then((url) => !cancelled && setSrc(url));
     });
     observer.observe(el);
     return () => {
       cancelled = true;
       observer.disconnect();
     };
-  }, [entry.path, entry.hasThumbnail]);
+  }, [entry.path, entry.hasThumbnail, revision]);
 
   return (
     <div className={`model-thumb ${large ? "large" : ""}`} ref={ref}>
@@ -381,6 +396,7 @@ function Details({
 export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notify }: Props) {
   const [kind, setKind] = useState<string | null>(kindRequest.kind);
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   /** "all", "base:<baseModel>", "kind:<kind>", or "info:<withInfo|withoutInfo>" */
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState<ModelSort>("name-asc");
@@ -390,6 +406,8 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [renaming, setRenaming] = useState<ModelEntry | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ModelEntry | null>(null);
+  const scrollRef = useRef<HTMLElement>(null);
+  const virtualGridRef = useRef<HTMLDivElement>(null);
   const { list, refresh } = models;
 
   useEffect(() => {
@@ -429,9 +447,18 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
     const baseModel = filter.startsWith("base:") ? filter.slice("base:".length) : null;
     const filterKind = filter.startsWith("kind:") ? filter.slice("kind:".length) : null;
     const info: InfoFilter = filter.startsWith("info:") ? (filter.slice("info:".length) as InfoFilter) : "all";
-    const filtered = filterModels(entries, { kind: filterKind ?? kind, query, baseModel, info });
+    const filtered = filterModels(entries, { kind: filterKind ?? kind, query: deferredQuery, baseModel, info });
     return sortModels(filtered, sort);
-  }, [entries, kind, query, filter, sort]);
+  }, [entries, kind, deferredQuery, filter, sort]);
+
+  const virtual = useVirtualGrid({
+    scrollRef,
+    gridRef: virtualGridRef,
+    count: shown.length,
+    minCardWidth: 170,
+    gap: 10,
+    cardHeightForWidth: modelCardHeight,
+  });
   const effectiveKind = filter.startsWith("kind:") ? filter.slice("kind:".length) : kind;
   const selected = entries.find((e) => e.path === selectedPath) ?? null;
   // Not looked up yet, and missing information or a preview: models with both (from a .cm-info.json and an image
@@ -532,7 +559,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
         ))}
       </aside>
 
-      <section className="models-main">
+      <section className="models-main" ref={scrollRef}>
         <div className="models-toolbar">
           <div className="search-box">
             <Icon name="search" size={14} />
@@ -641,32 +668,41 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
         ) : shown.length === 0 ? (
           <div className="models-empty">{entries.length ? "No models match" : "No model files found in this folder"}</div>
         ) : (
-          <div className="model-grid">
-            {shown.map((entry) => (
-              <button
-                key={entry.path}
-                type="button"
-                className={`model-card ${entry.path === selectedPath ? "selected" : ""}`}
-                onClick={() => {
-                  setSelectedPath(entry.path);
-                  if (editingPath !== entry.path) setEditingPath(null);
-                }}
-                onDoubleClick={() => {
-                  if (entry.kind === "checkpoints") onUse(entry, "model");
-                }}
-                onContextMenu={(e) => openModelMenu(entry, e)}
-                title={entry.comfyName}
-              >
-                <Thumbnail entry={entry} />
-                <div className="model-card-title">{modelTitle(entry)}</div>
-                <div className="model-card-sub">
-                  {effectiveKind === null && <span className="kind-badge">{kindLabel(entry.kind)}</span>}
-                  {entry.info?.baseModel && <span>{entry.info.baseModel}</span>}
-                  <span>{formatSize(entry.size)}</span>
-                  {entry.civitai === "notFound" && <span className="muted">not on Civitai</span>}
-                </div>
-              </button>
-            ))}
+          <div ref={virtualGridRef} className="virtual-grid-shell" style={{ height: virtual.totalHeight }}>
+            <div
+              className="model-grid"
+              style={{
+                transform: `translateY(${virtual.offsetTop}px)`,
+                gridTemplateColumns: `repeat(${virtual.columns}, minmax(0, 1fr))`,
+                gridAutoRows: `${virtual.cardHeight}px`,
+              }}
+            >
+              {shown.slice(virtual.startIndex, virtual.endIndex).map((entry) => (
+                <button
+                  key={entry.path}
+                  type="button"
+                  className={`model-card ${entry.path === selectedPath ? "selected" : ""}`}
+                  onClick={() => {
+                    setSelectedPath(entry.path);
+                    if (editingPath !== entry.path) setEditingPath(null);
+                  }}
+                  onDoubleClick={() => {
+                    if (entry.kind === "checkpoints") onUse(entry, "model");
+                  }}
+                  onContextMenu={(e) => openModelMenu(entry, e)}
+                  title={entry.comfyName}
+                >
+                  <Thumbnail entry={entry} />
+                  <div className="model-card-title">{modelTitle(entry)}</div>
+                  <div className="model-card-sub">
+                    {effectiveKind === null && <span className="kind-badge">{kindLabel(entry.kind)}</span>}
+                    {entry.info?.baseModel && <span>{entry.info.baseModel}</span>}
+                    <span>{formatSize(entry.size)}</span>
+                    {entry.civitai === "notFound" && <span className="muted">not on Civitai</span>}
+                  </div>
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </section>
