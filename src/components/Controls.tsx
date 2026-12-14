@@ -33,6 +33,7 @@ export function IconButton({
   disabled,
   active,
   size = 16,
+  className,
 }: {
   icon: IconName;
   title: string;
@@ -40,11 +41,12 @@ export function IconButton({
   disabled?: boolean;
   active?: boolean;
   size?: number;
+  className?: string;
 }) {
   return (
     <button
       type="button"
-      className={`icon-button ${active ? "active" : ""}`}
+      className={`icon-button ${active ? "active" : ""} ${className ?? ""}`}
       title={title}
       aria-label={title}
       onClick={onClick}
