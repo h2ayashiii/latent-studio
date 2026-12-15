@@ -365,6 +365,40 @@ export function App() {
     })();
   };
 
+  const sendToTextToImage = (item: GalleryItem) => {
+    void (async () => {
+      const full = item.path && !item.detailsLoaded && item.hasParams ? await gallery.loadDetails(item) : item;
+      if (!full.params && !full.recalled) {
+        notify("warning", "This image has no parameters that the app can read");
+        return;
+      }
+      const target = active.kind === "textToImage" ? active : projects.find((p) => p.kind === "textToImage");
+      if (target) {
+        updateProject(target.id, (p) => {
+          if (full.params) {
+            return {
+              ...p,
+              params: { ...full.params, inputImage: null, denoise: 1, randomizeSeed: false },
+            };
+          }
+          const { denoise: _, ...recalled } = full.recalled!;
+          return {
+            ...p,
+            params: { ...p.params, ...recalled, randomizeSeed: false },
+          };
+        });
+        setActiveId(target.id);
+      } else {
+        const nextParams = full.params
+          ? { ...full.params, inputImage: null, denoise: 1, randomizeSeed: false }
+          : { ...active.params, ...full.recalled, inputImage: null, denoise: 1, randomizeSeed: false };
+        addProject("textToImage", nextParams);
+      }
+      setView("generate");
+      if (full.recalled) notify("info", "Applied the parameters the image states. Other settings were kept.");
+    })();
+  };
+
   const sendToImageToImage = (item: GalleryItem) => {
     void (async () => {
       const target = projects.find((p) => p.kind === "imageToImage");
@@ -507,9 +541,12 @@ export function App() {
       y: e.clientY,
       items: imageMenuItems(item, {
         notify,
-        onOpen: inGallery ? setViewing : undefined,
-        onUseParameters: useParameters,
+        onSendToTextToImage: sendToTextToImage,
         onSendToImageToImage: sendToImageToImage,
+        onFavorite: gallery.available
+          ? (items, favorite) => void gallery.setFavorite(items, favorite).catch((err) => notify("error", String(err)))
+          : undefined,
+        onRename: gallery.available ? (items) => void renameImages(items) : undefined,
         onDelete: inGallery ? deleteImages : undefined,
       }),
     });
@@ -558,7 +595,9 @@ export function App() {
           <ImageBrowser
             gallery={gallery}
             onOpen={setViewing}
+            onFocusMove={(item) => setViewing((current) => (current ? item : null))}
             onUseParameters={useParameters}
+            onSendToTextToImage={sendToTextToImage}
             onSendToImageToImage={sendToImageToImage}
             onDelete={deleteImages}
             onRename={(items) => void renameImages(items)}
@@ -628,6 +667,7 @@ export function App() {
           <Gallery
             items={outputItems}
             onOpen={setViewing}
+            onFocusMove={(item) => setViewing((current) => (current ? item : null))}
             onUseParameters={useParameters}
             onSendToImageToImage={sendToImageToImage}
             onDelete={(item) => deleteImages([item])}

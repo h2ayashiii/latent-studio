@@ -26,10 +26,16 @@
 7. **右サイドメニュー Gallery の不要ボタン削除**
    - `src/components/Gallery.tsx`: ツールバーにあった Image ブラウザ（Images タブ）を開くボタンを削除した。
 
+8. **拡大ビュー表示中のキーボード移動同期**
+   - `src/components/ImageBrowser.tsx`, `src/components/Gallery.tsx`, `src/components/imageBrowser/types.ts`, `src/App.tsx`: `ImageViewer` で画像を拡大表示している間に矢印キーで移動したとき、移動先の画像が拡大ビューにも反映されるようにした。
+
+9. **Gallery / Images 右クリックメニューの整理**
+   - `src/components/imageMenu.ts`, `src/App.tsx`, `src/components/__tests__/imageMenu.test.ts`: `View` 項目を削除し、上段にパラメータ操作（`Send to Text to Image`・`Send to Image to Image`・`Copy positive prompt`・`Copy negative prompt`・`Copy seed`）、中段に画像/ファイル操作（`Save image as...`・`Copy image`・`Rename with the file name format`・`Show in folder`・お気に入り追加/解除）、下段に削除を配置した。生成タブの Gallery からもリネームとお気に入り操作を行えるようにした。
+
 ## 確認したこと
 
 - 変更したすべての TypeScript / CSS / Rust ファイルの構文および型の整合性をコード上で確認。
-- ユニットテスト（`src/lib/__tests__/optionLists.test.ts`, `src/lib/__tests__/browserPrefs.test.ts`, `src/lib/__tests__/gallery.test.ts`）を追加・更新。
+- ユニットテスト（`src/lib/__tests__/optionLists.test.ts`, `src/lib/__tests__/browserPrefs.test.ts`, `src/lib/__tests__/gallery.test.ts`, `src/components/__tests__/imageMenu.test.ts`）を追加・更新。
 
 ## 未確認のこと
 

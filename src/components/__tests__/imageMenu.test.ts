@@ -33,6 +33,38 @@ describe("imageMenuItems", () => {
     expect(items).toContain("Save image as...");
   });
 
+  it("has no View item and groups parameter, file, and delete actions with clean separators", () => {
+    const items = labels(
+      imageMenuItems(
+        { ...base, hasParams: true, negativePrompt: "blurry" },
+        {
+          notify: () => undefined,
+          onSendToTextToImage: () => undefined,
+          onSendToImageToImage: () => undefined,
+          onFavorite: () => undefined,
+          onRename: () => undefined,
+          onDelete: () => undefined,
+        },
+      ),
+    );
+    expect(items).not.toContain("View");
+    expect(items).toEqual([
+      "Send to Text to Image",
+      "Send to Image to Image",
+      "Copy positive prompt",
+      "Copy negative prompt",
+      "Copy seed",
+      "-",
+      "Save image as...",
+      "Copy image",
+      "Rename with the file name format",
+      "Show in folder",
+      "Add to favorites",
+      "-",
+      "Move to the recycle bin",
+    ]);
+  });
+
   it("acts on the selection for favorites, renaming and deleting", () => {
     const other = { ...base, id: "b.png", path: "b.png", favorite: true };
     const items = labels(
