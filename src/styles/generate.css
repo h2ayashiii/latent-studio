@@ -8,14 +8,53 @@
 
 .generate-bar {
   display: flex;
+  align-items: center;
   justify-content: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.generate-batch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.generate-batch-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.generate-batch-field label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.generate-batch-field .number-box {
+  width: 68px;
+  height: 28px;
+}
+
+.generate-batch-field .number-box input {
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.generate-batch-field .number-box.compact .number-box-buttons button {
+  width: 20px;
+  height: 13px;
 }
 
 .generate-bar-inner {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 6px 24px;
+  gap: 12px;
+  padding: 5px 18px;
   border-radius: 8px;
   background: #2b2b2b;
 }
@@ -27,7 +66,9 @@
 .generate-button {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  width: 148px;
   height: 32px;
   padding: 0 16px;
   border: 0;
@@ -35,6 +76,7 @@
   background: var(--accent);
   color: #1b1b1b;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .generate-button:hover {

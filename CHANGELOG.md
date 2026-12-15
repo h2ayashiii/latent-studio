@@ -4,7 +4,7 @@
 
 最初の版。機能の一覧は [docs/features.md](docs/features.md)、各段階の実装の記録は [docs/history/](docs/history/) にあります。
 
-- 生成画面：Text to Image / Image to Image のプロジェクト、Config・Prompt・Image Output・Gallery、ComfyUI での生成と未接続時のダミー生成
+- 生成画面：Text to Image / Image to Image のプロジェクト（左端タブのドラッグ＆ドロップ並び替え）、Config・Prompt（下段に Batch 設定付きの Generate 欄、固定幅 Generate/Cancel ボタン）・Image Output・Gallery（不要ボタン削除）、ComfyUI での生成と未接続時のダミー生成、Sampler/Scheduler 表記統一と降順ソート、ユーザー定義サイズプリセット、Seed ロックボタン、画像ドロップ時の全パラメータ反映
 - プロンプト：LoRA、埋め込み、コメント、入力補完、色分け、ワイルドカード、選択肢、Styles。外部のファイルを読むものは `<lora:名前:強さ>`・`<embedding:名前>`・`<wildcard:名前>` にそろえ、`<` と 1 文字で種類、その後に名前の候補を出す。`ドキュメント\LatentStudio\Tags` に置いたタグの CSV（列は `tag,count,aliases`）から、3 文字以上で単語の候補を出す
 - Addons と Steps：FreeU、RescaleCFG、PAG、SAG、ControlNet、IPAdapter、LayerDiffuse、HiresFix、Upscaler、FaceDetailer、Refiner
 - バックエンド：ComfyUI の WSL Containers（wslc）でのセットアップ・起動・停止・アンインストール、必要なもののチェック、アプリ専用のセッション、WSL の中の容量の確認と削除

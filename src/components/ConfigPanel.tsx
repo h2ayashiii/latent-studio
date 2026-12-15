@@ -9,6 +9,11 @@ import {
   SIZE_PRESETS,
   STEP_MODULE_LABELS,
 } from "../defaults";
+import {
+  loadUserSizePresets,
+  saveUserSizePresets,
+  type UserSizePreset,
+} from "../lib/browserPrefs";
 import { ensureOption, type OptionLists } from "../lib/optionLists";
 import { OPTIONAL_NODES, type OptionalNode } from "../lib/comfy/nodes";
 import type {
@@ -42,7 +47,6 @@ export function ConfigPanel({ kind, params, lists, onChange, onSearchModels }: P
         <SamplerCard kind={kind} params={params} lists={lists} onChange={onChange} />
         <StepsSection params={params} lists={lists} onChange={onChange} />
         <SeedCard params={params} onChange={onChange} />
-        <BatchCard params={params} onChange={onChange} />
       </div>
     </Panel>
   );
@@ -89,10 +93,30 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
 function SamplerCard({ kind, params, lists, onChange }: Props) {
   const usedAddons = new Set(params.addons.map((a) => a.type));
   const [editAddons, setEditAddons] = useState(false);
+  const [userPresets, setUserPresets] = useState<UserSizePreset[]>(() => loadUserSizePresets());
 
   const addAddon = (type: AddonType) => onChange({ addons: [...params.addons, createAddon(type)] });
   const updateAddon = (id: string, patch: Partial<Addon>) =>
     onChange({ addons: params.addons.map((a) => (a.id === id ? { ...a, ...patch } : a)) });
+
+  const addUserPreset = (width: number, height: number) => {
+    setUserPresets((prev) => {
+      if (prev.some((p) => p.width === width && p.height === height)) return prev;
+      const next = [...prev, { width, height }];
+      saveUserSizePresets(next);
+      return next;
+    });
+  };
+  const removeUserPreset = (width: number, height: number) => {
+    setUserPresets((prev) => {
+      const next = prev.filter((p) => !(p.width === width && p.height === height));
+      saveUserSizePresets(next);
+      return next;
+    });
+  };
+  const hasCurrentPreset =
+    userPresets.some((p) => p.width === params.width && p.height === params.height) ||
+    SIZE_PRESETS.some((p) => p.width === params.width && p.height === params.height);
 
   return (
     <Card>
@@ -161,11 +185,26 @@ function SamplerCard({ kind, params, lists, onChange }: Props) {
             Presets
           </button>
         )}
-        items={SIZE_PRESETS.map((p) => ({
-          label: `${p.width} × ${p.height}`,
-          hint: p.group,
-          onSelect: () => onChange({ width: p.width, height: p.height }),
-        }))}
+        items={[
+          ...userPresets.map((p) => ({
+            label: `${p.width} × ${p.height}`,
+            hint: "User",
+            onSelect: () => onChange({ width: p.width, height: p.height }),
+            onRemove: () => removeUserPreset(p.width, p.height),
+          })),
+          ...SIZE_PRESETS.map((p) => ({
+            label: `${p.width} × ${p.height}`,
+            hint: p.group,
+            onSelect: () => onChange({ width: p.width, height: p.height }),
+          })),
+          {
+            label: `+ Add ${params.width} × ${params.height}`,
+            hint: "User",
+            divider: true,
+            disabled: hasCurrentPreset,
+            onSelect: () => addUserPreset(params.width, params.height),
+          },
+        ]}
       />
 
       <div className="section-header">
@@ -563,6 +602,7 @@ function AddonSettings({
 }
 
 function SeedCard({ params, onChange }: Pick<Props, "params" | "onChange">) {
+  const locked = !params.randomizeSeed;
   return (
     <Card>
       <div className="seed-row">
@@ -577,35 +617,13 @@ function SeedCard({ params, onChange }: Pick<Props, "params" | "onChange">) {
           }}
         />
         <IconButton icon="dice" title="New random seed" onClick={() => onChange({ seed: randomSeed() })} />
-      </div>
-      <label className="checkbox-row">
-        <input
-          type="checkbox"
-          checked={params.randomizeSeed}
-          onChange={(e) => onChange({ randomizeSeed: e.target.checked })}
+        <IconButton
+          icon="lock"
+          title={locked ? "Seed fixed (click to randomize each generation)" : "Fix seed (currently randomized each generation)"}
+          active={locked}
+          className="seed-lock-button"
+          onClick={() => onChange({ randomizeSeed: locked })}
         />
-        Randomize for each generation
-      </label>
-    </Card>
-  );
-}
-
-function BatchCard({ params, onChange }: Pick<Props, "params" | "onChange">) {
-  return (
-    <Card>
-      <div className="batch-row">
-        <div className="size-field">
-          <label title="Images generated at once in one run">
-            Batch Size <Icon name="grid" size={13} />
-          </label>
-          <NumberBox value={params.batchSize} min={1} max={16} onChange={(batchSize) => onChange({ batchSize })} />
-        </div>
-        <div className="size-field">
-          <label title="Runs queued one after another">
-            Batches <Icon name="image" size={13} />
-          </label>
-          <NumberBox value={params.batches} min={1} max={100} onChange={(batches) => onChange({ batches })} />
-        </div>
       </div>
     </Card>
   );

@@ -99,7 +99,6 @@ export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, 
           <input placeholder="Search..." value={query} onChange={(e) => setQuery(e.target.value)} />
           <Icon name="search" size={14} />
         </div>
-        <IconButton icon="grid" title="Open the image browser" onClick={onBrowse} />
       </div>
       <div
         className="gallery-list"

@@ -201,6 +201,21 @@ export function App() {
     });
   };
 
+  const reorderProjects = useCallback((fromId: string, toId: string, position: "before" | "after") => {
+    if (fromId === toId) return;
+    setProjects((list) => {
+      const fromIndex = list.findIndex((p) => p.id === fromId);
+      const toIndex = list.findIndex((p) => p.id === toId);
+      if (fromIndex < 0 || toIndex < 0) return list;
+      const next = [...list];
+      const [moved] = next.splice(fromIndex, 1);
+      const adjustedTarget = next.findIndex((p) => p.id === toId);
+      const insertAt = position === "before" ? adjustedTarget : adjustedTarget + 1;
+      next.splice(insertAt, 0, moved);
+      return next;
+    });
+  }, []);
+
   /** Connected to the app's own ComfyUI, whose output folder is the gallery */
   const backendStatus = backend.info?.status;
   const ownComfy =
@@ -559,6 +574,7 @@ export function App() {
           onSelect={setActiveId}
           onClose={closeProject}
           onAdd={(kind) => addProject(kind)}
+          onReorder={reorderProjects}
         />
         <div className="params-area" {...paramsDropProps}>
           <ConfigPanel
@@ -573,39 +589,41 @@ export function App() {
           </Panel>
           {dropOver && <div className="file-drop-hint">Drop an image to use its parameters in this project</div>}
         </div>
-        <div className="output-column">
-          <Panel title="Image Output" className="output-panel">
-            <ImageOutput
-              outputs={active.outputs}
-              selectedId={active.selectedOutputId}
-              onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
-              progress={activeProgress}
-              previewUrl={activeProgress ? previewUrl : null}
-              onImageMenu={(image, e) =>
-                openImageMenu(
-                  gallery.items.find((i) => image.galleryPath && i.path === image.galleryPath) ?? itemFromGenerated(image),
-                  e,
-                  false,
-                )
-              }
-            />
-          </Panel>
-          <Panel title="Generate" className="generate-panel">
-            <GenerateBar
-              progress={progress}
-              onGenerate={() => void generate()}
-              onGenerateAllSteps={active.params.modules.length > 0 ? () => void generate({ allSteps: true }) : undefined}
-              allStepsTitle={
-                active.params.modules.length === 0
-                  ? "Generate with every step on: add steps under Config > Steps first"
-                  : `Generate once with every step on (${active.params.modules
-                      .map((m) => STEP_MODULE_LABELS[m.type])
-                      .join(", ")})${active.outputs.length ? ", with the seed of the image shown" : ""}. The settings are not changed.`
-              }
-              onCancel={() => abortRef.current?.abort()}
-            />
-          </Panel>
-        </div>
+        <Panel title="Generate" className="generate-panel">
+          <GenerateBar
+            progress={progress}
+            batchSize={active.params.batchSize}
+            batches={active.params.batches}
+            onBatchSizeChange={(batchSize) => updateParams({ batchSize })}
+            onBatchesChange={(batches) => updateParams({ batches })}
+            onGenerate={() => void generate()}
+            onGenerateAllSteps={active.params.modules.length > 0 ? () => void generate({ allSteps: true }) : undefined}
+            allStepsTitle={
+              active.params.modules.length === 0
+                ? "Generate with every step on: add steps under Config > Steps first"
+                : `Generate once with every step on (${active.params.modules
+                    .map((m) => STEP_MODULE_LABELS[m.type])
+                    .join(", ")})${active.outputs.length ? ", with the seed of the image shown" : ""}. The settings are not changed.`
+            }
+            onCancel={() => abortRef.current?.abort()}
+          />
+        </Panel>
+        <Panel title="Image Output" className="output-panel">
+          <ImageOutput
+            outputs={active.outputs}
+            selectedId={active.selectedOutputId}
+            onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
+            progress={activeProgress}
+            previewUrl={activeProgress ? previewUrl : null}
+            onImageMenu={(image, e) =>
+              openImageMenu(
+                gallery.items.find((i) => image.galleryPath && i.path === image.galleryPath) ?? itemFromGenerated(image),
+                e,
+                false,
+              )
+            }
+          />
+        </Panel>
         <Panel title="Gallery" className="gallery-panel">
           <Gallery
             items={outputItems}

@@ -205,11 +205,26 @@ describe("file name format", () => {
         path: "c.png",
         comfyGraph: true,
         comfyTexts: ["x"],
-        comfyParams: { prompt: "a cat", negativePrompt: "blurry", seed: 5, steps: "bad", sampler: "euler", scheduler: "nope" },
+        comfyParams: {
+          prompt: "a cat",
+          negativePrompt: "blurry",
+          seed: "5",
+          steps: "bad",
+          clipSkip: 2,
+          sampler: "dpmpp_2m_sde_gpu",
+          scheduler: "linear_quadratic",
+        },
       }),
     );
     expect(item.source).toBe("comfyui");
-    expect(item.recalled).toEqual({ prompt: "a cat", negativePrompt: "blurry", seed: 5, sampler: "euler" });
+    expect(item.recalled).toEqual({
+      prompt: "a cat",
+      negativePrompt: "blurry",
+      seed: 5,
+      clipSkip: 2,
+      sampler: "dpmpp_2m_sde_gpu",
+      scheduler: "linear_quadratic",
+    });
     expect(item.prompt).toBe("a cat");
   });
 

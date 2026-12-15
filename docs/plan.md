@@ -107,6 +107,7 @@ Latent Studio（Tauri）
 | [21-gallery-models-performance.md](history/21-gallery-models-performance.md) | Images / Models ギャラリーの高速化とキャッシュ最適化（仮想スクロール・`asset://` サムネイル・メタ情報キャッシュ・監視抑制） |
 | [22-prompt-completion.md](history/22-prompt-completion.md) | プロンプトの `<種類:名前>` への統一と、タグの CSV による単語の候補 |
 | [23-images-models-ux-fixes.md](history/23-images-models-ux-fixes.md) | Images / Models タブのキーボード操作・状態保持・フィルター/ソート永続化とリセット・Folders UI 修正 |
+| [24-generate-ux-fixes.md](history/24-generate-ux-fixes.md) | Generate タブの UX/UI 改善（タブ並び替え、Generate 欄・Batch 配置変更、ボタン幅固定、メタデータ反映修正、Sampler/Scheduler 統一・降順、ユーザー Presets、Seed ロックボタン、Gallery ボタン削除） |
 
 ## 7. 動作確認の分担
 

@@ -18,6 +18,7 @@
 }
 
 .project-tab {
+  position: relative;
   flex: 0 1 auto;
   min-height: 0;
   display: flex;
@@ -31,6 +32,30 @@
   font-size: 12px;
   cursor: pointer;
   user-select: none;
+}
+
+.project-tab.dragging {
+  opacity: 0.45;
+}
+
+.project-tab.drop-before::before,
+.project-tab.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.project-tab.drop-before::before {
+  top: 0;
+}
+
+.project-tab.drop-after::after {
+  bottom: 0;
 }
 
 .project-tab:hover {

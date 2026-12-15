@@ -47,9 +47,53 @@ const SAMPLE_EXTRAS = {
 
 const stripExtension = (name: string) => name.replace(/\.(safetensors|ckpt|pt|pth|bin|sft|gguf)$/i, "");
 
-function withLabels(values: string[], known: Option[]): Option[] {
-  const labels = new Map(known.map((o) => [o.value, o.label]));
-  return values.map((value) => ({ value, label: labels.get(value) ?? value }));
+const TOKEN_LABELS: Record<string, string> = {
+  dpmpp: "DPM++",
+  dpm: "DPM",
+  sde: "SDE",
+  gpu: "GPU",
+  cfg: "CFG",
+  pp: "++",
+  lms: "LMS",
+  ddim: "DDIM",
+  ddpm: "DDPM",
+  lcm: "LCM",
+  sgm: "SGM",
+  uni: "Uni",
+  pc: "PC",
+  bh2: "BH2",
+  ipndm: "iPNDM",
+  deis: "DEIS",
+  res: "RES",
+  er: "ER",
+  kl: "KL",
+  ays: "AYS",
+  heunpp2: "Heun++ 2",
+};
+
+/** Formats ComfyUI sampler/scheduler identifiers into unified space-separated labels */
+export function formatAlgorithmLabel(value: string, known: Option[] = []): string {
+  const exact = known.find((o) => o.value === value);
+  if (exact) return exact.label;
+  const tokens = value
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map((raw) => {
+      const lower = raw.toLowerCase();
+      if (TOKEN_LABELS[lower]) return TOKEN_LABELS[lower];
+      if (/^\d+[a-z]+$/.test(lower)) return lower.toUpperCase();
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    });
+  return tokens.join(" ").replace(/\bCFG \+\+/g, "CFG++").replace(/\bUni PC\b/g, "UniPC");
+}
+
+export function sortOptionsDesc(options: Option[]): Option[] {
+  return [...options].sort((a, b) => b.label.localeCompare(a.label, "en", { sensitivity: "base" }));
+}
+
+function algorithmOptions(values: string[], known: Option[]): Option[] {
+  return sortOptionsDesc(values.map((value) => ({ value, label: formatAlgorithmLabel(value, known) })));
 }
 
 const files = (values: string[]): Option[] => values.map((value) => ({ value, label: stripExtension(value) }));
@@ -63,8 +107,8 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
       vaes: SAMPLE_VAES,
       hiresUpscalers: SAMPLE_UPSCALERS,
       upscaleModels: SAMPLE_UPSCALERS.filter((u) => u.value !== "latent"),
-      samplers: SAMPLERS,
-      schedulers: SCHEDULERS,
+      samplers: sortOptionsDesc(SAMPLERS),
+      schedulers: sortOptionsDesc(SCHEDULERS),
       ...SAMPLE_EXTRAS,
       nodes: null,
     };
@@ -75,8 +119,8 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
     vaes: [{ value: "", label: "Default (from model)" }, ...files(options.vaes)],
     hiresUpscalers: [LATENT_OPTION, ...upscaleModels],
     upscaleModels,
-    samplers: withLabels(options.samplers, SAMPLERS),
-    schedulers: withLabels(options.schedulers, SCHEDULERS),
+    samplers: algorithmOptions(options.samplers, SAMPLERS),
+    schedulers: algorithmOptions(options.schedulers, SCHEDULERS),
     controlNets: files(options.controlNets),
     preprocessors: [
       NONE_PREPROCESSOR,

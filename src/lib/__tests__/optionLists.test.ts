@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { SAMPLERS, SCHEDULERS } from "../../defaults";
+import { formatAlgorithmLabel, getOptionLists, sortOptionsDesc } from "../optionLists";
+import type { ComfyOptions } from "../useComfy";
+
+describe("optionLists", () => {
+  it("formats sampler and scheduler identifiers without underscores and with consistent casing", () => {
+    expect(formatAlgorithmLabel("euler_ancestral", SAMPLERS)).toBe("Euler Ancestral");
+    expect(formatAlgorithmLabel("dpmpp_2m_sde_gpu", SAMPLERS)).toBe("DPM++ 2M SDE GPU");
+    expect(formatAlgorithmLabel("res_multistep_cfg_pp", SAMPLERS)).toBe("RES Multistep CFG++");
+    expect(formatAlgorithmLabel("linear_quadratic", SCHEDULERS)).toBe("Linear Quadratic");
+    expect(formatAlgorithmLabel("kl_optimal", SCHEDULERS)).toBe("KL Optimal");
+  });
+
+  it("sorts samplers and schedulers in alphabetical descending order", () => {
+    const offline = getOptionLists(null);
+    const samplerLabels = offline.samplers.map((o) => o.label);
+    const schedulerLabels = offline.schedulers.map((o) => o.label);
+    expect(samplerLabels).toEqual(sortOptionsDesc(offline.samplers).map((o) => o.label));
+    expect(schedulerLabels).toEqual(sortOptionsDesc(offline.schedulers).map((o) => o.label));
+    expect(samplerLabels[0]).toBe("UniPC");
+    expect(schedulerLabels[0]).toBe("Simple");
+  });
+
+  it("formats and sorts ComfyUI-provided samplers and schedulers in descending order", () => {
+    const mockOptions: ComfyOptions = {
+      checkpoints: [],
+      vaes: [],
+      upscaleModels: [],
+      samplers: ["euler", "dpmpp_2m_sde_gpu", "res_multistep"],
+      schedulers: ["beta", "linear_quadratic", "normal"],
+      loras: [],
+      embeddings: [],
+      controlNets: [],
+      preprocessors: [],
+      ipAdapterPresets: [],
+      ipAdapterWeightTypes: [],
+      detectors: [],
+      sams: [],
+      layerDiffuseConfigs: [],
+      nodes: {
+        AIO_Preprocessor: false,
+        IPAdapterAdvanced: false,
+        FaceDetailer: false,
+        UltralyticsDetectorProvider: false,
+        LayeredDiffusionApply: false,
+      },
+    };
+    const lists = getOptionLists(mockOptions);
+    expect(lists.samplers).toEqual([
+      { value: "res_multistep", label: "RES Multistep" },
+      { value: "euler", label: "Euler" },
+      { value: "dpmpp_2m_sde_gpu", label: "DPM++ 2M SDE GPU" },
+    ]);
+    expect(lists.schedulers).toEqual([
+      { value: "normal", label: "Normal" },
+      { value: "linear_quadratic", label: "Linear Quadratic" },
+      { value: "beta", label: "Beta" },
+    ]);
+  });
+});
