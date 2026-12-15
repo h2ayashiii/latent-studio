@@ -96,7 +96,13 @@ export function ZoomImage({
         onContextMenu={onContextMenu}
       />
       {zoomed && (
-        <button type="button" className="zoom-label" title="Fit to the view (double click)" onClick={() => setView(FIT)}>
+        <button
+          type="button"
+          className="zoom-label"
+          title="Fit to the view (double click)"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setView(FIT)}
+        >
           {Math.round(view.scale * 100)}%
         </button>
       )}

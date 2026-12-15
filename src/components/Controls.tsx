@@ -251,7 +251,7 @@ export function Menu({
       {isOpen && (
         <div className={`menu ${align}`} role="menu">
           {items.map((item) => (
-            <div key={item.label}>
+            <div key={`${item.label}-${item.hint ?? ""}`}>
               {item.divider && <div className="menu-separator" />}
               <div className="menu-item-row">
                 <button
@@ -271,7 +271,7 @@ export function Menu({
                   <button
                     type="button"
                     className="menu-item-remove"
-                    title="Remove preset"
+                    title="Remove"
                     aria-label={`Remove ${item.label}`}
                     onClick={(e) => {
                       e.stopPropagation();

@@ -37,7 +37,13 @@ export function ImageViewer({ item, onClose }: { item: GalleryItem; onClose: () 
       // Pointer down outside the image (not the end of a drag that started on it)
       onPointerDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="viewer" role="dialog" aria-label={item.path ?? "Image"} style={size}>
+      <div
+        className="viewer"
+        role="dialog"
+        aria-label={item.path ?? "Image"}
+        style={size}
+        onMouseDown={(e) => e.preventDefault()}
+      >
         <ZoomImage src={item.url} alt={item.path ?? ""} />
       </div>
     </div>

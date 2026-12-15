@@ -145,8 +145,8 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
     let inputs = sampler.get("inputs")?.as_object()?;
     let mut out = serde_json::Map::new();
     let mut copy = |from: &str, to: &str| {
-        if let Some(v) = inputs.get(from).filter(|v| v.is_number() || v.is_string()) {
-            out.insert(to.into(), v.clone());
+        if let Some(v) = follow_scalar(nodes, inputs.get(from)) {
+            out.insert(to.into(), v);
         }
     };
     if let Some(seed) = follow_scalar(nodes, inputs.get("seed")).or_else(|| follow_scalar(nodes, inputs.get("noise_seed"))) {
@@ -174,8 +174,8 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
     if let Some(sigmas) = linked(nodes, inputs.get("sigmas")).and_then(|n| n.get("inputs")?.as_object()) {
         for (from, to) in [("scheduler", "scheduler"), ("steps", "steps"), ("denoise", "denoise")] {
             if !out.contains_key(to) {
-                if let Some(v) = sigmas.get(from).filter(|v| v.is_number() || v.is_string()) {
-                    out.insert(to.into(), v.clone());
+                if let Some(v) = follow_scalar(nodes, sigmas.get(from)) {
+                    out.insert(to.into(), v);
                 }
             }
         }
@@ -183,8 +183,8 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
 
     let guider = linked(nodes, inputs.get("guider")).and_then(|n| n.get("inputs")?.as_object());
     if !out.contains_key("cfg") {
-        if let Some(cfg) = guider.and_then(|g| g.get("cfg")).filter(|v| v.is_number()) {
-            out.insert("cfg".into(), cfg.clone());
+        if let Some(cfg) = guider.and_then(|g| follow_scalar(nodes, g.get("cfg"))) {
+            out.insert("cfg".into(), cfg);
         }
     }
 
@@ -213,7 +213,7 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
         if let Some(n) = nodes.get(*id) {
             if n.get("class_type").and_then(|c| c.as_str()) == Some("CLIPSetLastLayer") {
                 if let Some(stop) = n.get("inputs").and_then(|i| i.get("stop_at_clip_layer")).and_then(|v| v.as_i64()) {
-                    let clip_skip = (-stop).max(1);
+                    let clip_skip = stop.saturating_neg().max(1);
                     out.insert("clipSkip".into(), serde_json::Value::from(clip_skip));
                     break;
                 }
@@ -223,8 +223,8 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
     // Size: the empty latent the sampler starts from
     if let Some(latent) = linked(nodes, inputs.get("latent_image")).and_then(|n| n.get("inputs")) {
         for key in ["width", "height"] {
-            if let Some(v) = latent.get(key).filter(|v| v.is_number()) {
-                out.insert(key.into(), v.clone());
+            if let Some(v) = follow_scalar(nodes, latent.get(key)) {
+                out.insert(key.into(), v);
             }
         }
     }

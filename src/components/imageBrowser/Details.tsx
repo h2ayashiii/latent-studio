@@ -2,6 +2,7 @@ import { KIND_LABELS, SAMPLERS, SCHEDULERS, STEP_MODULE_LABELS } from "../../def
 import type { GalleryItem, GallerySource } from "../../lib/gallery";
 import { copyImage, saveImageAs } from "../../lib/imageActions";
 import { formatSize } from "../../lib/models";
+import { formatAlgorithmLabel } from "../../lib/optionLists";
 import { revealImage } from "../Gallery";
 import type { ImageBrowserProps as Props } from "./types";
 
@@ -11,10 +12,6 @@ export const SOURCE_LABELS: Record<GallerySource, string> = {
   comfyui: "ComfyUI graph only",
   none: "No information",
 };
-
-function label(options: { value: string; label: string }[], value: string) {
-  return options.find((o) => o.value === value)?.label ?? value;
-}
 
 function copy(text: string, notify: Props["notify"]) {
   void navigator.clipboard.writeText(text).then(
@@ -49,8 +46,8 @@ export function Details({
     ["Kind", item.kind ? KIND_LABELS[item.kind] : null],
     ["Model", item.model || null],
     ["VAE", p ? p.vae || "From the model" : null],
-    ["Sampler", p ? label(SAMPLERS, p.sampler) : r?.sampler ? label(SAMPLERS, r.sampler) : null],
-    ["Scheduler", p ? label(SCHEDULERS, p.scheduler) : r?.scheduler ? label(SCHEDULERS, r.scheduler) : null],
+    ["Sampler", p ? formatAlgorithmLabel(p.sampler, SAMPLERS) : r?.sampler ? formatAlgorithmLabel(r.sampler, SAMPLERS) : null],
+    ["Scheduler", p ? formatAlgorithmLabel(p.scheduler, SCHEDULERS) : r?.scheduler ? formatAlgorithmLabel(r.scheduler, SCHEDULERS) : null],
     ["Steps", p?.steps ?? r?.steps ?? item.steps],
     ["CFG", p?.cfg ?? r?.cfg ?? item.cfg],
     ["Seed", item.seed],
