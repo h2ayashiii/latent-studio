@@ -16,31 +16,6 @@
   background: var(--card);
 }
 
-.workflow-switch {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px;
-  margin-bottom: 10px;
-  padding: 2px;
-  border-radius: 6px;
-  background: #1b1b1b;
-}
-
-.workflow-switch button {
-  padding: 4px 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.workflow-switch button.active {
-  background: #333;
-  color: var(--text);
-}
-
 .model-row {
   display: grid;
   grid-template-columns: 70px 1fr auto auto;
@@ -66,33 +41,6 @@
   margin-top: 8px;
   padding: 8px 0 0;
   border-top: 1px solid var(--border-soft);
-}
-
-.preset-pills {
-  display: flex;
-  gap: 6px;
-}
-
-.preset-pill {
-  flex: 1;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--input);
-  color: var(--text-muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.preset-pill:hover {
-  color: var(--text);
-  border-color: #555;
-}
-
-.preset-pill.active {
-  border-color: var(--accent);
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.08);
 }
 
 .form-grid {

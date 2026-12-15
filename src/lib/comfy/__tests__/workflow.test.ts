@@ -63,15 +63,18 @@ describe("buildWorkflow", () => {
     expect([width, height]).toEqual([832, 1216]);
   });
 
-  it("uses a separate VAE and CLIP skip when set", () => {
+  it("uses a separate VAE, Text Encoder, and CLIP skip when set", () => {
     const { prompt } = buildWorkflow({
       kind: "textToImage",
-      params: params({ modules: [], vae: "vae.safetensors", clipSkip: 2 }),
+      params: params({ modules: [], textEncoder: "clip_l.safetensors", vae: "vae.safetensors", clipSkip: 2 }),
       seed: 1,
     });
     expectLinksValid(prompt);
+    const [clipId, clip] = single(prompt, "CLIPLoader");
+    expect(clip.inputs).toEqual({ clip_name: "clip_l.safetensors", type: "stable_diffusion" });
     const [vaeId] = single(prompt, "VAELoader");
     const [skipId, skip] = single(prompt, "CLIPSetLastLayer");
+    expect(skip.inputs.clip).toEqual([clipId, 0]);
     expect(skip.inputs.stop_at_clip_layer).toBe(-2);
     expect(byClass(prompt, "CLIPTextEncode").every(([, n]) => (n.inputs.clip as string[])[0] === skipId)).toBe(true);
     expect(single(prompt, "VAEDecode")[1].inputs.vae).toEqual([vaeId, 0]);

@@ -17,6 +17,7 @@ export interface OptionLists {
   models: Option[];
   diffusionModels: Option[];
   textEncoders: Option[];
+  animaTextEncoders: Option[];
   weightDtypes: Option[];
   clipDevices: Option[];
   vaes: Option[];
@@ -115,6 +116,7 @@ function labeledOptions(values: string[], known: Option[]): Option[] {
 
 const files = (values: string[]): Option[] => values.map((value) => ({ value, label: stripExtension(value) }));
 
+const DEFAULT_FROM_MODEL: Option = { value: "", label: "Default (from model)" };
 const LATENT_OPTION: Option = { value: "latent", label: "Latent" };
 
 export function getOptionLists(options: ComfyOptions | null): OptionLists {
@@ -122,7 +124,8 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
     return {
       models: SAMPLE_MODELS,
       diffusionModels: SAMPLE_DIFFUSION_MODELS,
-      textEncoders: SAMPLE_TEXT_ENCODERS,
+      textEncoders: [DEFAULT_FROM_MODEL, ...SAMPLE_TEXT_ENCODERS],
+      animaTextEncoders: SAMPLE_TEXT_ENCODERS,
       weightDtypes: ANIMA_WEIGHT_DTYPES,
       clipDevices: ANIMA_CLIP_DEVICES,
       vaes: SAMPLE_VAES,
@@ -136,14 +139,16 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
     };
   }
   const upscaleModels = files(options.upscaleModels);
+  const textEncoderFiles = files(options.textEncoders);
   const vaeFiles = files(options.vaes);
   return {
     models: files(options.checkpoints),
     diffusionModels: files(options.diffusionModels),
-    textEncoders: files(options.textEncoders),
+    textEncoders: [DEFAULT_FROM_MODEL, ...textEncoderFiles],
+    animaTextEncoders: textEncoderFiles,
     weightDtypes: labeledOptions(options.weightDtypes, ANIMA_WEIGHT_DTYPES),
     clipDevices: labeledOptions(options.clipDevices, ANIMA_CLIP_DEVICES),
-    vaes: [{ value: "", label: "Default (from model)" }, ...vaeFiles],
+    vaes: [DEFAULT_FROM_MODEL, ...vaeFiles],
     animaVaes: vaeFiles,
     hiresUpscalers: [LATENT_OPTION, ...upscaleModels],
     upscaleModels,
@@ -164,8 +169,21 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
   };
 }
 
+/** Combines SD/SDXL checkpoints and Anima diffusion models into one grouped dropdown list */
+export function combinedModelOptions(lists: OptionLists): Option[] {
+  return [
+    ...lists.models.map((o) => ({ ...o, value: `checkpoints:${o.value}`, group: "SD / SDXL (Checkpoints)" })),
+    ...lists.diffusionModels.map((o) => ({
+      ...o,
+      value: `diffusion_models:${o.value}`,
+      group: "Anima (Diffusion Models)",
+    })),
+  ];
+}
+
 /** Keeps a value that is not in the list visible instead of showing an empty select */
 export function ensureOption(list: Option[], value: string): Option[] {
   if (!value || list.some((o) => o.value === value)) return list;
-  return [...list, { value, label: `${stripExtension(value)} (not found)` }];
+  const raw = value.replace(/^(checkpoints|diffusion_models):/, "");
+  return [...list, { value, label: `${stripExtension(raw)} (not found)` }];
 }

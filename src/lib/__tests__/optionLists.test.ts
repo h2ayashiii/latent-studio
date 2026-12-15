@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SAMPLERS, SCHEDULERS } from "../../defaults";
-import { formatAlgorithmLabel, getOptionLists, sortOptionsDesc } from "../optionLists";
+import { combinedModelOptions, ensureOption, formatAlgorithmLabel, getOptionLists, sortOptionsDesc } from "../optionLists";
 import type { ComfyOptions } from "../useComfy";
 
 describe("optionLists", () => {
@@ -65,6 +65,10 @@ describe("optionLists", () => {
       { value: "Anima/anima-preview2.safetensors", label: "Anima/anima-preview2" },
     ]);
     expect(lists.textEncoders).toEqual([
+      { value: "", label: "Default (from model)" },
+      { value: "qwen_3_06b_base.safetensors", label: "qwen_3_06b_base" },
+    ]);
+    expect(lists.animaTextEncoders).toEqual([
       { value: "qwen_3_06b_base.safetensors", label: "qwen_3_06b_base" },
     ]);
     expect(lists.animaVaes).toEqual([
@@ -78,5 +82,17 @@ describe("optionLists", () => {
       { value: "default", label: "Default (GPU)" },
       { value: "cpu", label: "CPU" },
     ]);
+    const combined = combinedModelOptions(lists);
+    expect(combined).toEqual([
+      {
+        value: "diffusion_models:Anima/anima-preview2.safetensors",
+        label: "Anima/anima-preview2",
+        group: "Anima (Diffusion Models)",
+      },
+    ]);
+    expect(ensureOption(combined, "diffusion_models:missing.safetensors").at(-1)).toEqual({
+      value: "diffusion_models:missing.safetensors",
+      label: "missing (not found)",
+    });
   });
 });

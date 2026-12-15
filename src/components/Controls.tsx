@@ -68,6 +68,15 @@ export function Select({
   onChange: (value: string) => void;
   placeholder?: string;
 }) {
+  const hasGroups = options.some((o) => o.group);
+  const groups: { name: string | undefined; items: Option[] }[] = [];
+  if (hasGroups) {
+    for (const o of options) {
+      const last = groups[groups.length - 1];
+      if (last && last.name === o.group) last.items.push(o);
+      else groups.push({ name: o.group, items: [o] });
+    }
+  }
   return (
     <div className="select">
       <select value={value} onChange={(e) => onChange(e.target.value)}>
@@ -76,11 +85,29 @@ export function Select({
             {placeholder}
           </option>
         )}
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
+        {hasGroups
+          ? groups.map((g, i) =>
+              g.name ? (
+                <optgroup key={`${g.name}-${i}`} label={g.name}>
+                  {g.items.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : (
+                g.items.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))
+              ),
+            )
+          : options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
       </select>
       <Icon name="chevronDown" className="select-chevron" />
     </div>

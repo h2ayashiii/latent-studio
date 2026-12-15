@@ -236,6 +236,14 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     model = out(checkpoint, 0);
     clip = out(checkpoint, 1);
     vae = out(checkpoint, 2);
+    if (params.textEncoder) {
+      const clipInputs: Record<string, unknown> = {
+        clip_name: params.textEncoder,
+        type: "stable_diffusion",
+      };
+      if (params.clipDevice && params.clipDevice !== "default") clipInputs.device = params.clipDevice;
+      clip = out(g.add("CLIPLoader", clipInputs, "Text Encoder"), 0);
+    }
     if (params.vae) vae = out(g.add("VAELoader", { vae_name: params.vae }, "VAE"));
   }
 

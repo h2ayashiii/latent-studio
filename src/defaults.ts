@@ -11,6 +11,7 @@ import type {
 export interface Option {
   value: string;
   label: string;
+  group?: string;
 }
 
 // Sampler and scheduler names as ComfyUI's KSampler node accepts them
@@ -75,21 +76,6 @@ export const ANIMA_WEIGHT_DTYPES: Option[] = [
 export const ANIMA_CLIP_DEVICES: Option[] = [
   { value: "default", label: "Default (GPU)" },
   { value: "cpu", label: "CPU" },
-];
-
-export interface AnimaPreset {
-  id: "base" | "turbo";
-  label: string;
-  sampler: string;
-  scheduler: string;
-  steps: number;
-  cfg: number;
-}
-
-/** Recommended ComfyUI sampling presets for Anima Base / Aesthetic and Turbo checkpoints */
-export const ANIMA_PRESETS: AnimaPreset[] = [
-  { id: "base", label: "Base", sampler: "er_sde", scheduler: "simple", steps: 30, cfg: 4 },
-  { id: "turbo", label: "Turbo", sampler: "euler", scheduler: "simple", steps: 10, cfg: 1 },
 ];
 
 export const SAMPLE_UPSCALERS: Option[] = [

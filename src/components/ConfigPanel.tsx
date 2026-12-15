@@ -1,7 +1,6 @@
 import { useState } from "react";
 import {
   ADDON_LABELS,
-  ANIMA_PRESETS,
   createAddon,
   createStepModule,
   LATENT_UPSCALE_METHODS,
@@ -16,7 +15,7 @@ import {
   type UserSizePreset,
 } from "../lib/browserPrefs";
 import { isAddonSupported, isAnimaWorkflow, isStepSupported } from "../lib/comfy/workflow";
-import { ensureOption, type OptionLists } from "../lib/optionLists";
+import { combinedModelOptions, ensureOption, type OptionLists } from "../lib/optionLists";
 import { OPTIONAL_NODES, type OptionalNode } from "../lib/comfy/nodes";
 import type {
   Addon,
@@ -57,74 +56,44 @@ export function ConfigPanel({ kind, params, lists, onChange, onSearchModels }: P
 function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kind">) {
   const [showSettings, setShowSettings] = useState(false);
   const anima = isAnimaWorkflow(params.workflow);
+  const selectValue = params.model ? `${anima ? "diffusion_models" : "checkpoints"}:${params.model}` : "";
+  const modelOptions = ensureOption(combinedModelOptions(lists), selectValue);
 
-  const switchWorkflow = (target: "sd" | "anima") => {
-    if (target === "anima" && !anima) {
-      const model = lists.diffusionModels.some((o) => o.value === params.model)
-        ? params.model
-        : (lists.diffusionModels[0]?.value ?? "");
-      const textEncoder =
-        params.textEncoder && lists.textEncoders.some((o) => o.value === params.textEncoder)
-          ? params.textEncoder
-          : (lists.textEncoders.find((o) => /qwen/i.test(o.value))?.value ?? lists.textEncoders[0]?.value ?? "");
-      const vae =
-        params.vae && lists.animaVaes.some((o) => o.value === params.vae)
-          ? params.vae
-          : (lists.animaVaes.find((o) => /qwen/i.test(o.value))?.value ?? lists.animaVaes[0]?.value ?? "");
-      const isDefaultSdSampling =
-        params.sampler === "euler_ancestral" && params.scheduler === "normal" && params.steps === 20 && params.cfg === 5;
-      onChange({
-        workflow: "anima",
-        model,
-        textEncoder,
-        vae,
-        ...(isDefaultSdSampling
-          ? {
-              sampler: ANIMA_PRESETS[0].sampler,
-              scheduler: ANIMA_PRESETS[0].scheduler,
-              steps: ANIMA_PRESETS[0].steps,
-              cfg: ANIMA_PRESETS[0].cfg,
-            }
-          : {}),
-      });
-    } else if (target === "sd" && anima) {
-      const model = lists.models.some((o) => o.value === params.model) ? params.model : (lists.models[0]?.value ?? "");
-      const vae = /qwen/i.test(params.vae) ? "" : params.vae;
-      const isAnimaPresetSampling = ANIMA_PRESETS.some(
-        (p) =>
-          p.sampler === params.sampler &&
-          p.scheduler === params.scheduler &&
-          p.steps === params.steps &&
-          p.cfg === params.cfg,
-      );
-      onChange({
-        workflow: "auto",
-        model,
-        vae,
-        ...(isAnimaPresetSampling
-          ? { sampler: "euler_ancestral", scheduler: "normal", steps: 20, cfg: 5 }
-          : {}),
-      });
+  const handleModelChange = (rawValue: string) => {
+    if (rawValue.startsWith("diffusion_models:")) {
+      const model = rawValue.slice("diffusion_models:".length);
+      if (!anima) {
+        const textEncoder =
+          params.textEncoder && lists.animaTextEncoders.some((o) => o.value === params.textEncoder)
+            ? params.textEncoder
+            : "";
+        const vae =
+          params.vae && lists.animaVaes.some((o) => o.value === params.vae) && /qwen/i.test(params.vae)
+            ? params.vae
+            : "";
+        onChange({ workflow: "anima", model, textEncoder, vae });
+      } else {
+        onChange({ model });
+      }
+      return;
+    }
+    const model = rawValue.startsWith("checkpoints:") ? rawValue.slice("checkpoints:".length) : rawValue;
+    if (anima) {
+      onChange({ workflow: "auto", model, textEncoder: "", vae: "" });
+    } else {
+      onChange({ model });
     }
   };
 
   return (
     <Card>
-      <div className="workflow-switch" role="tablist" aria-label="Model architecture">
-        <button type="button" role="tab" aria-selected={!anima} className={!anima ? "active" : ""} onClick={() => switchWorkflow("sd")}>
-          SD / SDXL
-        </button>
-        <button type="button" role="tab" aria-selected={anima} className={anima ? "active" : ""} onClick={() => switchWorkflow("anima")}>
-          Anima
-        </button>
-      </div>
       <div className="model-row">
         <label>Model</label>
         <Select
-          value={params.model}
-          options={ensureOption(anima ? lists.diffusionModels : lists.models, params.model)}
+          value={selectValue}
+          options={modelOptions}
           placeholder=""
-          onChange={(model) => onChange({ model })}
+          onChange={handleModelChange}
         />
         <IconButton
           icon="search"
@@ -138,38 +107,36 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
           onClick={() => setShowSettings((v) => !v)}
         />
       </div>
-      {anima && (
-        <div className="model-stack">
-          <div className="model-stack-row">
-            <label>Text Enc.</label>
-            <Select
-              value={params.textEncoder}
-              options={ensureOption(lists.textEncoders, params.textEncoder)}
-              placeholder=""
-              onChange={(textEncoder) => onChange({ textEncoder })}
-            />
-            <IconButton
-              icon="search"
-              title="Browse text encoders"
-              onClick={() => onSearchModels?.("text_encoders")}
-            />
-          </div>
-          <div className="model-stack-row">
-            <label>VAE</label>
-            <Select
-              value={params.vae}
-              options={ensureOption(lists.animaVaes, params.vae)}
-              placeholder=""
-              onChange={(vae) => onChange({ vae })}
-            />
-            <IconButton
-              icon="search"
-              title="Browse VAEs"
-              onClick={() => onSearchModels?.("vae")}
-            />
-          </div>
+      <div className="model-stack">
+        <div className="model-stack-row">
+          <label>Text Enc.</label>
+          <Select
+            value={params.textEncoder}
+            options={ensureOption(anima ? lists.animaTextEncoders : lists.textEncoders, params.textEncoder)}
+            placeholder={anima ? "Select Text Encoder" : undefined}
+            onChange={(textEncoder) => onChange({ textEncoder })}
+          />
+          <IconButton
+            icon="search"
+            title="Browse text encoders"
+            onClick={() => onSearchModels?.("text_encoders")}
+          />
         </div>
-      )}
+        <div className="model-stack-row">
+          <label>VAE</label>
+          <Select
+            value={params.vae}
+            options={ensureOption(anima ? lists.animaVaes : lists.vaes, params.vae)}
+            placeholder={anima ? "Select VAE" : undefined}
+            onChange={(vae) => onChange({ vae })}
+          />
+          <IconButton
+            icon="search"
+            title="Browse VAEs"
+            onClick={() => onSearchModels?.("vae")}
+          />
+        </div>
+      </div>
       {showSettings && (
         <div className="model-settings">
           {anima ? (
@@ -191,16 +158,18 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
             </>
           ) : (
             <>
-              <FieldRow label="VAE">
-                <Select
-                  value={params.vae}
-                  options={ensureOption(lists.vaes, params.vae)}
-                  onChange={(vae) => onChange({ vae })}
-                />
-              </FieldRow>
               <FieldRow label="CLIP Skip">
                 <NumberBox value={params.clipSkip} min={1} max={12} onChange={(clipSkip) => onChange({ clipSkip })} />
               </FieldRow>
+              {params.textEncoder && (
+                <FieldRow label="TE Device">
+                  <Select
+                    value={params.clipDevice}
+                    options={ensureOption(lists.clipDevices, params.clipDevice)}
+                    onChange={(clipDevice) => onChange({ clipDevice })}
+                  />
+                </FieldRow>
+              )}
             </>
           )}
         </div>
@@ -237,42 +206,9 @@ function SamplerCard({ kind, params, lists, onChange }: Props) {
     userPresets.some((p) => p.width === params.width && p.height === params.height) ||
     SIZE_PRESETS.some((p) => p.width === params.width && p.height === params.height);
 
-  const anima = isAnimaWorkflow(params.workflow);
-
   return (
     <Card>
       <div className="form-grid">
-        {anima && (
-          <FieldRow label="Preset">
-            <div className="preset-pills">
-              {ANIMA_PRESETS.map((preset) => {
-                const active =
-                  params.sampler === preset.sampler &&
-                  params.scheduler === preset.scheduler &&
-                  params.steps === preset.steps &&
-                  params.cfg === preset.cfg;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className={`preset-pill ${active ? "active" : ""}`}
-                    title={`${preset.sampler} / ${preset.scheduler}, ${preset.steps} steps, CFG ${preset.cfg}`}
-                    onClick={() =>
-                      onChange({
-                        sampler: preset.sampler,
-                        scheduler: preset.scheduler,
-                        steps: preset.steps,
-                        cfg: preset.cfg,
-                      })
-                    }
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-          </FieldRow>
-        )}
         <FieldRow label="Sampler">
           <Select
             value={params.sampler}

@@ -20,7 +20,7 @@ import { TitleBar, type View } from "./components/TitleBar";
 import { Toasts, type Toast } from "./components/Toasts";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { imageMenuItems } from "./components/imageMenu";
-import { ANIMA_PRESETS, createProject, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
+import { createProject, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { isAnimaWorkflow } from "./lib/comfy/workflow";
 import { generateSimulated, generateWithComfy, type StoredImage } from "./lib/generation";
@@ -147,34 +147,25 @@ export function App() {
     setProjects((list) => list.map((p) => (p.id === id ? update(p) : p)));
   }, []);
 
-  // Pick defaults for projects without a model once ComfyUI lists them
+  // Pick defaults for projects without a model once ComfyUI lists them, and auto-detect Anima models
   useEffect(() => {
     const opts = comfy.state.options;
     if (!opts) return;
     setProjects((list) =>
       list.map((p) => {
-        if (isAnimaWorkflow(p.params.workflow) || (!p.params.model && opts.checkpoints.length === 0 && opts.diffusionModels.length > 0)) {
-          const switchingToAnima = !isAnimaWorkflow(p.params.workflow);
-          const next: Partial<GenerationParams> = switchingToAnima
-            ? {
-                workflow: "anima",
-                sampler: ANIMA_PRESETS[0].sampler,
-                scheduler: ANIMA_PRESETS[0].scheduler,
-                steps: ANIMA_PRESETS[0].steps,
-                cfg: ANIMA_PRESETS[0].cfg,
-              }
-            : {};
-          if (!p.params.model && opts.diffusionModels[0]) next.model = opts.diffusionModels[0];
-          if (!p.params.textEncoder && opts.textEncoders[0]) {
-            next.textEncoder = opts.textEncoders.find((n) => /qwen/i.test(n)) ?? opts.textEncoders[0];
-          }
-          if (!p.params.vae && opts.vaes[0]) {
-            next.vae = opts.vaes.find((n) => /qwen/i.test(n)) ?? opts.vaes[0];
-          }
-          return Object.keys(next).length > 0 ? { ...p, params: { ...p.params, ...next } } : p;
+        if (
+          !isAnimaWorkflow(p.params.workflow) &&
+          p.params.model &&
+          !opts.checkpoints.includes(p.params.model) &&
+          opts.diffusionModels.includes(p.params.model)
+        ) {
+          return { ...p, params: { ...p.params, workflow: "anima" } };
         }
-        if (!p.params.model && opts.checkpoints[0]) {
-          return { ...p, params: { ...p.params, model: opts.checkpoints[0] } };
+        if (!p.params.model) {
+          if (opts.checkpoints[0]) return { ...p, params: { ...p.params, model: opts.checkpoints[0] } };
+          if (opts.diffusionModels[0]) {
+            return { ...p, params: { ...p.params, workflow: "anima", model: opts.diffusionModels[0] } };
+          }
         }
         return p;
       }),
@@ -198,7 +189,12 @@ export function App() {
     if (use === "model" || use === "vae") {
       updateParams(
         use === "model"
-          ? { model: name, ...(isAnimaWorkflow(active.params.workflow) ? { workflow: "auto" } : {}) }
+          ? {
+              model: name,
+              ...(isAnimaWorkflow(active.params.workflow)
+                ? { workflow: "auto", textEncoder: "", vae: "" }
+                : {}),
+            }
           : { vae: name },
       );
       if (!listed(use === "model" ? opts?.checkpoints : opts?.vaes)) {
@@ -208,32 +204,20 @@ export function App() {
       return;
     }
     if (use === "animaModel") {
+      const wasAnima = isAnimaWorkflow(active.params.workflow);
       const textEncoder =
-        active.params.textEncoder ||
-        (opts?.textEncoders.find((n) => /qwen/i.test(n)) ?? opts?.textEncoders[0] ?? lists.textEncoders[0]?.value ?? "");
+        wasAnima || (active.params.textEncoder && lists.animaTextEncoders.some((o) => o.value === active.params.textEncoder))
+          ? active.params.textEncoder
+          : "";
       const vae =
-        active.params.vae && !/sdxl|vae-ft-mse/i.test(active.params.vae)
+        wasAnima || (active.params.vae && lists.animaVaes.some((o) => o.value === active.params.vae) && /qwen/i.test(active.params.vae))
           ? active.params.vae
-          : (opts?.vaes.find((n) => /qwen/i.test(n)) ?? opts?.vaes[0] ?? lists.animaVaes[0]?.value ?? "");
-      const isDefaultSd =
-        !isAnimaWorkflow(active.params.workflow) &&
-        active.params.sampler === "euler_ancestral" &&
-        active.params.scheduler === "normal" &&
-        active.params.steps === 20 &&
-        active.params.cfg === 5;
+          : "";
       updateParams({
         workflow: "anima",
         model: name,
         textEncoder,
         vae,
-        ...(isDefaultSd
-          ? {
-              sampler: ANIMA_PRESETS[0].sampler,
-              scheduler: ANIMA_PRESETS[0].scheduler,
-              steps: ANIMA_PRESETS[0].steps,
-              cfg: ANIMA_PRESETS[0].cfg,
-            }
-          : {}),
       });
       if (!listed(opts?.diffusionModels)) {
         notify("warning", "ComfyUI does not list this file yet. Reload the model lists or restart the backend.");
@@ -242,7 +226,7 @@ export function App() {
       return;
     }
     if (use === "textEncoder") {
-      updateParams({ workflow: "anima", textEncoder: name });
+      updateParams({ textEncoder: name });
       if (!listed(opts?.textEncoders)) {
         notify("warning", "ComfyUI does not list this file yet. Reload the model lists or restart the backend.");
       }
@@ -265,12 +249,6 @@ export function App() {
     else if (opts?.diffusionModels[0]) {
       project.params.workflow = "anima";
       project.params.model = opts.diffusionModels[0];
-      project.params.textEncoder = opts.textEncoders.find((n) => /qwen/i.test(n)) ?? opts.textEncoders[0] ?? "";
-      project.params.vae = opts.vaes.find((n) => /qwen/i.test(n)) ?? opts.vaes[0] ?? "";
-      project.params.sampler = ANIMA_PRESETS[0].sampler;
-      project.params.scheduler = ANIMA_PRESETS[0].scheduler;
-      project.params.steps = ANIMA_PRESETS[0].steps;
-      project.params.cfg = ANIMA_PRESETS[0].cfg;
     }
     setProjects((list) => [...list, project]);
     setActiveId(project.id);

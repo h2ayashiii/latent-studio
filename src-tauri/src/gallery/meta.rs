@@ -217,25 +217,23 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
         }
         node = linked(nodes, ni.get("model"));
     }
-    if is_unet_loader {
-        for id in &ids {
-            let Some(n) = nodes.get(*id) else { continue };
-            if n.get("class_type").and_then(|c| c.as_str()) != Some("CLIPLoader") {
-                continue;
-            }
-            let Some(ni) = n.get("inputs").and_then(|i| i.as_object()) else { continue };
-            let te_type = ni.get("type").and_then(|v| v.as_str());
-            if te_type.is_none() || te_type == Some("stable_diffusion") {
-                out.insert("workflow".into(), "anima".into());
-                if let Some(clip_name) = ni.get("clip_name").and_then(|v| v.as_str()) {
-                    out.insert("textEncoder".into(), clip_name.into());
-                }
-                if let Some(device) = ni.get("device").and_then(|v| v.as_str()) {
-                    out.insert("clipDevice".into(), device.into());
-                }
-                break;
-            }
+    for id in &ids {
+        let Some(n) = nodes.get(*id) else { continue };
+        if n.get("class_type").and_then(|c| c.as_str()) != Some("CLIPLoader") {
+            continue;
         }
+        let Some(ni) = n.get("inputs").and_then(|i| i.as_object()) else { continue };
+        let te_type = ni.get("type").and_then(|v| v.as_str());
+        if is_unet_loader && (te_type.is_none() || te_type == Some("stable_diffusion")) {
+            out.insert("workflow".into(), "anima".into());
+        }
+        if let Some(clip_name) = ni.get("clip_name").and_then(|v| v.as_str()) {
+            out.insert("textEncoder".into(), clip_name.into());
+        }
+        if let Some(device) = ni.get("device").and_then(|v| v.as_str()) {
+            out.insert("clipDevice".into(), device.into());
+        }
+        break;
     }
     // External VAE (used by Anima or when overriding checkpoint VAE)
     for id in &ids {
