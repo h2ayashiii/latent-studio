@@ -191,13 +191,13 @@ export function paramsFromGraph(found: Record<string, unknown>): Partial<Generat
   for (const key of ["prompt", "negativePrompt", "model"] as const) {
     if (typeof found[key] === "string") out[key] = found[key];
   }
-  for (const key of ["steps", "cfg", "seed", "denoise", "width", "height"] as const) {
-    if (typeof found[key] === "number" && Number.isFinite(found[key])) out[key] = found[key];
+  for (const key of ["steps", "cfg", "seed", "denoise", "width", "height", "clipSkip"] as const) {
+    const raw = found[key];
+    const num = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
+    if (Number.isFinite(num)) out[key] = num;
   }
-  if (typeof found.sampler === "string" && SAMPLERS.some((s) => s.value === found.sampler)) out.sampler = found.sampler;
-  if (typeof found.scheduler === "string" && SCHEDULERS.some((s) => s.value === found.scheduler)) {
-    out.scheduler = found.scheduler;
-  }
+  if (typeof found.sampler === "string" && found.sampler.trim() !== "") out.sampler = found.sampler;
+  if (typeof found.scheduler === "string" && found.scheduler.trim() !== "") out.scheduler = found.scheduler;
   return out as Partial<GenerationParams>;
 }
 

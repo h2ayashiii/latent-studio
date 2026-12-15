@@ -582,6 +582,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
         setSelected(new Set(range));
         setFocusId(next.id);
         scrollIndexIntoView(nextIdx);
+        actions.onFocusMove?.(next);
         viewRef.current?.focus({ preventScroll: true });
         return;
       }
@@ -590,6 +591,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
     setFocusId(next.id);
     anchor.current = next.id;
     scrollIndexIntoView(nextIdx);
+    actions.onFocusMove?.(next);
     viewRef.current?.focus({ preventScroll: true });
   };
 

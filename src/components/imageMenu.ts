@@ -7,8 +7,8 @@ type Notify = (kind: "info" | "warning" | "error", message: string) => void;
 
 export interface ImageMenuActions {
   notify: Notify;
-  onOpen?: (item: GalleryItem) => void;
   onUseParameters?: (item: GalleryItem) => void;
+  onSendToTextToImage?: (item: GalleryItem) => void;
   onSendToImageToImage?: (item: GalleryItem) => void;
   /** Favorite, rename and delete act on these (the selection), or on the item when not given */
   selection?: GalleryItem[];
@@ -24,23 +24,30 @@ function copyText(text: string, notify: Notify) {
   );
 }
 
-/** The right-click menu of an image: the actions of the image details, and saving or copying the image */
+/** The right-click menu of an image: parameter actions, file/image actions, and delete */
 export function imageMenuItems(item: GalleryItem, actions: ImageMenuActions): ContextMenuItem[] {
   const { notify } = actions;
   const group = actions.selection && actions.selection.length > 1 ? actions.selection : [item];
   const saved = group.filter((i) => i.path);
   const count = group.length > 1 ? ` (${group.length} images)` : "";
+  const sendToT2I = actions.onSendToTextToImage ?? actions.onUseParameters;
   const items: (ContextMenuItem | null | false | undefined)[] = [
-    actions.onOpen && { label: "View", onSelect: () => actions.onOpen!(item) },
-    actions.onUseParameters && {
-      label: "Use parameters",
+    sendToT2I && {
+      label: "Send to Text to Image",
       disabled: !item.hasParams && !item.params && !item.recalled,
-      onSelect: () => actions.onUseParameters!(item),
+      onSelect: () => sendToT2I(item),
     },
     actions.onSendToImageToImage && {
       label: "Send to Image to Image",
       onSelect: () => actions.onSendToImageToImage!(item),
     },
+    { label: "Copy positive prompt", disabled: !item.prompt, onSelect: () => copyText(item.prompt, notify) },
+    {
+      label: "Copy negative prompt",
+      disabled: !item.negativePrompt,
+      onSelect: () => copyText(item.negativePrompt, notify),
+    },
+    { label: "Copy seed", disabled: item.seed === null, onSelect: () => copyText(String(item.seed), notify) },
     "separator",
     {
       label: "Save image as...",
@@ -58,17 +65,14 @@ export function imageMenuItems(item: GalleryItem, actions: ImageMenuActions): Co
           (e) => notify("error", `Could not copy the image: ${String(e)}`),
         ),
     },
-    { label: "Copy prompt", disabled: !item.prompt, onSelect: () => copyText(item.prompt, notify) },
-    { label: "Copy seed", disabled: item.seed === null, onSelect: () => copyText(String(item.seed), notify) },
-    "separator",
+    actions.onRename &&
+      saved.length > 0 && { label: `Rename with the file name format${count}`, onSelect: () => actions.onRename!(saved) },
+    item.file ? { label: "Show in folder", onSelect: () => revealImage(item) } : null,
     actions.onFavorite &&
       saved.length > 0 && {
         label: (saved.every((i) => i.favorite) ? "Remove from favorites" : "Add to favorites") + count,
         onSelect: () => actions.onFavorite!(saved, !saved.every((i) => i.favorite)),
       },
-    item.file ? { label: "Show in folder", onSelect: () => revealImage(item) } : null,
-    actions.onRename &&
-      saved.length > 0 && { label: `Rename with the file name format${count}`, onSelect: () => actions.onRename!(saved) },
     actions.onDelete && "separator",
     actions.onDelete && {
       label: (saved.length > 0 ? "Move to the recycle bin" : "Remove") + count,

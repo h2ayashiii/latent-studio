@@ -11,6 +11,7 @@
   min-height: 0;
   display: grid;
   grid-template-columns: 30px 380px minmax(400px, 0.9fr) minmax(380px, 1fr) 200px;
+  grid-template-rows: minmax(0, 1fr) auto;
   gap: 8px;
   padding: 4px 8px 8px 4px;
 }
@@ -34,13 +35,24 @@
   pointer-events: none;
 }
 
+.project-tabs {
+  grid-column: 1;
+  grid-row: 1 / -1;
+}
+
 /* Config and Prompt: one drop area for images whose parameters are used, on the workspace's columns */
 .params-area {
-  grid-column: span 2;
+  grid-column: 2 / span 2;
+  grid-row: 1;
   display: grid;
   grid-template-columns: subgrid;
   min-height: 0;
   position: relative;
+}
+
+.generate-panel {
+  grid-column: 2 / span 2;
+  grid-row: 2;
 }
 
 /* An image opened from the gallery, over the app */
@@ -61,13 +73,12 @@
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
 }
 
-.output-column {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
+.output-panel {
+  grid-column: 4;
+  grid-row: 1 / -1;
 }
 
-.output-panel {
-  flex: 1;
+.gallery-panel {
+  grid-column: 5;
+  grid-row: 1 / -1;
 }

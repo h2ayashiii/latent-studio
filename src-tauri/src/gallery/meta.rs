@@ -114,9 +114,25 @@ fn conditioning_text(graph: &serde_json::Map<String, serde_json::Value>, link: O
     None
 }
 
+/// Follows a scalar value or a link to a node that provides a scalar (seed, value, etc.)
+fn follow_scalar(graph: &serde_json::Map<String, serde_json::Value>, value: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+    let mut current = value?;
+    for _ in 0..8 {
+        if current.is_number() || current.is_string() {
+            return Some(current.clone());
+        }
+        let node = linked(graph, Some(current))?;
+        let inputs = node.get("inputs")?.as_object()?;
+        current = ["noise_seed", "seed", "value", "int", "number"]
+            .iter()
+            .find_map(|k| inputs.get(*k))?;
+    }
+    None
+}
+
 /// Generation settings from a ComfyUI graph (API format): the first sampler and what feeds it.
 /// Keys match the app's parameters (prompt, negativePrompt, steps, cfg, seed, sampler, scheduler,
-/// denoise, model, width, height); only what the graph states is set.
+/// denoise, model, width, height, clipSkip); only what the graph states is set.
 pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
     let nodes = graph.as_object()?;
     let mut ids: Vec<&String> = nodes.keys().collect();
@@ -124,30 +140,65 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
     ids.sort_by_key(|k| (k.parse::<u64>().unwrap_or(u64::MAX), (*k).clone()));
     let sampler = ids.iter().map(|k| &nodes[*k]).find(|n| {
         let class = n.get("class_type").and_then(|c| c.as_str()).unwrap_or("");
-        class == "KSampler" || class == "KSamplerAdvanced"
+        matches!(class, "KSampler" | "KSamplerAdvanced" | "SamplerCustom" | "SamplerCustomAdvanced")
     })?;
     let inputs = sampler.get("inputs")?.as_object()?;
     let mut out = serde_json::Map::new();
     let mut copy = |from: &str, to: &str| {
-        if let Some(v) = inputs.get(from).filter(|v| v.is_number() || v.is_string()) {
-            out.insert(to.into(), v.clone());
+        if let Some(v) = follow_scalar(nodes, inputs.get(from)) {
+            out.insert(to.into(), v);
         }
     };
-    copy("seed", "seed");
-    copy("noise_seed", "seed");
     copy("steps", "steps");
     copy("cfg", "cfg");
     copy("sampler_name", "sampler");
     copy("scheduler", "scheduler");
     copy("denoise", "denoise");
-    if let Some(text) = conditioning_text(nodes, inputs.get("positive")) {
+    if let Some(seed) = follow_scalar(nodes, inputs.get("seed")).or_else(|| follow_scalar(nodes, inputs.get("noise_seed"))) {
+        out.insert("seed".into(), seed);
+    } else if let Some(seed) = linked(nodes, inputs.get("noise"))
+        .and_then(|n| n.get("inputs")?.as_object())
+        .and_then(|ni| follow_scalar(nodes, ni.get("noise_seed")).or_else(|| follow_scalar(nodes, ni.get("seed"))))
+    {
+        out.insert("seed".into(), seed);
+    }
+
+    if !out.contains_key("sampler") {
+        if let Some(name) = linked(nodes, inputs.get("sampler"))
+            .and_then(|n| n.get("inputs")?.get("sampler_name"))
+            .filter(|v| v.is_string())
+        {
+            out.insert("sampler".into(), name.clone());
+        }
+    }
+    if let Some(sigmas) = linked(nodes, inputs.get("sigmas")).and_then(|n| n.get("inputs")?.as_object()) {
+        for (from, to) in [("scheduler", "scheduler"), ("steps", "steps"), ("denoise", "denoise")] {
+            if !out.contains_key(to) {
+                if let Some(v) = follow_scalar(nodes, sigmas.get(from)) {
+                    out.insert(to.into(), v);
+                }
+            }
+        }
+    }
+
+    let guider = linked(nodes, inputs.get("guider")).and_then(|n| n.get("inputs")?.as_object());
+    if !out.contains_key("cfg") {
+        if let Some(cfg) = guider.and_then(|g| follow_scalar(nodes, g.get("cfg"))) {
+            out.insert("cfg".into(), cfg);
+        }
+    }
+
+    let pos_link = inputs.get("positive").or_else(|| guider.and_then(|g| g.get("positive").or_else(|| g.get("conditioning"))));
+    let neg_link = inputs.get("negative").or_else(|| guider.and_then(|g| g.get("negative")));
+    if let Some(text) = conditioning_text(nodes, pos_link) {
         out.insert("prompt".into(), text.into());
     }
-    if let Some(text) = conditioning_text(nodes, inputs.get("negative")) {
+    if let Some(text) = conditioning_text(nodes, neg_link) {
         out.insert("negativePrompt".into(), text.into());
     }
     // Model: follow the model input through LoRA loaders and patches to the loader
-    let mut node = linked(nodes, inputs.get("model"));
+    let model_link = inputs.get("model").or_else(|| guider.and_then(|g| g.get("model")));
+    let mut node = linked(nodes, model_link);
     for _ in 0..32 {
         let Some(n) = node else { break };
         let Some(ni) = n.get("inputs").and_then(|i| i.as_object()) else { break };
@@ -157,11 +208,23 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
         }
         node = linked(nodes, ni.get("model"));
     }
+    // CLIP Skip: CLIPSetLastLayer uses negative stop_at_clip_layer (e.g. -2 -> clipSkip 2)
+    for id in &ids {
+        if let Some(n) = nodes.get(*id) {
+            if n.get("class_type").and_then(|c| c.as_str()) == Some("CLIPSetLastLayer") {
+                if let Some(stop) = n.get("inputs").and_then(|i| i.get("stop_at_clip_layer")).and_then(|v| v.as_i64()) {
+                    let clip_skip = stop.saturating_neg().max(1);
+                    out.insert("clipSkip".into(), serde_json::Value::from(clip_skip));
+                    break;
+                }
+            }
+        }
+    }
     // Size: the empty latent the sampler starts from
     if let Some(latent) = linked(nodes, inputs.get("latent_image")).and_then(|n| n.get("inputs")) {
         for key in ["width", "height"] {
-            if let Some(v) = latent.get(key).filter(|v| v.is_number()) {
-                out.insert(key.into(), v.clone());
+            if let Some(v) = follow_scalar(nodes, latent.get(key)) {
+                out.insert(key.into(), v);
             }
         }
     }
@@ -520,6 +583,40 @@ pub mod tests {
         assert_eq!(p["prompt"], "a cat");
         assert_eq!(p["negativePrompt"], "blurry");
         assert!(graph_params(&serde_json::json!({"1": {"class_type": "SaveImage"}})).is_none());
+    }
+
+    #[test]
+    fn reads_settings_from_sampler_custom_advanced_and_linked_seed() {
+        let graph: serde_json::Value = serde_json::from_str(
+            r#"{
+              "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "flux.safetensors"}},
+              "2": {"class_type": "CLIPSetLastLayer", "inputs": {"stop_at_clip_layer": -2}},
+              "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "sunrise", "clip": ["2", 0]}},
+              "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "dark", "clip": ["2", 0]}},
+              "5": {"class_type": "PrimitiveNode", "inputs": {"value": 987654321}},
+              "6": {"class_type": "RandomNoise", "inputs": {"noise_seed": ["5", 0]}},
+              "7": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "dpmpp_2m_sde_gpu"}},
+              "8": {"class_type": "BasicScheduler", "inputs": {"scheduler": "beta", "steps": 30, "denoise": 0.85}},
+              "9": {"class_type": "CFGGuider", "inputs": {"cfg": 4.5, "model": ["1", 0], "positive": ["3", 0], "negative": ["4", 0]}},
+              "10": {"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1024}},
+              "11": {"class_type": "SamplerCustomAdvanced", "inputs": {
+                "noise": ["6", 0], "guider": ["9", 0], "sampler": ["7", 0], "sigmas": ["8", 0], "latent_image": ["10", 0]
+              }}
+            }"#,
+        )
+        .unwrap();
+        let p = graph_params(&graph).unwrap();
+        assert_eq!(p["seed"], 987654321);
+        assert_eq!(p["steps"], 30);
+        assert_eq!(p["cfg"], 4.5);
+        assert_eq!(p["denoise"], 0.85);
+        assert_eq!(p["sampler"], "dpmpp_2m_sde_gpu");
+        assert_eq!(p["scheduler"], "beta");
+        assert_eq!(p["model"], "flux.safetensors");
+        assert_eq!(p["clipSkip"], 2);
+        assert_eq!((p["width"].as_u64(), p["height"].as_u64()), (Some(1024), Some(1024)));
+        assert_eq!(p["prompt"], "sunrise");
+        assert_eq!(p["negativePrompt"], "dark");
     }
 
     /// TIFF bytes (little endian) with IFD0 tags and an Exif IFD holding a UserComment

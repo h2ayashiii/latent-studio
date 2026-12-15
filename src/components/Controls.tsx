@@ -225,7 +225,7 @@ export function Menu({
   align = "left",
 }: {
   trigger: (open: () => void) => ReactNode;
-  items: { label: string; hint?: string; onSelect: () => void; disabled?: boolean }[];
+  items: { label: string; hint?: string; onSelect: () => void; onRemove?: () => void; divider?: boolean; disabled?: boolean }[];
   align?: "left" | "right";
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -251,20 +251,38 @@ export function Menu({
       {isOpen && (
         <div className={`menu ${align}`} role="menu">
           {items.map((item) => (
-            <button
-              key={item.label}
-              type="button"
-              role="menuitem"
-              className="menu-item"
-              disabled={item.disabled}
-              onClick={() => {
-                setIsOpen(false);
-                item.onSelect();
-              }}
-            >
-              <span>{item.label}</span>
-              {item.hint && <span className="menu-hint">{item.hint}</span>}
-            </button>
+            <div key={`${item.label}-${item.hint ?? ""}`}>
+              {item.divider && <div className="menu-separator" />}
+              <div className="menu-item-row">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  disabled={item.disabled}
+                  onClick={() => {
+                    setIsOpen(false);
+                    item.onSelect();
+                  }}
+                >
+                  <span>{item.label}</span>
+                  {item.hint && <span className="menu-hint">{item.hint}</span>}
+                </button>
+                {item.onRemove && (
+                  <button
+                    type="button"
+                    className="menu-item-remove"
+                    title="Remove"
+                    aria-label={`Remove ${item.label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      item.onRemove!();
+                    }}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
           ))}
         </div>
       )}

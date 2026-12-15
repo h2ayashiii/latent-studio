@@ -8,10 +8,12 @@ import {
   loadImagesSort,
   loadModelsFilter,
   loadModelsSort,
+  loadUserSizePresets,
   saveImagesFilter,
   saveImagesSort,
   saveModelsFilter,
   saveModelsSort,
+  saveUserSizePresets,
 } from "../browserPrefs";
 
 function createMemoryStorage() {
@@ -37,6 +39,7 @@ describe("browserPrefs", () => {
     expect(loadImagesSort()).toBe(DEFAULT_IMAGES_SORT);
     expect(loadModelsFilter()).toBe(DEFAULT_MODELS_FILTER);
     expect(loadModelsSort()).toBe(DEFAULT_MODELS_SORT);
+    expect(loadUserSizePresets()).toEqual([]);
   });
 
   it("persists and loads Images and Models filter and sort preferences", () => {
@@ -57,5 +60,26 @@ describe("browserPrefs", () => {
 
     expect(loadImagesSort()).toBe(DEFAULT_IMAGES_SORT);
     expect(loadModelsSort()).toBe(DEFAULT_MODELS_SORT);
+  });
+
+  it("persists and validates user size presets", () => {
+    saveUserSizePresets([
+      { width: 960, height: 1280 },
+      { width: 1280, height: 720 },
+    ]);
+    expect(loadUserSizePresets()).toEqual([
+      { width: 960, height: 1280 },
+      { width: 1280, height: 720 },
+    ]);
+
+    localStorage.setItem(
+      "latent-studio.sizePresets",
+      JSON.stringify([
+        { width: 960, height: 1280 },
+        { width: 960, height: 1280 },
+        { width: 10, height: 10 },
+      ]),
+    );
+    expect(loadUserSizePresets()).toEqual([{ width: 960, height: 1280 }]);
   });
 });

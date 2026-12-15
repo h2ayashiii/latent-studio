@@ -80,3 +80,38 @@ export function loadModelsSort(): ModelSort {
 export function saveModelsSort(sort: ModelSort): void {
   writeStorage(MODELS_SORT_KEY, sort);
 }
+
+export interface UserSizePreset {
+  width: number;
+  height: number;
+}
+
+const USER_SIZE_PRESETS_KEY = "latent-studio.sizePresets";
+
+export function loadUserSizePresets(): UserSizePreset[] {
+  const raw = readStorage(USER_SIZE_PRESETS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: UserSizePreset[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const width = Number((item as { width?: unknown }).width);
+      const height = Number((item as { height?: unknown }).height);
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width < 64 || height < 64) continue;
+      const key = `${width}x${height}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ width, height });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveUserSizePresets(presets: UserSizePreset[]): void {
+  writeStorage(USER_SIZE_PRESETS_KEY, JSON.stringify(presets));
+}

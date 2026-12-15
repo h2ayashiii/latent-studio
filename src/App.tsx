@@ -201,6 +201,21 @@ export function App() {
     });
   };
 
+  const reorderProjects = useCallback((fromId: string, toId: string, position: "before" | "after") => {
+    if (fromId === toId) return;
+    setProjects((list) => {
+      const fromIndex = list.findIndex((p) => p.id === fromId);
+      const toIndex = list.findIndex((p) => p.id === toId);
+      if (fromIndex < 0 || toIndex < 0) return list;
+      const next = [...list];
+      const [moved] = next.splice(fromIndex, 1);
+      const adjustedTarget = next.findIndex((p) => p.id === toId);
+      const insertAt = position === "before" ? adjustedTarget : adjustedTarget + 1;
+      next.splice(insertAt, 0, moved);
+      return next;
+    });
+  }, []);
+
   /** Connected to the app's own ComfyUI, whose output folder is the gallery */
   const backendStatus = backend.info?.status;
   const ownComfy =
@@ -350,6 +365,40 @@ export function App() {
     })();
   };
 
+  const sendToTextToImage = (item: GalleryItem) => {
+    void (async () => {
+      const full = item.path && !item.detailsLoaded && item.hasParams ? await gallery.loadDetails(item) : item;
+      if (!full.params && !full.recalled) {
+        notify("warning", "This image has no parameters that the app can read");
+        return;
+      }
+      const target = active.kind === "textToImage" ? active : projects.find((p) => p.kind === "textToImage");
+      if (target) {
+        updateProject(target.id, (p) => {
+          if (full.params) {
+            return {
+              ...p,
+              params: { ...full.params, inputImage: null, denoise: 1, randomizeSeed: false },
+            };
+          }
+          const { denoise: _, ...recalled } = full.recalled!;
+          return {
+            ...p,
+            params: { ...p.params, ...recalled, randomizeSeed: false },
+          };
+        });
+        setActiveId(target.id);
+      } else {
+        const nextParams = full.params
+          ? { ...full.params, inputImage: null, denoise: 1, randomizeSeed: false }
+          : { ...active.params, ...full.recalled, inputImage: null, denoise: 1, randomizeSeed: false };
+        addProject("textToImage", nextParams);
+      }
+      setView("generate");
+      if (full.recalled) notify("info", "Applied the parameters the image states. Other settings were kept.");
+    })();
+  };
+
   const sendToImageToImage = (item: GalleryItem) => {
     void (async () => {
       const target = projects.find((p) => p.kind === "imageToImage");
@@ -492,9 +541,12 @@ export function App() {
       y: e.clientY,
       items: imageMenuItems(item, {
         notify,
-        onOpen: inGallery ? setViewing : undefined,
-        onUseParameters: useParameters,
+        onSendToTextToImage: sendToTextToImage,
         onSendToImageToImage: sendToImageToImage,
+        onFavorite: gallery.available
+          ? (items, favorite) => void gallery.setFavorite(items, favorite).catch((err) => notify("error", String(err)))
+          : undefined,
+        onRename: gallery.available ? (items) => void renameImages(items) : undefined,
         onDelete: inGallery ? deleteImages : undefined,
       }),
     });
@@ -523,8 +575,6 @@ export function App() {
         onOpenSettings={() => setShowSettings(true)}
         onOpenConnection={() => setShowConnection(true)}
         onConnectToggle={() => (connected ? comfy.disconnect() : void comfy.connect(comfy.state.url))}
-        onRefreshModels={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
-        onOpenQueue={() => setShowQueue(true)}
         onOpenHelp={() => setShowHelp(true)}
       />
       {view === "models" && (
@@ -543,7 +593,9 @@ export function App() {
           <ImageBrowser
             gallery={gallery}
             onOpen={setViewing}
+            onFocusMove={(item) => setViewing((current) => (current ? item : null))}
             onUseParameters={useParameters}
+            onSendToTextToImage={sendToTextToImage}
             onSendToImageToImage={sendToImageToImage}
             onDelete={deleteImages}
             onRename={(items) => void renameImages(items)}
@@ -559,6 +611,7 @@ export function App() {
           onSelect={setActiveId}
           onClose={closeProject}
           onAdd={(kind) => addProject(kind)}
+          onReorder={reorderProjects}
         />
         <div className="params-area" {...paramsDropProps}>
           <ConfigPanel
@@ -573,43 +626,47 @@ export function App() {
           </Panel>
           {dropOver && <div className="file-drop-hint">Drop an image to use its parameters in this project</div>}
         </div>
-        <div className="output-column">
-          <Panel title="Image Output" className="output-panel">
-            <ImageOutput
-              outputs={active.outputs}
-              selectedId={active.selectedOutputId}
-              onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
-              progress={activeProgress}
-              previewUrl={activeProgress ? previewUrl : null}
-              onImageMenu={(image, e) =>
-                openImageMenu(
-                  gallery.items.find((i) => image.galleryPath && i.path === image.galleryPath) ?? itemFromGenerated(image),
-                  e,
-                  false,
-                )
-              }
-            />
-          </Panel>
-          <Panel title="Generate" className="generate-panel">
-            <GenerateBar
-              progress={progress}
-              onGenerate={() => void generate()}
-              onGenerateAllSteps={active.params.modules.length > 0 ? () => void generate({ allSteps: true }) : undefined}
-              allStepsTitle={
-                active.params.modules.length === 0
-                  ? "Generate with every step on: add steps under Config > Steps first"
-                  : `Generate once with every step on (${active.params.modules
-                      .map((m) => STEP_MODULE_LABELS[m.type])
-                      .join(", ")})${active.outputs.length ? ", with the seed of the image shown" : ""}. The settings are not changed.`
-              }
-              onCancel={() => abortRef.current?.abort()}
-            />
-          </Panel>
-        </div>
+        <Panel title="Generate" className="generate-panel">
+          <GenerateBar
+            progress={progress}
+            batchSize={active.params.batchSize}
+            batches={active.params.batches}
+            onBatchSizeChange={(batchSize) => updateParams({ batchSize })}
+            onBatchesChange={(batches) => updateParams({ batches })}
+            onGenerate={() => void generate()}
+            onGenerateAllSteps={active.params.modules.length > 0 ? () => void generate({ allSteps: true }) : undefined}
+            allStepsTitle={
+              active.params.modules.length === 0
+                ? "Generate with every step on: add steps under Config > Steps first"
+                : `Generate once with every step on (${active.params.modules
+                    .map((m) => STEP_MODULE_LABELS[m.type])
+                    .join(", ")})${active.outputs.length ? ", with the seed of the image shown" : ""}. The settings are not changed.`
+            }
+            onOpenQueue={() => setShowQueue(true)}
+            onCancel={() => abortRef.current?.abort()}
+          />
+        </Panel>
+        <Panel title="Image Output" className="output-panel">
+          <ImageOutput
+            outputs={active.outputs}
+            selectedId={active.selectedOutputId}
+            onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
+            progress={activeProgress}
+            previewUrl={activeProgress ? previewUrl : null}
+            onImageMenu={(image, e) =>
+              openImageMenu(
+                gallery.items.find((i) => image.galleryPath && i.path === image.galleryPath) ?? itemFromGenerated(image),
+                e,
+                false,
+              )
+            }
+          />
+        </Panel>
         <Panel title="Gallery" className="gallery-panel">
           <Gallery
             items={outputItems}
             onOpen={setViewing}
+            onFocusMove={(item) => setViewing((current) => (current ? item : null))}
             onUseParameters={useParameters}
             onSendToImageToImage={sendToImageToImage}
             onDelete={(item) => deleteImages([item])}

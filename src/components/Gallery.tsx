@@ -55,6 +55,7 @@ export function revealImage(item: GalleryItem) {
 interface Props {
   items: GalleryItem[];
   onOpen: (item: GalleryItem) => void;
+  onFocusMove?: (item: GalleryItem) => void;
   onUseParameters: (item: GalleryItem) => void;
   onSendToImageToImage: (item: GalleryItem) => void;
   onDelete: (item: GalleryItem) => void;
@@ -69,7 +70,7 @@ const SHOWN = 200;
 export const GALLERY_DRAG_TYPE = "application/x-latent-studio-gallery-item";
 
 /** Generated images, newest first (the output folder and unsaved images of this session) */
-export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, onDelete, onBrowse, onItemMenu }: Props) {
+export function Gallery({ items, onOpen, onFocusMove, onUseParameters, onSendToImageToImage, onDelete, onBrowse, onItemMenu }: Props) {
   const [query, setQuery] = useState("");
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -87,6 +88,7 @@ export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, 
         : Math.max(0, Math.min(visible.length - 1, currentIdx + delta));
     const next = visible[nextIdx];
     setFocusedId(next.id);
+    onFocusMove?.(next);
     const el = itemRefs.current.get(next.id);
     el?.focus({ preventScroll: true });
     el?.scrollIntoView({ block: "nearest" });
@@ -99,7 +101,6 @@ export function Gallery({ items, onOpen, onUseParameters, onSendToImageToImage, 
           <input placeholder="Search..." value={query} onChange={(e) => setQuery(e.target.value)} />
           <Icon name="search" size={14} />
         </div>
-        <IconButton icon="grid" title="Open the image browser" onClick={onBrowse} />
       </div>
       <div
         className="gallery-list"
