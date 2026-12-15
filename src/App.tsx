@@ -575,8 +575,6 @@ export function App() {
         onOpenSettings={() => setShowSettings(true)}
         onOpenConnection={() => setShowConnection(true)}
         onConnectToggle={() => (connected ? comfy.disconnect() : void comfy.connect(comfy.state.url))}
-        onRefreshModels={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
-        onOpenQueue={() => setShowQueue(true)}
         onOpenHelp={() => setShowHelp(true)}
       />
       {view === "models" && (
@@ -644,6 +642,7 @@ export function App() {
                     .map((m) => STEP_MODULE_LABELS[m.type])
                     .join(", ")})${active.outputs.length ? ", with the seed of the image shown" : ""}. The settings are not changed.`
             }
+            onOpenQueue={() => setShowQueue(true)}
             onCancel={() => abortRef.current?.abort()}
           />
         </Panel>

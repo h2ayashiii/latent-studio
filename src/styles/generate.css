@@ -10,7 +10,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 16px;
+  gap: 14px;
   flex-wrap: wrap;
 }
 
@@ -37,7 +37,7 @@
 
 .generate-batch-field .number-box {
   width: 68px;
-  height: 28px;
+  height: 30px;
 }
 
 .generate-batch-field .number-box input {
@@ -47,20 +47,19 @@
 
 .generate-batch-field .number-box.compact .number-box-buttons button {
   width: 20px;
-  height: 13px;
+  height: 14px;
 }
 
-.generate-bar-inner {
+.generate-bar-divider {
+  width: 1px;
+  height: 22px;
+  background: #3a3a3a;
+}
+
+.generate-bar-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 5px 18px;
-  border-radius: 8px;
-  background: #2b2b2b;
-}
-
-.generate-bar-inner .icon-button {
-  background: transparent;
+  gap: 8px;
 }
 
 .generate-button {

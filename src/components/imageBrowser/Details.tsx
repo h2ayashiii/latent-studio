@@ -108,26 +108,40 @@ export function Details({
             type="button"
             className="primary-button"
             disabled={!item.hasParams && !item.params && !item.recalled}
-            onClick={() => props.onUseParameters(item)}
+            onClick={() => (props.onSendToTextToImage ?? props.onUseParameters)(item)}
           >
-            Use parameters
+            Send to Text to Image
           </button>
           <button type="button" className="secondary-button" onClick={() => props.onSendToImageToImage(item)}>
             Send to Image to Image
           </button>
-          <button type="button" className="secondary-button" onClick={() => props.onOpen(item)}>
-            View
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!item.prompt}
+            onClick={() => copy(item.prompt, props.notify)}
+          >
+            Copy positive prompt
           </button>
-          {item.path && (
-            <button
-              type="button"
-              className={`secondary-button ${item.favorite ? "active" : ""}`}
-              title={item.favorite ? "Remove from favorites" : "Add to favorites"}
-              onClick={() => onFavorite(!item.favorite)}
-            >
-              {item.favorite ? "★ Favorite" : "☆ Favorite"}
-            </button>
-          )}
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!item.negativePrompt}
+            onClick={() => copy(item.negativePrompt, props.notify)}
+          >
+            Copy negative prompt
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={item.seed === null}
+            onClick={() => copy(String(item.seed), props.notify)}
+          >
+            Copy seed
+          </button>
+        </div>
+        <div className="detail-actions-divider" />
+        <div className="model-actions">
           <button
             type="button"
             className="secondary-button"
@@ -152,21 +166,32 @@ export function Details({
           >
             Copy image
           </button>
+          {item.path && onRename && (
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={onRename}
+            >
+              Rename with the file name format
+            </button>
+          )}
           {item.file && (
             <button type="button" className="secondary-button" onClick={() => revealImage(item)}>
               Show in folder
             </button>
           )}
-          {item.path && onRename && (
+          {item.path && (
             <button
               type="button"
-              className="secondary-button"
-              title="Rename with the file name format"
-              onClick={onRename}
+              className={`secondary-button ${item.favorite ? "active" : ""}`}
+              onClick={() => onFavorite(!item.favorite)}
             >
-              Rename
+              {item.favorite ? "Remove from favorites" : "Add to favorites"}
             </button>
           )}
+        </div>
+        <div className="detail-actions-divider" />
+        <div className="model-actions">
           <button type="button" className="secondary-button danger" onClick={props.onDelete}>
             {item.path ? "Move to the recycle bin" : "Remove"}
           </button>

@@ -172,6 +172,12 @@
   border-top: 1px solid #333;
 }
 
+.detail-actions-divider {
+  height: 1px;
+  margin: 8px 0;
+  background: #333;
+}
+
 .image-grid-area {
   flex: 1;
   min-height: 0;

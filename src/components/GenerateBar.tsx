@@ -13,6 +13,7 @@ interface Props {
   onGenerateAllSteps?: () => void;
   /** The tooltip of the all-steps button */
   allStepsTitle: string;
+  onOpenQueue: () => void;
   onCancel: () => void;
 }
 
@@ -34,7 +35,8 @@ export function GenerateBar(props: Props) {
           <NumberBox compact value={props.batches} min={1} max={100} onChange={props.onBatchesChange} />
         </div>
       </div>
-      <div className="generate-bar-inner">
+      <span className="generate-bar-divider" aria-hidden="true" />
+      <div className="generate-bar-actions">
         {running ? (
           <button type="button" className="generate-button cancel" onClick={props.onCancel}>
             <Icon name="stop" size={14} />
@@ -51,6 +53,7 @@ export function GenerateBar(props: Props) {
           disabled={running || !props.onGenerateAllSteps}
           onClick={props.onGenerateAllSteps}
         />
+        <IconButton icon="list" title="Queue" onClick={props.onOpenQueue} />
       </div>
     </div>
   );

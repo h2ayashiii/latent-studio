@@ -16,8 +16,6 @@ interface Props {
   onViewChange: (view: View) => void;
   onOpenConnection: () => void;
   onConnectToggle: () => void;
-  onRefreshModels: () => void;
-  onOpenQueue: () => void;
   onOpenHelp: () => void;
 }
 
@@ -27,7 +25,6 @@ const VIEW_LABELS: Record<View, string> = { generate: "Generate", images: "Image
 
 export function TitleBar(props: Props) {
   const { comfy } = props;
-  const connected = comfy.status === "connected";
   return (
     <div className="title-bar">
       <div className="view-switch" role="tablist" aria-label="View">
@@ -54,22 +51,14 @@ export function TitleBar(props: Props) {
           />
         )}
         <ComfyControl comfy={comfy} onOpen={props.onOpenConnection} onToggle={props.onConnectToggle} />
-        <IconButton icon="list" title="Queue" onClick={props.onOpenQueue} />
         <IconButton icon="help" title="Help" onClick={props.onOpenHelp} />
-        <Menu
-          align="right"
-          trigger={(open) => <IconButton icon="more" title="Menu" onClick={open} />}
-          items={[
-            ...(props.backend
-              ? [
-                  { label: "Settings...", onSelect: props.onOpenSettings },
-                  { label: "Backend (install / uninstall)", onSelect: props.onOpenBackend },
-                ]
-              : []),
-            { label: "Connection settings", onSelect: props.onOpenConnection },
-            { label: "Reload model lists", onSelect: props.onRefreshModels, disabled: !connected },
-          ]}
-        />
+        {props.backend && (
+          <Menu
+            align="right"
+            trigger={(open) => <IconButton icon="more" title="Menu" onClick={open} />}
+            items={[{ label: "Settings...", onSelect: props.onOpenSettings }]}
+          />
+        )}
       </div>
     </div>
   );

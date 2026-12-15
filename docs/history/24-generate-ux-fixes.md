@@ -32,6 +32,15 @@
 9. **Gallery / Images 右クリックメニューの整理**
    - `src/components/imageMenu.ts`, `src/App.tsx`, `src/components/__tests__/imageMenu.test.ts`: `View` 項目を削除し、上段にパラメータ操作（`Send to Text to Image`・`Send to Image to Image`・`Copy positive prompt`・`Copy negative prompt`・`Copy seed`）、中段に画像/ファイル操作（`Save image as...`・`Copy image`・`Rename with the file name format`・`Show in folder`・お気に入り追加/解除）、下段に削除を配置した。生成タブの Gallery からもリネームとお気に入り操作を行えるようにした。
 
+10. **Images タブ詳細パネル下部ボタンの統一と Favorite の ★ 削除**
+   - `src/components/imageBrowser/Details.tsx`, `src/styles/browser.css`: 詳細パネル下部の機能ボタンを右クリックメニューと同じ構成・区切りに統一し、お気に入りボタンの `★` / `☆` 表記を削除した。
+
+11. **Queue ボタンの Generate 欄への移動と Generate 欄のデザイン整理**
+   - `src/components/TitleBar.tsx`, `src/components/GenerateBar.tsx`, `src/styles/generate.css`, `src/App.tsx`: タイトルバー右上の Queue ボタンを `Generate` 欄のステップボタン（ロケット）右隣へ移動し、二重の枠（`.generate-bar-inner`）を廃して Batch 設定・区切り線・Generate/Cancel・ステップ・Queue ボタンが同一レイヤーで揃うよう整理した。
+
+12. **タイトルバー右上三点リーダーメニューの重複削除**
+   - `src/components/TitleBar.tsx`: すでにタイトルバーや接続ダイアログ上に存在する `Backend (install / uninstall)`、`Connection settings`、`Reload model lists` を三点リーダーメニューから削除し、`Settings...` のみとした。
+
 ## 確認したこと
 
 - 変更したすべての TypeScript / CSS / Rust ファイルの構文および型の整合性をコード上で確認。
