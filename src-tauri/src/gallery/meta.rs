@@ -149,6 +149,11 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
             out.insert(to.into(), v);
         }
     };
+    copy("steps", "steps");
+    copy("cfg", "cfg");
+    copy("sampler_name", "sampler");
+    copy("scheduler", "scheduler");
+    copy("denoise", "denoise");
     if let Some(seed) = follow_scalar(nodes, inputs.get("seed")).or_else(|| follow_scalar(nodes, inputs.get("noise_seed"))) {
         out.insert("seed".into(), seed);
     } else if let Some(seed) = linked(nodes, inputs.get("noise"))
@@ -157,11 +162,6 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
     {
         out.insert("seed".into(), seed);
     }
-    copy("steps", "steps");
-    copy("cfg", "cfg");
-    copy("sampler_name", "sampler");
-    copy("scheduler", "scheduler");
-    copy("denoise", "denoise");
 
     if !out.contains_key("sampler") {
         if let Some(name) = linked(nodes, inputs.get("sampler"))
@@ -583,6 +583,40 @@ pub mod tests {
         assert_eq!(p["prompt"], "a cat");
         assert_eq!(p["negativePrompt"], "blurry");
         assert!(graph_params(&serde_json::json!({"1": {"class_type": "SaveImage"}})).is_none());
+    }
+
+    #[test]
+    fn reads_settings_from_sampler_custom_advanced_and_linked_seed() {
+        let graph: serde_json::Value = serde_json::from_str(
+            r#"{
+              "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "flux.safetensors"}},
+              "2": {"class_type": "CLIPSetLastLayer", "inputs": {"stop_at_clip_layer": -2}},
+              "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "sunrise", "clip": ["2", 0]}},
+              "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "dark", "clip": ["2", 0]}},
+              "5": {"class_type": "PrimitiveNode", "inputs": {"value": 987654321}},
+              "6": {"class_type": "RandomNoise", "inputs": {"noise_seed": ["5", 0]}},
+              "7": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "dpmpp_2m_sde_gpu"}},
+              "8": {"class_type": "BasicScheduler", "inputs": {"scheduler": "beta", "steps": 30, "denoise": 0.85}},
+              "9": {"class_type": "CFGGuider", "inputs": {"cfg": 4.5, "model": ["1", 0], "positive": ["3", 0], "negative": ["4", 0]}},
+              "10": {"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1024}},
+              "11": {"class_type": "SamplerCustomAdvanced", "inputs": {
+                "noise": ["6", 0], "guider": ["9", 0], "sampler": ["7", 0], "sigmas": ["8", 0], "latent_image": ["10", 0]
+              }}
+            }"#,
+        )
+        .unwrap();
+        let p = graph_params(&graph).unwrap();
+        assert_eq!(p["seed"], 987654321);
+        assert_eq!(p["steps"], 30);
+        assert_eq!(p["cfg"], 4.5);
+        assert_eq!(p["denoise"], 0.85);
+        assert_eq!(p["sampler"], "dpmpp_2m_sde_gpu");
+        assert_eq!(p["scheduler"], "beta");
+        assert_eq!(p["model"], "flux.safetensors");
+        assert_eq!(p["clipSkip"], 2);
+        assert_eq!((p["width"].as_u64(), p["height"].as_u64()), (Some(1024), Some(1024)));
+        assert_eq!(p["prompt"], "sunrise");
+        assert_eq!(p["negativePrompt"], "dark");
     }
 
     /// TIFF bytes (little endian) with IFD0 tags and an Exif IFD holding a UserComment
