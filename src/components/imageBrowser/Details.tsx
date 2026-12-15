@@ -1,4 +1,5 @@
 import { KIND_LABELS, SAMPLERS, SCHEDULERS, STEP_MODULE_LABELS } from "../../defaults";
+import { isAnimaWorkflow } from "../../lib/comfy/workflow";
 import type { GalleryItem, GallerySource } from "../../lib/gallery";
 import { copyImage, saveImageAs } from "../../lib/imageActions";
 import { formatSize } from "../../lib/models";
@@ -35,6 +36,7 @@ export function Details({
 }) {
   const p = item.params;
   const r = item.recalled;
+  const anima = isAnimaWorkflow(p?.workflow ?? r?.workflow);
   const steps = p?.modules.filter((m) => m.enabled).map((m) => {
     if (m.type === "hiresFix") return `HiresFix ×${m.hiresFix.scale} (${m.hiresFix.steps} steps, denoise ${m.hiresFix.denoise})`;
     if (m.type === "upscaler") return `Upscaler ${m.upscaler.model} ×${m.upscaler.scale}`;
@@ -44,8 +46,11 @@ export function Details({
   const fields: [string, string | number | null | undefined][] = [
     ["Information", SOURCE_LABELS[item.source]],
     ["Kind", item.kind ? KIND_LABELS[item.kind] : null],
+    ["Architecture", anima ? "Anima" : null],
     ["Model", item.model || null],
-    ["VAE", p ? p.vae || "From the model" : null],
+    ["Text Encoder", p?.textEncoder || r?.textEncoder],
+    ["VAE", anima ? p?.vae || r?.vae : p ? p.vae || "From the model" : r?.vae],
+    ["Precision", anima && (p?.weightDtype || r?.weightDtype) && (p?.weightDtype || r?.weightDtype) !== "default" ? p?.weightDtype ?? r?.weightDtype : null],
     ["Sampler", p ? formatAlgorithmLabel(p.sampler, SAMPLERS) : r?.sampler ? formatAlgorithmLabel(r.sampler, SAMPLERS) : null],
     ["Scheduler", p ? formatAlgorithmLabel(p.scheduler, SCHEDULERS) : r?.scheduler ? formatAlgorithmLabel(r.scheduler, SCHEDULERS) : null],
     ["Steps", p?.steps ?? r?.steps ?? item.steps],
@@ -53,7 +58,7 @@ export function Details({
     ["Seed", item.seed],
     ["Generation size", p ? `${p.width}×${p.height}` : r?.width ? `${r.width}×${r.height}` : null],
     ["Denoise", item.kind === "imageToImage" ? p?.denoise : r?.denoise],
-    ["CLIP Skip", p?.clipSkip ?? r?.clipSkip],
+    ["CLIP Skip", anima ? null : p?.clipSkip ?? r?.clipSkip],
     ["Input image", p?.inputImage?.name],
     ["Steps after sampling", steps?.length ? steps.join(", ") : null],
     ["Image size", `${item.width}×${item.height}`],

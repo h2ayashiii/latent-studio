@@ -1,9 +1,30 @@
-import type { Addon, GenerationParams, PromptStyle, ProjectKind, StepModule } from "../../types";
+import type { Addon, AddonType, GenerationParams, PromptStyle, ProjectKind, StepModule, StepModuleType } from "../../types";
 import { ADDON_LABELS } from "../../defaults";
 import { OPTIONAL_NODES, type OptionalNode } from "./nodes";
 import { embeddingExists, parsePrompt, resolveModelName } from "../prompt/parse";
 import { expandRandom, hasRandomParts, seededRandom, WildcardError, type WildcardFiles } from "../prompt/wildcards";
 import type { ComfyPrompt } from "./client";
+
+const ANIMA_UNSUPPORTED_ADDONS = new Set<AddonType>([
+  "freeU",
+  "controlNet",
+  "ipAdapter",
+  "layerDiffuse",
+  "pag",
+  "sag",
+]);
+
+export function isAnimaWorkflow(workflow: string | undefined): boolean {
+  return workflow === "anima";
+}
+
+export function isAddonSupported(type: AddonType, workflow: string | undefined): boolean {
+  return !isAnimaWorkflow(workflow) || !ANIMA_UNSUPPORTED_ADDONS.has(type);
+}
+
+export function isStepSupported(type: StepModuleType, workflow: string | undefined): boolean {
+  return !isAnimaWorkflow(workflow) || type !== "refiner";
+}
 
 /** An output of a node: [node id, output index] */
 export type Link = [string, number];
@@ -142,7 +163,12 @@ const roundTo8 = (n: number) => Math.max(8, Math.round(n / 8) * 8);
  */
 export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
   const { kind, params, seed } = request;
-  if (!params.model) throw new WorkflowError("Select a model");
+  const anima = isAnimaWorkflow(params.workflow);
+  if (!params.model) throw new WorkflowError(anima ? "Select a diffusion model" : "Select a model");
+  if (anima) {
+    if (!params.textEncoder) throw new WorkflowError("Select a Text Encoder for Anima");
+    if (!params.vae) throw new WorkflowError("Select a VAE for Anima");
+  }
   if (kind === "imageToImage" && !request.inputImageName) throw new WorkflowError("Select an input image");
 
   const g = new GraphBuilder();
@@ -158,6 +184,19 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     }
   };
   const addons = (params.addons ?? []).filter((a) => a.enabled);
+  const steps = (params.modules ?? []).filter((m) => m.enabled);
+  if (anima) {
+    for (const addon of addons) {
+      if (!isAddonSupported(addon.type, params.workflow)) {
+        throw new WorkflowError(`${ADDON_LABELS[addon.type]} is not supported with Anima models`);
+      }
+    }
+    for (const step of steps) {
+      if (!isStepSupported(step.type, params.workflow)) {
+        throw new WorkflowError("Refiner checkpoints are not supported with Anima models");
+      }
+    }
+  }
 
   const {
     positive: positivePrompt,
@@ -173,11 +212,32 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
   }
 
   // Model, CLIP and VAE
-  const checkpoint = g.add("CheckpointLoaderSimple", { ckpt_name: params.model }, "Checkpoint");
-  let model = out(checkpoint, 0);
-  let clip = out(checkpoint, 1);
-  let vae = out(checkpoint, 2);
-  if (params.vae) vae = out(g.add("VAELoader", { vae_name: params.vae }, "VAE"));
+  let model: Link;
+  let clip: Link;
+  let vae: Link;
+  if (anima) {
+    model = out(
+      g.add(
+        "UNETLoader",
+        { unet_name: params.model, weight_dtype: params.weightDtype || "default" },
+        "Diffusion Model",
+      ),
+      0,
+    );
+    const clipInputs: Record<string, unknown> = {
+      clip_name: params.textEncoder,
+      type: "stable_diffusion",
+    };
+    if (params.clipDevice && params.clipDevice !== "default") clipInputs.device = params.clipDevice;
+    clip = out(g.add("CLIPLoader", clipInputs, "Text Encoder"), 0);
+    vae = out(g.add("VAELoader", { vae_name: params.vae }, "VAE"), 0);
+  } else {
+    const checkpoint = g.add("CheckpointLoaderSimple", { ckpt_name: params.model }, "Checkpoint");
+    model = out(checkpoint, 0);
+    clip = out(checkpoint, 1);
+    vae = out(checkpoint, 2);
+    if (params.vae) vae = out(g.add("VAELoader", { vae_name: params.vae }, "VAE"));
+  }
 
   for (const lora of positivePrompt.loras) {
     let file = lora.name;
@@ -186,16 +246,25 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
       if ("error" in resolved) throw new WorkflowError(resolved.error);
       file = resolved.file;
     }
-    const loader = g.add(
-      "LoraLoader",
-      { model, clip, lora_name: file, strength_model: lora.modelStrength, strength_clip: lora.clipStrength },
-      `LoRA ${lora.name}`,
-    );
-    model = out(loader, 0);
-    clip = out(loader, 1);
+    if (anima) {
+      const loader = g.add(
+        "LoraLoaderModelOnly",
+        { model, lora_name: file, strength_model: lora.modelStrength },
+        `LoRA ${lora.name}`,
+      );
+      model = out(loader, 0);
+    } else {
+      const loader = g.add(
+        "LoraLoader",
+        { model, clip, lora_name: file, strength_model: lora.modelStrength, strength_clip: lora.clipStrength },
+        `LoRA ${lora.name}`,
+      );
+      model = out(loader, 0);
+      clip = out(loader, 1);
+    }
   }
 
-  if (params.clipSkip > 1) {
+  if (!anima && params.clipSkip > 1) {
     clip = out(g.add("CLIPSetLastLayer", { clip, stop_at_clip_layer: -params.clipSkip }, "CLIP Skip"));
   }
 
@@ -222,6 +291,9 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
       }
       case "rescaleCfg":
         model = out(g.add("RescaleCFG", { model, multiplier: addon.rescaleCfg.multiplier }, label));
+        break;
+      case "flowShift":
+        model = out(g.add("ModelSamplingAuraFlow", { model, shift: addon.flowShift.shift }, label));
         break;
       case "pag":
         model = out(g.add("PerturbedAttentionGuidance", { model, scale: addon.pag.scale }, label));
@@ -422,7 +494,6 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     return out(id);
   };
 
-  const steps = params.modules.filter((m) => m.enabled);
   const denoise = kind === "textToImage" ? 1 : params.denoise;
   if (steps[0]?.type === "refiner") {
     // Main model, then the refiner, on one noise schedule (as A1111's refiner switch)
@@ -472,6 +543,9 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
         const targetWidth = roundTo8(width * s.scale);
         const targetHeight = roundTo8(height * s.scale);
         if (s.upscaler === LATENT_UPSCALER) {
+          if (anima) {
+            warnings.push("HiresFix: Latent upscaling may degrade Anima results; use an upscale model instead");
+          }
           state = {
             type: "latent",
             link: out(

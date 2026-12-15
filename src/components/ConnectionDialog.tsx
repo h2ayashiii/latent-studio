@@ -63,6 +63,8 @@ export function ConnectionDialog({ state, onConnect, onDisconnect, onRefresh, on
         {state.status === "connected" && state.options && (
           <div className="dialog-stats">
             <span>{state.options.checkpoints.length} checkpoints</span>
+            <span>{state.options.diffusionModels.length} diffusion models</span>
+            <span>{state.options.textEncoders.length} text encoders</span>
             <span>{state.options.vaes.length} VAEs</span>
             <span>{state.options.upscaleModels.length} upscale models</span>
             <button type="button" className="link-button small" onClick={onRefresh}>

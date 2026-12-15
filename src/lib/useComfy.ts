@@ -11,6 +11,10 @@ const URL_STORAGE_KEY = "latent-studio.comfyUrl";
 
 export interface ComfyOptions {
   checkpoints: string[];
+  diffusionModels: string[];
+  textEncoders: string[];
+  weightDtypes: string[];
+  clipDevices: string[];
   vaes: string[];
   upscaleModels: string[];
   samplers: string[];
@@ -53,7 +57,9 @@ async function loadOptions(client: ComfyClient): Promise<ComfyOptions> {
     client.comboOptions("LoraLoader", "lora_name"),
     client.embeddings(),
   ]);
-  const [controlNets, aio, ipLoader, ipAdvanced, faceDetailer, detector, sam, layer] = await Promise.all([
+  const [unet, clip, controlNets, aio, ipLoader, ipAdvanced, faceDetailer, detector, sam, layer] = await Promise.all([
+    client.nodeCombos("UNETLoader", ["unet_name", "weight_dtype"]),
+    client.nodeCombos("CLIPLoader", ["clip_name", "device"]),
     client.comboOptions("ControlNetLoader", "control_net_name"),
     client.nodeCombos("AIO_Preprocessor", ["preprocessor"]),
     client.nodeCombos("IPAdapterUnifiedLoader", ["preset"]),
@@ -65,6 +71,10 @@ async function loadOptions(client: ComfyClient): Promise<ComfyOptions> {
   ]);
   return {
     checkpoints,
+    diffusionModels: unet.combos.unet_name,
+    textEncoders: clip.combos.clip_name,
+    weightDtypes: unet.combos.weight_dtype,
+    clipDevices: clip.combos.device,
     vaes,
     upscaleModels,
     samplers,

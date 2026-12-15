@@ -20,8 +20,9 @@ import { TitleBar, type View } from "./components/TitleBar";
 import { Toasts, type Toast } from "./components/Toasts";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { imageMenuItems } from "./components/imageMenu";
-import { createProject, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
+import { ANIMA_PRESETS, createProject, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
+import { isAnimaWorkflow } from "./lib/comfy/workflow";
 import { generateSimulated, generateWithComfy, type StoredImage } from "./lib/generation";
 import { useBackend } from "./lib/backend";
 import {
@@ -146,12 +147,37 @@ export function App() {
     setProjects((list) => list.map((p) => (p.id === id ? update(p) : p)));
   }, []);
 
-  // Pick the first checkpoint for projects without a model once ComfyUI lists them
+  // Pick defaults for projects without a model once ComfyUI lists them
   useEffect(() => {
-    const first = comfy.state.options?.checkpoints[0];
-    if (!first) return;
+    const opts = comfy.state.options;
+    if (!opts) return;
     setProjects((list) =>
-      list.map((p) => (p.params.model ? p : { ...p, params: { ...p.params, model: first } })),
+      list.map((p) => {
+        if (isAnimaWorkflow(p.params.workflow) || (!p.params.model && opts.checkpoints.length === 0 && opts.diffusionModels.length > 0)) {
+          const switchingToAnima = !isAnimaWorkflow(p.params.workflow);
+          const next: Partial<GenerationParams> = switchingToAnima
+            ? {
+                workflow: "anima",
+                sampler: ANIMA_PRESETS[0].sampler,
+                scheduler: ANIMA_PRESETS[0].scheduler,
+                steps: ANIMA_PRESETS[0].steps,
+                cfg: ANIMA_PRESETS[0].cfg,
+              }
+            : {};
+          if (!p.params.model && opts.diffusionModels[0]) next.model = opts.diffusionModels[0];
+          if (!p.params.textEncoder && opts.textEncoders[0]) {
+            next.textEncoder = opts.textEncoders.find((n) => /qwen/i.test(n)) ?? opts.textEncoders[0];
+          }
+          if (!p.params.vae && opts.vaes[0]) {
+            next.vae = opts.vaes.find((n) => /qwen/i.test(n)) ?? opts.vaes[0];
+          }
+          return Object.keys(next).length > 0 ? { ...p, params: { ...p.params, ...next } } : p;
+        }
+        if (!p.params.model && opts.checkpoints[0]) {
+          return { ...p, params: { ...p.params, model: opts.checkpoints[0] } };
+        }
+        return p;
+      }),
     );
   }, [comfy.state.options]);
 
@@ -167,10 +193,57 @@ export function App() {
   /** Puts a model from the model browser into the active project */
   const useModel = (entry: ModelEntry, use: ModelUse) => {
     const name = entry.comfyName;
-    const listed = (names: string[] | undefined) => !comfy.state.options || (names ?? []).includes(name);
+    const opts = comfy.state.options;
+    const listed = (names: string[] | undefined) => !opts || (names ?? []).includes(name);
     if (use === "model" || use === "vae") {
-      updateParams(use === "model" ? { model: name } : { vae: name });
-      if (!listed(use === "model" ? comfy.state.options?.checkpoints : comfy.state.options?.vaes)) {
+      updateParams(
+        use === "model"
+          ? { model: name, ...(isAnimaWorkflow(active.params.workflow) ? { workflow: "auto" } : {}) }
+          : { vae: name },
+      );
+      if (!listed(use === "model" ? opts?.checkpoints : opts?.vaes)) {
+        notify("warning", "ComfyUI does not list this file yet. Reload the model lists or restart the backend.");
+      }
+      setView("generate");
+      return;
+    }
+    if (use === "animaModel") {
+      const textEncoder =
+        active.params.textEncoder ||
+        (opts?.textEncoders.find((n) => /qwen/i.test(n)) ?? opts?.textEncoders[0] ?? lists.textEncoders[0]?.value ?? "");
+      const vae =
+        active.params.vae && !/sdxl|vae-ft-mse/i.test(active.params.vae)
+          ? active.params.vae
+          : (opts?.vaes.find((n) => /qwen/i.test(n)) ?? opts?.vaes[0] ?? lists.animaVaes[0]?.value ?? "");
+      const isDefaultSd =
+        !isAnimaWorkflow(active.params.workflow) &&
+        active.params.sampler === "euler_ancestral" &&
+        active.params.scheduler === "normal" &&
+        active.params.steps === 20 &&
+        active.params.cfg === 5;
+      updateParams({
+        workflow: "anima",
+        model: name,
+        textEncoder,
+        vae,
+        ...(isDefaultSd
+          ? {
+              sampler: ANIMA_PRESETS[0].sampler,
+              scheduler: ANIMA_PRESETS[0].scheduler,
+              steps: ANIMA_PRESETS[0].steps,
+              cfg: ANIMA_PRESETS[0].cfg,
+            }
+          : {}),
+      });
+      if (!listed(opts?.diffusionModels)) {
+        notify("warning", "ComfyUI does not list this file yet. Reload the model lists or restart the backend.");
+      }
+      setView("generate");
+      return;
+    }
+    if (use === "textEncoder") {
+      updateParams({ workflow: "anima", textEncoder: name });
+      if (!listed(opts?.textEncoders)) {
         notify("warning", "ComfyUI does not list this file yet. Reload the model lists or restart the backend.");
       }
       setView("generate");
@@ -186,8 +259,19 @@ export function App() {
   const addProject = (kind: ProjectKind, params?: GenerationParams) => {
     projectCounter.current += 1;
     const project = createProject(kind, projectCounter.current);
+    const opts = comfy.state.options;
     if (params) project.params = params;
-    else if (comfy.state.options?.checkpoints[0]) project.params.model = comfy.state.options.checkpoints[0];
+    else if (opts?.checkpoints[0]) project.params.model = opts.checkpoints[0];
+    else if (opts?.diffusionModels[0]) {
+      project.params.workflow = "anima";
+      project.params.model = opts.diffusionModels[0];
+      project.params.textEncoder = opts.textEncoders.find((n) => /qwen/i.test(n)) ?? opts.textEncoders[0] ?? "";
+      project.params.vae = opts.vaes.find((n) => /qwen/i.test(n)) ?? opts.vaes[0] ?? "";
+      project.params.sampler = ANIMA_PRESETS[0].sampler;
+      project.params.scheduler = ANIMA_PRESETS[0].scheduler;
+      project.params.steps = ANIMA_PRESETS[0].steps;
+      project.params.cfg = ANIMA_PRESETS[0].cfg;
+    }
     setProjects((list) => [...list, project]);
     setActiveId(project.id);
   };
@@ -223,12 +307,14 @@ export function App() {
     !!backendStatus.url &&
     comfy.state.url.replace(/\/+$/, "") === backendStatus.url.replace(/\/+$/, "");
 
-  /** First 10 characters of the checkpoint's SHA256; with `compute`, hashing the file the first time */
+  /** First 10 characters of the model's SHA256; with `compute`, hashing the file the first time */
   const modelHashes = useRef(new Map<string, string>());
-  const modelHash = async (model: string, compute = true): Promise<string | null> => {
-    const known = modelHashes.current.get(model);
+  const modelHash = async (model: string, workflow: string, compute = true): Promise<string | null> => {
+    const kind = isAnimaWorkflow(workflow) ? "diffusion_models" : "checkpoints";
+    const cacheKey = `${kind}:${model}`;
+    const known = modelHashes.current.get(cacheKey);
     if (known) return known;
-    const find = (list: ModelList) => list.entries.find((e) => e.kind === "checkpoints" && e.comfyName === model);
+    const find = (list: ModelList) => list.entries.find((e) => e.kind === kind && e.comfyName === model);
     let entry = find(await invoke<ModelList>("models_list"));
     if (!entry) return null;
     if (!entry.sha256 && !compute) return null;
@@ -238,7 +324,7 @@ export function App() {
       entry = find(await invoke<ModelList>("models_list"));
     }
     const hash = entry?.sha256?.slice(0, 10) ?? null;
-    if (hash) modelHashes.current.set(model, hash);
+    if (hash) modelHashes.current.set(cacheKey, hash);
     return hash;
   };
 
@@ -286,7 +372,7 @@ export function App() {
       if (connection && gallery.available) {
         // The file name may need the hash; the A1111 parameters use it only when it is known
         const needed = format.includes("{model_hash}");
-        hash = await modelHash(params.model, needed).catch(() => null);
+        hash = await modelHash(params.model, params.workflow, needed).catch(() => null);
         if (hash === null && needed) notify("warning", "The model's hash is not known; the file name uses \"unknown\"");
       }
       const store = (ref: ImageRef, data: Uint8Array, image: StoredImage) =>
@@ -453,7 +539,12 @@ export function App() {
     try {
       const renames = [];
       for (const item of known) {
-        const hash = format.includes("{model_hash}") && item.model ? await modelHash(item.model, false).catch(() => null) : null;
+        const hash =
+          format.includes("{model_hash}") && item.model
+            ? await modelHash(item.model, item.params?.workflow ?? item.recalled?.workflow ?? "auto", false).catch(
+                () => null,
+              )
+            : null;
         renames.push({
           item,
           name: formatFileName(format, {
@@ -619,7 +710,9 @@ export function App() {
             params={active.params}
             lists={lists}
             onChange={updateParams}
-            onSearchModels={() => openModels("checkpoints")}
+            onSearchModels={(kind) =>
+              openModels(kind ?? (isAnimaWorkflow(active.params.workflow) ? "diffusion_models" : "checkpoints"))
+            }
           />
           <Panel title="Prompt" className="prompt-panel">
             <PromptPanel params={active.params} onChange={updateParams} sources={comfy.state.options} />

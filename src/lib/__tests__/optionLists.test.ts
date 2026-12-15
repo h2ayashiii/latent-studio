@@ -25,7 +25,11 @@ describe("optionLists", () => {
   it("formats and sorts ComfyUI-provided samplers and schedulers in descending order", () => {
     const mockOptions: ComfyOptions = {
       checkpoints: [],
-      vaes: [],
+      diffusionModels: ["Anima/anima-preview2.safetensors"],
+      textEncoders: ["qwen_3_06b_base.safetensors"],
+      weightDtypes: ["default", "fp8_e4m3fn"],
+      clipDevices: ["default", "cpu"],
+      vaes: ["qwen_image_vae.safetensors"],
       upscaleModels: [],
       samplers: ["euler", "dpmpp_2m_sde_gpu", "res_multistep"],
       schedulers: ["beta", "linear_quadratic", "normal"],
@@ -56,6 +60,23 @@ describe("optionLists", () => {
       { value: "normal", label: "Normal" },
       { value: "linear_quadratic", label: "Linear Quadratic" },
       { value: "beta", label: "Beta" },
+    ]);
+    expect(lists.diffusionModels).toEqual([
+      { value: "Anima/anima-preview2.safetensors", label: "Anima/anima-preview2" },
+    ]);
+    expect(lists.textEncoders).toEqual([
+      { value: "qwen_3_06b_base.safetensors", label: "qwen_3_06b_base" },
+    ]);
+    expect(lists.animaVaes).toEqual([
+      { value: "qwen_image_vae.safetensors", label: "qwen_image_vae" },
+    ]);
+    expect(lists.weightDtypes).toEqual([
+      { value: "default", label: "Default" },
+      { value: "fp8_e4m3fn", label: "FP8 (e4m3fn)" },
+    ]);
+    expect(lists.clipDevices).toEqual([
+      { value: "default", label: "Default (GPU)" },
+      { value: "cpu", label: "CPU" },
     ]);
   });
 });

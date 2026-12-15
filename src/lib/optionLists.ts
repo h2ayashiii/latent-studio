@@ -1,5 +1,9 @@
 import {
+  ANIMA_CLIP_DEVICES,
+  ANIMA_WEIGHT_DTYPES,
+  SAMPLE_DIFFUSION_MODELS,
   SAMPLE_MODELS,
+  SAMPLE_TEXT_ENCODERS,
   SAMPLE_UPSCALERS,
   SAMPLE_VAES,
   SAMPLERS,
@@ -11,7 +15,12 @@ import type { ComfyOptions } from "./useComfy";
 /** The choices shown in the Config panel: from ComfyUI when connected, sample values otherwise */
 export interface OptionLists {
   models: Option[];
+  diffusionModels: Option[];
+  textEncoders: Option[];
+  weightDtypes: Option[];
+  clipDevices: Option[];
   vaes: Option[];
+  animaVaes: Option[];
   /** For HiresFix: latent upscaling plus the upscale models */
   hiresUpscalers: Option[];
   upscaleModels: Option[];
@@ -96,6 +105,14 @@ function algorithmOptions(values: string[], known: Option[]): Option[] {
   return sortOptionsDesc(values.map((value) => ({ value, label: formatAlgorithmLabel(value, known) })));
 }
 
+function labeledOptions(values: string[], known: Option[]): Option[] {
+  if (values.length === 0) return known;
+  return values.map((value) => ({
+    value,
+    label: known.find((o) => o.value === value)?.label ?? value,
+  }));
+}
+
 const files = (values: string[]): Option[] => values.map((value) => ({ value, label: stripExtension(value) }));
 
 const LATENT_OPTION: Option = { value: "latent", label: "Latent" };
@@ -104,7 +121,12 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
   if (!options) {
     return {
       models: SAMPLE_MODELS,
+      diffusionModels: SAMPLE_DIFFUSION_MODELS,
+      textEncoders: SAMPLE_TEXT_ENCODERS,
+      weightDtypes: ANIMA_WEIGHT_DTYPES,
+      clipDevices: ANIMA_CLIP_DEVICES,
       vaes: SAMPLE_VAES,
+      animaVaes: SAMPLE_VAES.filter((v) => v.value !== ""),
       hiresUpscalers: SAMPLE_UPSCALERS,
       upscaleModels: SAMPLE_UPSCALERS.filter((u) => u.value !== "latent"),
       samplers: sortOptionsDesc(SAMPLERS),
@@ -114,9 +136,15 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
     };
   }
   const upscaleModels = files(options.upscaleModels);
+  const vaeFiles = files(options.vaes);
   return {
     models: files(options.checkpoints),
-    vaes: [{ value: "", label: "Default (from model)" }, ...files(options.vaes)],
+    diffusionModels: files(options.diffusionModels),
+    textEncoders: files(options.textEncoders),
+    weightDtypes: labeledOptions(options.weightDtypes, ANIMA_WEIGHT_DTYPES),
+    clipDevices: labeledOptions(options.clipDevices, ANIMA_CLIP_DEVICES),
+    vaes: [{ value: "", label: "Default (from model)" }, ...vaeFiles],
+    animaVaes: vaeFiles,
     hiresUpscalers: [LATENT_OPTION, ...upscaleModels],
     upscaleModels,
     samplers: algorithmOptions(options.samplers, SAMPLERS),

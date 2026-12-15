@@ -10,6 +10,7 @@ export type AddonType =
   | "ipAdapter"
   | "layerDiffuse"
   | "rescaleCfg"
+  | "flowShift"
   | "pag"
   | "sag";
 
@@ -111,6 +112,7 @@ export interface Addon {
   expanded: boolean;
   freeU: FreeUSettings;
   rescaleCfg: { multiplier: number };
+  flowShift: { shift: number };
   pag: { scale: number };
   sag: { scale: number; blurSigma: number };
   controlNet: ControlNetSettings;
@@ -139,6 +141,9 @@ export interface GenerationParams {
   vae: string;
   clipSkip: number;
   workflow: string;
+  textEncoder: string;
+  weightDtype: string;
+  clipDevice: string;
   sampler: string;
   scheduler: string;
   steps: number;

@@ -24,10 +24,12 @@ export const SAMPLERS: Option[] = [
   { value: "dpmpp_2m", label: "DPM++ 2M" },
   { value: "dpmpp_sde", label: "DPM++ SDE" },
   { value: "dpmpp_2m_sde", label: "DPM++ 2M SDE" },
+  { value: "dpmpp_2m_sde_gpu", label: "DPM++ 2M SDE GPU" },
   { value: "dpmpp_3m_sde", label: "DPM++ 3M SDE" },
   { value: "ddim", label: "DDIM" },
   { value: "uni_pc", label: "UniPC" },
   { value: "lcm", label: "LCM" },
+  { value: "er_sde", label: "ER SDE" },
 ];
 
 export const SCHEDULERS: Option[] = [
@@ -47,10 +49,47 @@ export const SAMPLE_MODELS: Option[] = [
   { value: "SD15/v1-5-pruned-emaonly.safetensors", label: "SD15/v1-5-pruned-emaonly" },
 ];
 
+export const SAMPLE_DIFFUSION_MODELS: Option[] = [
+  { value: "Anima/anima-preview2.safetensors", label: "Anima/anima-preview2" },
+  { value: "Anima/anima-preview.safetensors", label: "Anima/anima-preview" },
+];
+
+export const SAMPLE_TEXT_ENCODERS: Option[] = [
+  { value: "qwen_3_06b_base.safetensors", label: "qwen_3_06b_base" },
+];
+
 export const SAMPLE_VAES: Option[] = [
   { value: "", label: "Default (from model)" },
   { value: "sdxl_vae.safetensors", label: "sdxl_vae" },
   { value: "vae-ft-mse-840000-ema-pruned.safetensors", label: "vae-ft-mse-840000-ema-pruned" },
+  { value: "qwen_image_vae.safetensors", label: "qwen_image_vae" },
+];
+
+export const ANIMA_WEIGHT_DTYPES: Option[] = [
+  { value: "default", label: "Default" },
+  { value: "fp8_e4m3fn", label: "FP8 (e4m3fn)" },
+  { value: "fp8_e4m3fn_fast", label: "FP8 Fast (e4m3fn)" },
+  { value: "fp8_e5m2", label: "FP8 (e5m2)" },
+];
+
+export const ANIMA_CLIP_DEVICES: Option[] = [
+  { value: "default", label: "Default (GPU)" },
+  { value: "cpu", label: "CPU" },
+];
+
+export interface AnimaPreset {
+  id: "base" | "turbo";
+  label: string;
+  sampler: string;
+  scheduler: string;
+  steps: number;
+  cfg: number;
+}
+
+/** Recommended ComfyUI sampling presets for Anima Base / Aesthetic and Turbo checkpoints */
+export const ANIMA_PRESETS: AnimaPreset[] = [
+  { id: "base", label: "Base", sampler: "er_sde", scheduler: "simple", steps: 30, cfg: 4 },
+  { id: "turbo", label: "Turbo", sampler: "euler", scheduler: "simple", steps: 10, cfg: 1 },
 ];
 
 export const SAMPLE_UPSCALERS: Option[] = [
@@ -73,13 +112,13 @@ export interface SizePreset {
 }
 
 export const SIZE_PRESETS: SizePreset[] = [
-  { width: 1024, height: 1024, group: "SDXL" },
-  { width: 896, height: 1152, group: "SDXL" },
-  { width: 832, height: 1216, group: "SDXL" },
-  { width: 768, height: 1344, group: "SDXL" },
-  { width: 1152, height: 896, group: "SDXL" },
-  { width: 1216, height: 832, group: "SDXL" },
-  { width: 1344, height: 768, group: "SDXL" },
+  { width: 1024, height: 1024, group: "SDXL / Anima" },
+  { width: 896, height: 1152, group: "SDXL / Anima" },
+  { width: 832, height: 1216, group: "SDXL / Anima" },
+  { width: 768, height: 1344, group: "SDXL / Anima" },
+  { width: 1152, height: 896, group: "SDXL / Anima" },
+  { width: 1216, height: 832, group: "SDXL / Anima" },
+  { width: 1344, height: 768, group: "SDXL / Anima" },
   { width: 512, height: 512, group: "SD 1.5" },
   { width: 512, height: 768, group: "SD 1.5" },
   { width: 768, height: 512, group: "SD 1.5" },
@@ -98,6 +137,7 @@ export const ADDON_LABELS: Record<AddonType, string> = {
   ipAdapter: "IPAdapter",
   freeU: "FreeU",
   rescaleCfg: "Rescale CFG",
+  flowShift: "Flow Shift",
   pag: "Perturbed Attention Guidance",
   sag: "Self-Attention Guidance",
   layerDiffuse: "Layer Diffuse (transparent background)",
@@ -158,6 +198,7 @@ export function createAddon(type: AddonType): Addon {
     expanded: true,
     freeU: { b1: 1.3, b2: 1.4, s1: 0.9, s2: 0.2 },
     rescaleCfg: { multiplier: 0.7 },
+    flowShift: { shift: 1.73 },
     pag: { scale: 3 },
     sag: { scale: 0.5, blurSigma: 2 },
     controlNet: { model: "", image: null, preprocessor: "none", resolution: 512, strength: 1, start: 0, end: 1 },
@@ -170,7 +211,7 @@ export function createAddon(type: AddonType): Addon {
 export function normalizeAddon(saved: Partial<Addon> & { type: AddonType }): Addon {
   const base = createAddon(saved.type);
   const merged = { ...base, ...saved } as Addon;
-  for (const key of ["freeU", "rescaleCfg", "pag", "sag", "controlNet", "ipAdapter", "layerDiffuse"] as const) {
+  for (const key of ["freeU", "rescaleCfg", "flowShift", "pag", "sag", "controlNet", "ipAdapter", "layerDiffuse"] as const) {
     merged[key] = { ...base[key], ...(saved[key] ?? {}) } as never;
   }
   return merged;
@@ -194,6 +235,9 @@ export function createDefaultParams(kind: ProjectKind): GenerationParams {
     vae: "",
     clipSkip: 1,
     workflow: "auto",
+    textEncoder: "",
+    weightDtype: "default",
+    clipDevice: "default",
     sampler: "euler_ancestral",
     scheduler: "normal",
     steps: 20,

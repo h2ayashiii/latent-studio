@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   ADDON_LABELS,
+  ANIMA_PRESETS,
   createAddon,
   createStepModule,
   LATENT_UPSCALE_METHODS,
@@ -14,6 +15,7 @@ import {
   saveUserSizePresets,
   type UserSizePreset,
 } from "../lib/browserPrefs";
+import { isAddonSupported, isAnimaWorkflow, isStepSupported } from "../lib/comfy/workflow";
 import { ensureOption, type OptionLists } from "../lib/optionLists";
 import { OPTIONAL_NODES, type OptionalNode } from "../lib/comfy/nodes";
 import type {
@@ -34,8 +36,8 @@ interface Props {
   params: GenerationParams;
   lists: OptionLists;
   onChange: (patch: Partial<GenerationParams>) => void;
-  /** Opens the model browser on checkpoints */
-  onSearchModels?: () => void;
+  /** Opens the model browser on the specified folder kind */
+  onSearchModels?: (kind?: string) => void;
 }
 
 export function ConfigPanel({ kind, params, lists, onChange, onSearchModels }: Props) {
@@ -54,17 +56,81 @@ export function ConfigPanel({ kind, params, lists, onChange, onSearchModels }: P
 
 function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kind">) {
   const [showSettings, setShowSettings] = useState(false);
+  const anima = isAnimaWorkflow(params.workflow);
+
+  const switchWorkflow = (target: "sd" | "anima") => {
+    if (target === "anima" && !anima) {
+      const model = lists.diffusionModels.some((o) => o.value === params.model)
+        ? params.model
+        : (lists.diffusionModels[0]?.value ?? "");
+      const textEncoder =
+        params.textEncoder && lists.textEncoders.some((o) => o.value === params.textEncoder)
+          ? params.textEncoder
+          : (lists.textEncoders.find((o) => /qwen/i.test(o.value))?.value ?? lists.textEncoders[0]?.value ?? "");
+      const vae =
+        params.vae && lists.animaVaes.some((o) => o.value === params.vae)
+          ? params.vae
+          : (lists.animaVaes.find((o) => /qwen/i.test(o.value))?.value ?? lists.animaVaes[0]?.value ?? "");
+      const isDefaultSdSampling =
+        params.sampler === "euler_ancestral" && params.scheduler === "normal" && params.steps === 20 && params.cfg === 5;
+      onChange({
+        workflow: "anima",
+        model,
+        textEncoder,
+        vae,
+        ...(isDefaultSdSampling
+          ? {
+              sampler: ANIMA_PRESETS[0].sampler,
+              scheduler: ANIMA_PRESETS[0].scheduler,
+              steps: ANIMA_PRESETS[0].steps,
+              cfg: ANIMA_PRESETS[0].cfg,
+            }
+          : {}),
+      });
+    } else if (target === "sd" && anima) {
+      const model = lists.models.some((o) => o.value === params.model) ? params.model : (lists.models[0]?.value ?? "");
+      const vae = /qwen/i.test(params.vae) ? "" : params.vae;
+      const isAnimaPresetSampling = ANIMA_PRESETS.some(
+        (p) =>
+          p.sampler === params.sampler &&
+          p.scheduler === params.scheduler &&
+          p.steps === params.steps &&
+          p.cfg === params.cfg,
+      );
+      onChange({
+        workflow: "auto",
+        model,
+        vae,
+        ...(isAnimaPresetSampling
+          ? { sampler: "euler_ancestral", scheduler: "normal", steps: 20, cfg: 5 }
+          : {}),
+      });
+    }
+  };
+
   return (
     <Card>
+      <div className="workflow-switch" role="tablist" aria-label="Model architecture">
+        <button type="button" role="tab" aria-selected={!anima} className={!anima ? "active" : ""} onClick={() => switchWorkflow("sd")}>
+          SD / SDXL
+        </button>
+        <button type="button" role="tab" aria-selected={anima} className={anima ? "active" : ""} onClick={() => switchWorkflow("anima")}>
+          Anima
+        </button>
+      </div>
       <div className="model-row">
         <label>Model</label>
         <Select
           value={params.model}
-          options={ensureOption(lists.models, params.model)}
+          options={ensureOption(anima ? lists.diffusionModels : lists.models, params.model)}
           placeholder=""
           onChange={(model) => onChange({ model })}
         />
-        <IconButton icon="search" title="Browse models" onClick={onSearchModels} />
+        <IconButton
+          icon="search"
+          title={anima ? "Browse diffusion models" : "Browse models"}
+          onClick={() => onSearchModels?.(anima ? "diffusion_models" : "checkpoints")}
+        />
         <IconButton
           icon="settings"
           title="Model settings"
@@ -72,18 +138,71 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
           onClick={() => setShowSettings((v) => !v)}
         />
       </div>
-      {showSettings && (
-        <div className="model-settings">
-          <FieldRow label="VAE">
+      {anima && (
+        <div className="model-stack">
+          <div className="model-stack-row">
+            <label>Text Enc.</label>
+            <Select
+              value={params.textEncoder}
+              options={ensureOption(lists.textEncoders, params.textEncoder)}
+              placeholder=""
+              onChange={(textEncoder) => onChange({ textEncoder })}
+            />
+            <IconButton
+              icon="search"
+              title="Browse text encoders"
+              onClick={() => onSearchModels?.("text_encoders")}
+            />
+          </div>
+          <div className="model-stack-row">
+            <label>VAE</label>
             <Select
               value={params.vae}
-              options={ensureOption(lists.vaes, params.vae)}
+              options={ensureOption(lists.animaVaes, params.vae)}
+              placeholder=""
               onChange={(vae) => onChange({ vae })}
             />
-          </FieldRow>
-          <FieldRow label="CLIP Skip">
-            <NumberBox value={params.clipSkip} min={1} max={12} onChange={(clipSkip) => onChange({ clipSkip })} />
-          </FieldRow>
+            <IconButton
+              icon="search"
+              title="Browse VAEs"
+              onClick={() => onSearchModels?.("vae")}
+            />
+          </div>
+        </div>
+      )}
+      {showSettings && (
+        <div className="model-settings">
+          {anima ? (
+            <>
+              <FieldRow label="Precision">
+                <Select
+                  value={params.weightDtype}
+                  options={ensureOption(lists.weightDtypes, params.weightDtype)}
+                  onChange={(weightDtype) => onChange({ weightDtype })}
+                />
+              </FieldRow>
+              <FieldRow label="TE Device">
+                <Select
+                  value={params.clipDevice}
+                  options={ensureOption(lists.clipDevices, params.clipDevice)}
+                  onChange={(clipDevice) => onChange({ clipDevice })}
+                />
+              </FieldRow>
+            </>
+          ) : (
+            <>
+              <FieldRow label="VAE">
+                <Select
+                  value={params.vae}
+                  options={ensureOption(lists.vaes, params.vae)}
+                  onChange={(vae) => onChange({ vae })}
+                />
+              </FieldRow>
+              <FieldRow label="CLIP Skip">
+                <NumberBox value={params.clipSkip} min={1} max={12} onChange={(clipSkip) => onChange({ clipSkip })} />
+              </FieldRow>
+            </>
+          )}
         </div>
       )}
     </Card>
@@ -118,9 +237,42 @@ function SamplerCard({ kind, params, lists, onChange }: Props) {
     userPresets.some((p) => p.width === params.width && p.height === params.height) ||
     SIZE_PRESETS.some((p) => p.width === params.width && p.height === params.height);
 
+  const anima = isAnimaWorkflow(params.workflow);
+
   return (
     <Card>
       <div className="form-grid">
+        {anima && (
+          <FieldRow label="Preset">
+            <div className="preset-pills">
+              {ANIMA_PRESETS.map((preset) => {
+                const active =
+                  params.sampler === preset.sampler &&
+                  params.scheduler === preset.scheduler &&
+                  params.steps === preset.steps &&
+                  params.cfg === preset.cfg;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`preset-pill ${active ? "active" : ""}`}
+                    title={`${preset.sampler} / ${preset.scheduler}, ${preset.steps} steps, CFG ${preset.cfg}`}
+                    onClick={() =>
+                      onChange({
+                        sampler: preset.sampler,
+                        scheduler: preset.scheduler,
+                        steps: preset.steps,
+                        cfg: preset.cfg,
+                      })
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </FieldRow>
+        )}
         <FieldRow label="Sampler">
           <Select
             value={params.sampler}
@@ -220,45 +372,56 @@ function SamplerCard({ kind, params, lists, onChange }: Props) {
           <Menu
             align="right"
             trigger={(open) => <IconButton icon="plus" title="Add addon" onClick={open} />}
-            items={(Object.keys(ADDON_LABELS) as AddonType[]).map((type) => ({
-              label: ADDON_LABELS[type],
-              disabled: usedAddons.has(type) && !REPEATABLE_ADDONS.includes(type),
-              onSelect: () => addAddon(type),
-            }))}
+            items={(Object.keys(ADDON_LABELS) as AddonType[]).map((type) => {
+              const supported = isAddonSupported(type, params.workflow);
+              return {
+                label: ADDON_LABELS[type],
+                hint: supported ? undefined : "SD / SDXL",
+                disabled: !supported || (usedAddons.has(type) && !REPEATABLE_ADDONS.includes(type)),
+                onSelect: () => addAddon(type),
+              };
+            })}
           />
         </div>
       </div>
-      {params.addons.map((addon) => (
-        <div key={addon.id} className="addon-block">
-          <div className="addon-row">
-            <Toggle checked={addon.enabled} onChange={(enabled) => updateAddon(addon.id, { enabled })} />
-            <span>{ADDON_LABELS[addon.type]}</span>
-            <span className="spacer" />
-            {editAddons ? (
-              <IconButton
-                icon="trash"
-                title="Remove"
-                onClick={() => onChange({ addons: params.addons.filter((a) => a.id !== addon.id) })}
-              />
-            ) : (
-              <IconButton
-                icon={addon.expanded ? "chevronUp" : "chevronDown"}
-                title={addon.expanded ? "Collapse" : "Expand"}
-                onClick={() => updateAddon(addon.id, { expanded: !addon.expanded })}
-              />
+      {params.addons.map((addon) => {
+        const supported = isAddonSupported(addon.type, params.workflow);
+        return (
+          <div key={addon.id} className="addon-block">
+            <div className="addon-row">
+              <Toggle checked={addon.enabled} onChange={(enabled) => updateAddon(addon.id, { enabled })} />
+              <span className={supported ? undefined : "muted"}>{ADDON_LABELS[addon.type]}</span>
+              <span className="spacer" />
+              {editAddons ? (
+                <IconButton
+                  icon="trash"
+                  title="Remove"
+                  onClick={() => onChange({ addons: params.addons.filter((a) => a.id !== addon.id) })}
+                />
+              ) : (
+                <IconButton
+                  icon={addon.expanded ? "chevronUp" : "chevronDown"}
+                  title={addon.expanded ? "Collapse" : "Expand"}
+                  onClick={() => updateAddon(addon.id, { expanded: !addon.expanded })}
+                />
+              )}
+            </div>
+            {!supported && addon.enabled && (
+              <div className="addon-note warning">Not supported with Anima models. Turn this off before generating.</div>
+            )}
+            {addon.expanded && !editAddons && (
+              <AddonSettings addon={addon} lists={lists} update={(patch) => updateAddon(addon.id, patch)} />
             )}
           </div>
-          {addon.expanded && !editAddons && (
-            <AddonSettings addon={addon} lists={lists} update={(patch) => updateAddon(addon.id, patch)} />
-          )}
-        </div>
-      ))}
+        );
+      })}
     </Card>
   );
 }
 
 function StepsSection({ params, lists, onChange }: Omit<Props, "kind">) {
   const [editing, setEditing] = useState(false);
+  const anima = isAnimaWorkflow(params.workflow);
 
   const update = (id: string, patch: Partial<StepModule>) =>
     onChange({ modules: params.modules.map((m) => (m.id === id ? { ...m, ...patch } : m)) });
@@ -279,57 +442,72 @@ function StepsSection({ params, lists, onChange }: Omit<Props, "kind">) {
           <Menu
             align="right"
             trigger={(open) => <IconButton icon="plus" title="Add step" onClick={open} />}
-            items={(Object.keys(STEP_MODULE_LABELS) as StepModuleType[]).map((type) => ({
-              label: STEP_MODULE_LABELS[type],
-              onSelect: () => onChange({ modules: [...params.modules, createStepModule(type)] }),
-            }))}
+            items={(Object.keys(STEP_MODULE_LABELS) as StepModuleType[]).map((type) => {
+              const supported = isStepSupported(type, params.workflow);
+              return {
+                label: STEP_MODULE_LABELS[type],
+                hint: supported ? undefined : "SD / SDXL",
+                disabled: !supported,
+                onSelect: () => onChange({ modules: [...params.modules, createStepModule(type)] }),
+              };
+            })}
           />
         </div>
       </div>
 
-      {params.modules.map((module, index) => (
-        <Card key={module.id} className="module-card">
-          <div className="module-header">
-            <Toggle checked={module.enabled} onChange={(enabled) => update(module.id, { enabled })} />
-            <span className="module-title">
-              {index + 1}.{STEP_MODULE_LABELS[module.type]}
-            </span>
-            {editing ? (
-              <div className="section-actions">
-                <IconButton icon="arrowUp" title="Move up" disabled={index === 0} onClick={() => move(index, -1)} />
+      {params.modules.map((module, index) => {
+        const supported = isStepSupported(module.type, params.workflow);
+        return (
+          <Card key={module.id} className="module-card">
+            <div className="module-header">
+              <Toggle checked={module.enabled} onChange={(enabled) => update(module.id, { enabled })} />
+              <span className={`module-title ${supported ? "" : "muted"}`}>
+                {index + 1}.{STEP_MODULE_LABELS[module.type]}
+              </span>
+              {editing ? (
+                <div className="section-actions">
+                  <IconButton icon="arrowUp" title="Move up" disabled={index === 0} onClick={() => move(index, -1)} />
+                  <IconButton
+                    icon="arrowDown"
+                    title="Move down"
+                    disabled={index === params.modules.length - 1}
+                    onClick={() => move(index, 1)}
+                  />
+                  <IconButton
+                    icon="trash"
+                    title="Remove"
+                    onClick={() => onChange({ modules: params.modules.filter((m) => m.id !== module.id) })}
+                  />
+                </div>
+              ) : (
                 <IconButton
-                  icon="arrowDown"
-                  title="Move down"
-                  disabled={index === params.modules.length - 1}
-                  onClick={() => move(index, 1)}
+                  icon={module.expanded ? "chevronUp" : "chevronDown"}
+                  title={module.expanded ? "Collapse" : "Expand"}
+                  onClick={() => update(module.id, { expanded: !module.expanded })}
                 />
-                <IconButton
-                  icon="trash"
-                  title="Remove"
-                  onClick={() => onChange({ modules: params.modules.filter((m) => m.id !== module.id) })}
-                />
-              </div>
-            ) : (
-              <IconButton
-                icon={module.expanded ? "chevronUp" : "chevronDown"}
-                title={module.expanded ? "Collapse" : "Expand"}
-                onClick={() => update(module.id, { expanded: !module.expanded })}
-              />
+              )}
+            </div>
+            {!supported && module.enabled && (
+              <div className="addon-note warning">Not supported with Anima models. Turn this off before generating.</div>
             )}
-          </div>
-          {module.expanded && !editing && <ModuleSettings module={module} lists={lists} update={(p) => update(module.id, p)} />}
-        </Card>
-      ))}
+            {module.expanded && !editing && (
+              <ModuleSettings module={module} anima={anima} lists={lists} update={(p) => update(module.id, p)} />
+            )}
+          </Card>
+        );
+      })}
     </div>
   );
 }
 
 function ModuleSettings({
   module,
+  anima,
   lists,
   update,
 }: {
   module: StepModule;
+  anima: boolean;
   lists: OptionLists;
   update: (patch: Partial<StepModule>) => void;
 }) {
@@ -346,13 +524,18 @@ function ModuleSettings({
           />
         </FieldRow>
         {s.upscaler === "latent" && (
-          <FieldRow label="Method">
-            <Select
-              value={s.latentMethod}
-              options={LATENT_UPSCALE_METHODS}
-              onChange={(latentMethod) => set({ latentMethod: latentMethod as LatentUpscaleMethod })}
-            />
-          </FieldRow>
+          <>
+            <FieldRow label="Method">
+              <Select
+                value={s.latentMethod}
+                options={LATENT_UPSCALE_METHODS}
+                onChange={(latentMethod) => set({ latentMethod: latentMethod as LatentUpscaleMethod })}
+              />
+            </FieldRow>
+            {anima && (
+              <div className="addon-note warning">Latent upscaling degrades Anima results; pick an upscale model instead.</div>
+            )}
+          </>
         )}
         <FieldRow label="Scale">
           <NumberBox value={s.scale} min={1} max={4} step={0.25} decimals={2} onChange={(scale) => set({ scale })} />
@@ -371,6 +554,9 @@ function ModuleSettings({
     const set = (patch: Partial<typeof s>) => update({ refiner: { ...s, ...patch } });
     return (
       <div className="form-grid module-body">
+        {anima && (
+          <div className="addon-note warning">Refiner checkpoints are for SD / SDXL only and cannot be used with Anima.</div>
+        )}
         <FieldRow label="Model">
           <Select value={s.model} options={ensureOption(lists.models, s.model)} onChange={(model) => set({ model })} />
         </FieldRow>
@@ -504,6 +690,22 @@ function AddonSettings({
             />
           </FieldRow>
           <div className="addon-note">For v-prediction models; lowers the over-saturation of a high CFG.</div>
+        </div>
+      );
+    case "flowShift":
+      return (
+        <div className="form-grid addon-body">
+          <FieldRow label="Shift">
+            <NumberBox
+              value={addon.flowShift.shift}
+              min={0}
+              max={20}
+              step={0.05}
+              decimals={2}
+              onChange={(shift) => update({ flowShift: { shift } })}
+            />
+          </FieldRow>
+          <div className="addon-note">Timestep shift for flow-matching models (ModelSamplingAuraFlow).</div>
         </div>
       );
     case "pag":

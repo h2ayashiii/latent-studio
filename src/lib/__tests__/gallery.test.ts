@@ -296,4 +296,51 @@ describe("file name format", () => {
     expect(checkNameFormat("{seed")).not.toBeNull();
     expect(checkNameFormat("seed}")).not.toBeNull();
   });
+
+  it("recalls Anima graph parameters and omits CLIP Skip from Anima A1111 metadata", () => {
+    const item = itemFromFile(
+      file({
+        path: "anima.png",
+        comfyGraph: true,
+        comfyTexts: ["1girl"],
+        comfyParams: {
+          workflow: "anima",
+          model: "Anima/anima-preview2.safetensors",
+          textEncoder: "qwen_3_06b_base.safetensors",
+          vae: "qwen_image_vae.safetensors",
+          weightDtype: "fp8_e4m3fn",
+          clipDevice: "cpu",
+          prompt: "1girl",
+          negativePrompt: "blurry",
+          sampler: "er_sde",
+          scheduler: "simple",
+          steps: 30,
+          cfg: 4,
+        },
+      }),
+    );
+    expect(item.recalled).toMatchObject({
+      workflow: "anima",
+      model: "Anima/anima-preview2.safetensors",
+      textEncoder: "qwen_3_06b_base.safetensors",
+      vae: "qwen_image_vae.safetensors",
+      weightDtype: "fp8_e4m3fn",
+      clipDevice: "cpu",
+      sampler: "er_sde",
+      scheduler: "simple",
+    });
+
+    const animaText = a1111Parameters(
+      "textToImage",
+      {
+        ...createDefaultParams("textToImage"),
+        workflow: "anima",
+        model: "Anima/anima-preview2.safetensors",
+        clipSkip: 2,
+      },
+      { prompt: "1girl", negativePrompt: "" },
+      null,
+    );
+    expect(animaText).not.toContain("Clip skip");
+  });
 });

@@ -8,6 +8,7 @@ import {
   STEP_MODULE_LABELS,
 } from "../../defaults";
 import type { Addon, GenerationParams, InputImage, PromptStyle, ProjectKind, StepModule } from "../../types";
+import { isAnimaWorkflow } from "../comfy/workflow";
 
 /** The PNG text chunk this app adds to every image it generates (ComfyUI's extra_pnginfo) */
 export const METADATA_KEY = "latent-studio";
@@ -191,6 +192,9 @@ export function paramsFromGraph(found: Record<string, unknown>): Partial<Generat
   for (const key of ["prompt", "negativePrompt", "model"] as const) {
     if (typeof found[key] === "string") out[key] = found[key];
   }
+  for (const key of ["vae", "workflow", "textEncoder", "weightDtype", "clipDevice"] as const) {
+    if (typeof found[key] === "string" && found[key] !== "") out[key] = found[key];
+  }
   for (const key of ["steps", "cfg", "seed", "denoise", "width", "height", "clipSkip"] as const) {
     const raw = found[key];
     const num = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
@@ -232,7 +236,7 @@ export function a1111Parameters(
   if (modelHash) settings.push(["Model hash", modelHash]);
   if (model) settings.push(["Model", model]);
   if (kind === "imageToImage") settings.push(["Denoising strength", params.denoise]);
-  if (params.clipSkip > 1) settings.push(["Clip skip", params.clipSkip]);
+  if (!isAnimaWorkflow(params.workflow) && params.clipSkip > 1) settings.push(["Clip skip", params.clipSkip]);
   const hires = params.modules.find((m) => m.enabled && m.type === "hiresFix");
   if (hires) {
     if (kind !== "imageToImage") settings.push(["Denoising strength", hires.hiresFix.denoise]);

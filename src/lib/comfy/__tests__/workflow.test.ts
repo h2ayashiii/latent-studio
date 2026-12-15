@@ -445,3 +445,118 @@ describe("refiner", () => {
     );
   });
 });
+
+describe("anima workflow", () => {
+  const animaParams = (patch: Partial<GenerationParams> = {}): GenerationParams => ({
+    ...createDefaultParams("textToImage"),
+    workflow: "anima",
+    model: "Anima/anima-preview2.safetensors",
+    textEncoder: "qwen_3_06b_base.safetensors",
+    vae: "qwen_image_vae.safetensors",
+    sampler: "er_sde",
+    scheduler: "simple",
+    steps: 30,
+    cfg: 4,
+    prompt: "masterpiece, 1girl",
+    negativePrompt: "worst quality",
+    modules: [],
+    ...patch,
+  });
+
+  it("builds UNETLoader, CLIPLoader, VAELoader, ModelOnly LoRA and ignores clipSkip", () => {
+    const flow = { ...createAddon("flowShift"), flowShift: { shift: 2.5 } };
+    const { prompt } = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({
+        weightDtype: "fp8_e4m3fn",
+        clipDevice: "cpu",
+        clipSkip: 2,
+        prompt: "masterpiece, <lora:style:0.8>",
+        addons: [flow],
+      }),
+      seed: 123,
+    });
+    expectLinksValid(prompt);
+    expect(byClass(prompt, "CheckpointLoaderSimple")).toHaveLength(0);
+    expect(byClass(prompt, "CLIPSetLastLayer")).toHaveLength(0);
+    expect(byClass(prompt, "LoraLoader")).toHaveLength(0);
+
+    const [unetId, unet] = single(prompt, "UNETLoader");
+    expect(unet.inputs).toEqual({
+      unet_name: "Anima/anima-preview2.safetensors",
+      weight_dtype: "fp8_e4m3fn",
+    });
+
+    const [clipId, clip] = single(prompt, "CLIPLoader");
+    expect(clip.inputs).toEqual({
+      clip_name: "qwen_3_06b_base.safetensors",
+      type: "stable_diffusion",
+      device: "cpu",
+    });
+
+    const [vaeId, vae] = single(prompt, "VAELoader");
+    expect(vae.inputs).toEqual({ vae_name: "qwen_image_vae.safetensors" });
+
+    const [loraId, lora] = single(prompt, "LoraLoaderModelOnly");
+    expect(lora.inputs).toEqual({ model: [unetId, 0], lora_name: "style", strength_model: 0.8 });
+
+    const [shiftId, shift] = single(prompt, "ModelSamplingAuraFlow");
+    expect(shift.inputs).toEqual({ model: [loraId, 0], shift: 2.5 });
+
+    const [, sampler] = single(prompt, "KSampler");
+    expect(sampler.inputs.model).toEqual([shiftId, 0]);
+    expect(sampler.inputs.sampler_name).toBe("er_sde");
+    expect(sampler.inputs.scheduler).toBe("simple");
+
+    const texts = byClass(prompt, "CLIPTextEncode");
+    expect(texts).toHaveLength(2);
+    for (const [, node] of texts) {
+      expect(node.inputs.clip).toEqual([clipId, 0]);
+    }
+    const [, decode] = single(prompt, "VAEDecode");
+    expect(decode.inputs.vae).toEqual([vaeId, 0]);
+  });
+
+  it("supports image to image with VAEEncode using VAELoader", () => {
+    const { prompt } = buildWorkflow({
+      kind: "imageToImage",
+      params: animaParams({ denoise: 0.65 }),
+      seed: 10,
+      inputImageName: "ref.png",
+    });
+    expectLinksValid(prompt);
+    const [vaeId] = single(prompt, "VAELoader");
+    const [, encode] = single(prompt, "VAEEncode");
+    expect(encode.inputs.vae).toEqual([vaeId, 0]);
+  });
+
+  it("requires text encoder and VAE", () => {
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ textEncoder: "" }), seed: 1 }),
+    ).toThrow(WorkflowError);
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ vae: "" }), seed: 1 }),
+    ).toThrow(WorkflowError);
+  });
+
+  it("rejects SD-only addons and refiner, and warns on Latent HiresFix", () => {
+    const freeU = createAddon("freeU");
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ addons: [freeU] }), seed: 1 }),
+    ).toThrow(WorkflowError);
+
+    const refiner = { ...createStepModule("refiner"), enabled: true };
+    refiner.refiner = { model: "SDXL/refiner.safetensors", switchAt: 0.8 };
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ modules: [refiner] }), seed: 1 }),
+    ).toThrow(WorkflowError);
+
+    const hires = { ...createStepModule("hiresFix"), enabled: true };
+    const { warnings } = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({ modules: [hires] }),
+      seed: 1,
+    });
+    expect(warnings.some((w) => w.includes("Latent upscaling"))).toBe(true);
+  });
+});
