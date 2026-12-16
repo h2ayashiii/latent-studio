@@ -205,6 +205,7 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
         let Some(ni) = n.get("inputs").and_then(|i| i.as_object()) else { break };
         if let Some(name) = ni.get("ckpt_name").and_then(|v| v.as_str()) {
             out.insert("model".into(), name.into());
+            out.insert("workflow".into(), "auto".into());
             break;
         }
         if let Some(name) = ni.get("unet_name").and_then(|v| v.as_str()) {

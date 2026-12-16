@@ -110,9 +110,10 @@ function algorithmOptions(values: string[], known: Option[]): Option[] {
 
 function labeledOptions(values: string[], known: Option[]): Option[] {
   if (values.length === 0) return known;
+  const labels = new Map(known.map((o) => [o.value, o.label]));
   return values.map((value) => ({
     value,
-    label: known.find((o) => o.value === value)?.label ?? value,
+    label: labels.get(value) ?? value,
   }));
 }
 

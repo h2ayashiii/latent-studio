@@ -33,6 +33,7 @@ import {
   inputImageFromItem,
   itemFromFile,
   itemFromGenerated,
+  mergeRecalledParams,
   type GalleryFile,
   useGallery,
   type GalleryItem,
@@ -151,26 +152,36 @@ export function App() {
   useEffect(() => {
     const opts = comfy.state.options;
     if (!opts) return;
-    setProjects((list) =>
-      list.map((p) => {
+    setProjects((list) => {
+      let changed = false;
+      const next = list.map((p) => {
         if (
           !isAnimaWorkflow(p.params.workflow) &&
           p.params.model &&
           !opts.checkpoints.includes(p.params.model) &&
           opts.diffusionModels.includes(p.params.model)
         ) {
+          changed = true;
+          const clipType =
+            !p.params.clipType || p.params.clipType === "stable_diffusion"
+              ? inferClipType(p.params.model, p.params.textEncoder)
+              : p.params.clipType;
           return {
             ...p,
             params: {
               ...p.params,
               workflow: "anima",
-              clipType: p.params.clipType || inferClipType(p.params.model, p.params.textEncoder),
+              clipType,
             },
           };
         }
         if (!p.params.model) {
-          if (opts.checkpoints[0]) return { ...p, params: { ...p.params, model: opts.checkpoints[0] } };
+          if (opts.checkpoints[0]) {
+            changed = true;
+            return { ...p, params: { ...p.params, model: opts.checkpoints[0] } };
+          }
           if (opts.diffusionModels[0]) {
+            changed = true;
             return {
               ...p,
               params: {
@@ -183,8 +194,9 @@ export function App() {
           }
         }
         return p;
-      }),
-    );
+      });
+      return changed ? next : list;
+    });
   }, [comfy.state.options]);
 
   const updateParams = (patch: Partial<GenerationParams>) =>
@@ -446,9 +458,10 @@ export function App() {
           };
         }
         const { denoise, ...recalled } = full.recalled!;
+        const merged = mergeRecalledParams(p.params, recalled, comfy.state.options?.diffusionModels);
         return {
           ...p,
-          params: { ...p.params, ...recalled, ...(isI2I && denoise !== undefined ? { denoise } : {}), randomizeSeed: false },
+          params: { ...merged, ...(isI2I && denoise !== undefined ? { denoise } : {}), randomizeSeed: false },
         };
       });
       setView("generate");
@@ -475,14 +488,22 @@ export function App() {
           const { denoise: _, ...recalled } = full.recalled!;
           return {
             ...p,
-            params: { ...p.params, ...recalled, randomizeSeed: false },
+            params: {
+              ...mergeRecalledParams(p.params, recalled, comfy.state.options?.diffusionModels),
+              randomizeSeed: false,
+            },
           };
         });
         setActiveId(target.id);
       } else {
         const nextParams = full.params
           ? { ...full.params, inputImage: null, denoise: 1, randomizeSeed: false }
-          : { ...active.params, ...full.recalled, inputImage: null, denoise: 1, randomizeSeed: false };
+          : {
+              ...mergeRecalledParams(active.params, full.recalled!, comfy.state.options?.diffusionModels),
+              inputImage: null,
+              denoise: 1,
+              randomizeSeed: false,
+            };
         addProject("textToImage", nextParams);
       }
       setView("generate");
@@ -499,7 +520,12 @@ export function App() {
         setActiveId(target.id);
       } else {
         const full = item.path && !item.detailsLoaded && item.hasParams ? await gallery.loadDetails(item) : item;
-        addProject("imageToImage", { ...(full.params ?? { ...active.params, ...full.recalled }), inputImage, denoise: 0.7 });
+        const baseParams = full.params
+          ? full.params
+          : full.recalled
+            ? mergeRecalledParams(active.params, full.recalled, comfy.state.options?.diffusionModels)
+            : active.params;
+        addProject("imageToImage", { ...baseParams, inputImage, denoise: 0.7 });
       }
       setView("generate");
     })();

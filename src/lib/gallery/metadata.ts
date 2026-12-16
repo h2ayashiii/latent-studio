@@ -1,6 +1,7 @@
 import {
   ADDON_LABELS,
   createDefaultParams,
+  inferClipType,
   normalizeAddon,
   normalizeStepModule,
   SAMPLERS,
@@ -260,3 +261,49 @@ export function a1111Parameters(
     settings.map(([k, v]) => `${k}: ${quote(String(v))}`).join(", "),
   ].join("\n");
 }
+
+/**
+ * Merges partial parameters recalled from an external PNG (A1111 or ComfyUI) into the current
+ * project's parameters, resetting architecture-specific model fields when switching between
+ * SD/SDXL checkpoints and standalone diffusion models (Anima / Krea 2 / MOSS-Image).
+ */
+export function mergeRecalledParams(
+  base: GenerationParams,
+  recalled: Partial<GenerationParams>,
+  diffusionModels?: string[],
+): GenerationParams {
+  const wasAnima = isAnimaWorkflow(base.workflow);
+  const targetAnima =
+    recalled.workflow !== undefined
+      ? isAnimaWorkflow(recalled.workflow)
+      : recalled.model !== undefined
+        ? !!diffusionModels?.includes(recalled.model)
+        : wasAnima;
+
+  if (targetAnima && !wasAnima) {
+    const model = recalled.model ?? base.model;
+    const textEncoder = recalled.textEncoder ?? "";
+    return {
+      ...base,
+      ...recalled,
+      workflow: "anima",
+      textEncoder,
+      vae: recalled.vae ?? "",
+      clipType: recalled.clipType ?? inferClipType(model, textEncoder),
+    };
+  }
+  if (!targetAnima && wasAnima) {
+    return {
+      ...base,
+      ...recalled,
+      workflow: "auto",
+      textEncoder: recalled.textEncoder ?? "",
+      vae: recalled.vae ?? "",
+      clipType: recalled.clipType ?? "stable_diffusion",
+      weightDtype: "default",
+      clipDevice: "default",
+    };
+  }
+  return { ...base, ...recalled };
+}
+

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ADDON_LABELS,
   createAddon,
@@ -58,7 +58,16 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
   const [showSettings, setShowSettings] = useState(false);
   const anima = isAnimaWorkflow(params.workflow);
   const selectValue = params.model ? `${anima ? "diffusion_models" : "checkpoints"}:${params.model}` : "";
-  const modelOptions = ensureOption(combinedModelOptions(lists), selectValue);
+  const combinedModels = useMemo(() => combinedModelOptions(lists), [lists]);
+  const modelOptions = useMemo(() => ensureOption(combinedModels, selectValue), [combinedModels, selectValue]);
+  const textEncoderOptions = useMemo(
+    () => ensureOption(anima ? lists.animaTextEncoders : lists.textEncoders, params.textEncoder),
+    [anima, lists.animaTextEncoders, lists.textEncoders, params.textEncoder],
+  );
+  const vaeOptions = useMemo(
+    () => ensureOption(anima ? lists.animaVaes : lists.vaes, params.vae),
+    [anima, lists.animaVaes, lists.vaes, params.vae],
+  );
 
   const handleModelChange = (rawValue: string) => {
     if (rawValue.startsWith("diffusion_models:")) {
@@ -122,7 +131,7 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
           <label>Text Enc.</label>
           <Select
             value={params.textEncoder}
-            options={ensureOption(anima ? lists.animaTextEncoders : lists.textEncoders, params.textEncoder)}
+            options={textEncoderOptions}
             placeholder={anima ? "Select Text Encoder" : undefined}
             onChange={handleTextEncoderChange}
           />
@@ -136,7 +145,7 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
           <label>VAE</label>
           <Select
             value={params.vae}
-            options={ensureOption(anima ? lists.animaVaes : lists.vaes, params.vae)}
+            options={vaeOptions}
             placeholder={anima ? "Select VAE" : undefined}
             onChange={(vae) => onChange({ vae })}
           />

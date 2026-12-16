@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Option } from "../defaults";
 import { Icon, type IconName } from "./Icon";
 
@@ -68,15 +68,16 @@ export function Select({
   onChange: (value: string) => void;
   placeholder?: string;
 }) {
-  const hasGroups = options.some((o) => o.group);
-  const groups: { name: string | undefined; items: Option[] }[] = [];
-  if (hasGroups) {
+  const groups = useMemo(() => {
+    if (!options.some((o) => o.group)) return null;
+    const out: { name: string | undefined; items: Option[] }[] = [];
     for (const o of options) {
-      const last = groups[groups.length - 1];
+      const last = out[out.length - 1];
       if (last && last.name === o.group) last.items.push(o);
-      else groups.push({ name: o.group, items: [o] });
+      else out.push({ name: o.group, items: [o] });
     }
-  }
+    return out;
+  }, [options]);
   return (
     <div className="select">
       <select value={value} onChange={(e) => onChange(e.target.value)}>
@@ -85,7 +86,7 @@ export function Select({
             {placeholder}
           </option>
         )}
-        {hasGroups
+        {groups
           ? groups.map((g, i) =>
               g.name ? (
                 <optgroup key={`${g.name}-${i}`} label={g.name}>
