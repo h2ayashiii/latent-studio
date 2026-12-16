@@ -6,10 +6,12 @@ export type StepModuleType = "refiner" | "hiresFix" | "upscaler" | "faceDetailer
 /** An option added to the sampler (the "Addons" list) */
 export type AddonType =
   | "freeU"
+  | "kohyaDeepShrink"
   | "controlNet"
   | "ipAdapter"
   | "layerDiffuse"
   | "rescaleCfg"
+  | "cfgZeroStar"
   | "flowShift"
   | "pag"
   | "sag";
@@ -105,12 +107,24 @@ export interface LayerDiffuseSettings {
   weight: number;
 }
 
+/** Kohya Deep Shrink (PatchModelAddDownscale): shrinks intermediate UNet blocks at high resolution */
+export interface KohyaDeepShrinkSettings {
+  blockNumber: number;
+  downscaleFactor: number;
+  startPercent: number;
+  endPercent: number;
+  downscaleAfterSkip: boolean;
+  downscaleMethod: LatentUpscaleMethod;
+  upscaleMethod: LatentUpscaleMethod;
+}
+
 export interface Addon {
   id: string;
   type: AddonType;
   enabled: boolean;
   expanded: boolean;
   freeU: FreeUSettings;
+  kohyaDeepShrink: KohyaDeepShrinkSettings;
   rescaleCfg: { multiplier: number };
   flowShift: { shift: number };
   pag: { scale: number };

@@ -7,6 +7,7 @@ import type { ComfyPrompt } from "./client";
 
 const ANIMA_UNSUPPORTED_ADDONS = new Set<AddonType>([
   "freeU",
+  "kohyaDeepShrink",
   "controlNet",
   "ipAdapter",
   "layerDiffuse",
@@ -297,8 +298,31 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
         model = out(g.add("FreeU_V2", { model, b1, b2, s1, s2 }, label));
         break;
       }
+      case "kohyaDeepShrink": {
+        const s = addon.kohyaDeepShrink;
+        model = out(
+          g.add(
+            "PatchModelAddDownscale",
+            {
+              model,
+              block_number: s.blockNumber,
+              downscale_factor: s.downscaleFactor,
+              start_percent: s.startPercent,
+              end_percent: s.endPercent,
+              downscale_after_skip: s.downscaleAfterSkip,
+              downscale_method: s.downscaleMethod,
+              upscale_method: s.upscaleMethod,
+            },
+            label,
+          ),
+        );
+        break;
+      }
       case "rescaleCfg":
         model = out(g.add("RescaleCFG", { model, multiplier: addon.rescaleCfg.multiplier }, label));
+        break;
+      case "cfgZeroStar":
+        model = out(g.add("CFGZeroStar", { model }, label));
         break;
       case "flowShift":
         model = out(g.add("ModelSamplingAuraFlow", { model, shift: addon.flowShift.shift }, label));

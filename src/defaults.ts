@@ -122,7 +122,9 @@ export const ADDON_LABELS: Record<AddonType, string> = {
   controlNet: "ControlNet",
   ipAdapter: "IPAdapter",
   freeU: "FreeU",
+  kohyaDeepShrink: "Kohya Deep Shrink",
   rescaleCfg: "Rescale CFG",
+  cfgZeroStar: "CFGZeroStar",
   flowShift: "Flow Shift",
   pag: "Perturbed Attention Guidance",
   sag: "Self-Attention Guidance",
@@ -183,6 +185,15 @@ export function createAddon(type: AddonType): Addon {
     enabled: true,
     expanded: true,
     freeU: { b1: 1.3, b2: 1.4, s1: 0.9, s2: 0.2 },
+    kohyaDeepShrink: {
+      blockNumber: 3,
+      downscaleFactor: 2,
+      startPercent: 0,
+      endPercent: 0.35,
+      downscaleAfterSkip: true,
+      downscaleMethod: "bicubic",
+      upscaleMethod: "bicubic",
+    },
     rescaleCfg: { multiplier: 0.7 },
     flowShift: { shift: 1.73 },
     pag: { scale: 3 },
@@ -197,7 +208,17 @@ export function createAddon(type: AddonType): Addon {
 export function normalizeAddon(saved: Partial<Addon> & { type: AddonType }): Addon {
   const base = createAddon(saved.type);
   const merged = { ...base, ...saved } as Addon;
-  for (const key of ["freeU", "rescaleCfg", "flowShift", "pag", "sag", "controlNet", "ipAdapter", "layerDiffuse"] as const) {
+  for (const key of [
+    "freeU",
+    "kohyaDeepShrink",
+    "rescaleCfg",
+    "flowShift",
+    "pag",
+    "sag",
+    "controlNet",
+    "ipAdapter",
+    "layerDiffuse",
+  ] as const) {
     merged[key] = { ...base[key], ...(saved[key] ?? {}) } as never;
   }
   return merged;

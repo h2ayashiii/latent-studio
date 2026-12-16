@@ -562,4 +562,41 @@ describe("anima workflow", () => {
     });
     expect(warnings.some((w) => w.includes("Latent upscaling"))).toBe(true);
   });
+
+  it("supports CFGZeroStar on both SD/SDXL and Anima, and restricts Kohya Deep Shrink to SD/SDXL", () => {
+    const cfgZero = createAddon("cfgZeroStar");
+    const shrink = createAddon("kohyaDeepShrink");
+
+    const sd = buildWorkflow({
+      kind: "textToImage",
+      params: params({ modules: [], addons: [shrink, cfgZero] }),
+      seed: 1,
+    });
+    expectLinksValid(sd.prompt);
+    const [shrinkId, shrinkNode] = single(sd.prompt, "PatchModelAddDownscale");
+    expect(shrinkNode.inputs).toMatchObject({
+      block_number: 3,
+      downscale_factor: 2,
+      start_percent: 0,
+      end_percent: 0.35,
+      downscale_after_skip: true,
+      downscale_method: "bicubic",
+      upscale_method: "bicubic",
+    });
+    const [cfgId, cfgNode] = single(sd.prompt, "CFGZeroStar");
+    expect(cfgNode.inputs.model).toEqual([shrinkId, 0]);
+    expect(single(sd.prompt, "KSampler")[1].inputs.model).toEqual([cfgId, 0]);
+
+    const anima = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({ addons: [cfgZero] }),
+      seed: 1,
+    });
+    expectLinksValid(anima.prompt);
+    single(anima.prompt, "CFGZeroStar");
+
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ addons: [shrink] }), seed: 1 }),
+    ).toThrow(WorkflowError);
+  });
 });

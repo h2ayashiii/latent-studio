@@ -628,6 +628,54 @@ function AddonSettings({
           <div className="addon-note">For v-prediction models; lowers the over-saturation of a high CFG.</div>
         </div>
       );
+    case "cfgZeroStar":
+      return (
+        <div className="form-grid addon-body">
+          <div className="addon-note">
+            Applies CFG-Zero* guidance scaling to stabilize CFG and improve prompt adherence.
+          </div>
+        </div>
+      );
+    case "kohyaDeepShrink": {
+      const s = addon.kohyaDeepShrink;
+      const set = (patch: Partial<typeof s>) => update({ kohyaDeepShrink: { ...s, ...patch } });
+      return (
+        <div className="form-grid addon-body">
+          <FieldRow label="Block">
+            <NumberBox value={s.blockNumber} min={1} max={32} onChange={(blockNumber) => set({ blockNumber })} />
+          </FieldRow>
+          <FieldRow label="Downscale">
+            <NumberBox value={s.downscaleFactor} min={0.1} max={9} step={0.1} decimals={2} onChange={(downscaleFactor) => set({ downscaleFactor })} />
+          </FieldRow>
+          <FieldRow label="Start">
+            <Slider value={s.startPercent} min={0} max={1} step={0.01} onChange={(startPercent) => set({ startPercent })} />
+          </FieldRow>
+          <FieldRow label="End">
+            <Slider value={s.endPercent} min={0} max={1} step={0.01} onChange={(endPercent) => set({ endPercent })} />
+          </FieldRow>
+          <FieldRow label="After skip">
+            <Toggle checked={s.downscaleAfterSkip} onChange={(downscaleAfterSkip) => set({ downscaleAfterSkip })} />
+          </FieldRow>
+          <FieldRow label="Down method">
+            <Select
+              value={s.downscaleMethod}
+              options={LATENT_UPSCALE_METHODS}
+              onChange={(downscaleMethod) => set({ downscaleMethod: downscaleMethod as LatentUpscaleMethod })}
+            />
+          </FieldRow>
+          <FieldRow label="Up method">
+            <Select
+              value={s.upscaleMethod}
+              options={LATENT_UPSCALE_METHODS}
+              onChange={(upscaleMethod) => set({ upscaleMethod: upscaleMethod as LatentUpscaleMethod })}
+            />
+          </FieldRow>
+          <div className="addon-note">
+            Shrinks intermediate UNet blocks early in sampling to reduce duplicate subjects above 1024px (SD / SDXL).
+          </div>
+        </div>
+      );
+    }
     case "flowShift":
       return (
         <div className="form-grid addon-body">
