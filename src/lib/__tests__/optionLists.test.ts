@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SAMPLERS, SCHEDULERS } from "../../defaults";
-import { formatAlgorithmLabel, getOptionLists, sortOptionsDesc } from "../optionLists";
+import { combinedModelOptions, ensureOption, formatAlgorithmLabel, getOptionLists, sortOptionsDesc } from "../optionLists";
 import type { ComfyOptions } from "../useComfy";
 
 describe("optionLists", () => {
@@ -25,7 +25,12 @@ describe("optionLists", () => {
   it("formats and sorts ComfyUI-provided samplers and schedulers in descending order", () => {
     const mockOptions: ComfyOptions = {
       checkpoints: [],
-      vaes: [],
+      diffusionModels: ["Anima/anima-preview2.safetensors"],
+      textEncoders: ["qwen_3_06b_base.safetensors"],
+      clipTypes: ["stable_diffusion", "krea2", "moss_image"],
+      weightDtypes: ["default", "fp8_e4m3fn"],
+      clipDevices: ["default", "cpu"],
+      vaes: ["qwen_image_vae.safetensors"],
       upscaleModels: [],
       samplers: ["euler", "dpmpp_2m_sde_gpu", "res_multistep"],
       schedulers: ["beta", "linear_quadratic", "normal"],
@@ -57,5 +62,43 @@ describe("optionLists", () => {
       { value: "linear_quadratic", label: "Linear Quadratic" },
       { value: "beta", label: "Beta" },
     ]);
+    expect(lists.diffusionModels).toEqual([
+      { value: "Anima/anima-preview2.safetensors", label: "Anima/anima-preview2" },
+    ]);
+    expect(lists.textEncoders).toEqual([
+      { value: "", label: "Default (from model)" },
+      { value: "qwen_3_06b_base.safetensors", label: "qwen_3_06b_base" },
+    ]);
+    expect(lists.animaTextEncoders).toEqual([
+      { value: "qwen_3_06b_base.safetensors", label: "qwen_3_06b_base" },
+    ]);
+    expect(lists.clipTypes).toEqual([
+      { value: "stable_diffusion", label: "Stable Diffusion / Anima" },
+      { value: "krea2", label: "Krea 2" },
+      { value: "moss_image", label: "MOSS-Image" },
+    ]);
+    expect(lists.animaVaes).toEqual([
+      { value: "qwen_image_vae.safetensors", label: "qwen_image_vae" },
+    ]);
+    expect(lists.weightDtypes).toEqual([
+      { value: "default", label: "Default" },
+      { value: "fp8_e4m3fn", label: "FP8 (e4m3fn)" },
+    ]);
+    expect(lists.clipDevices).toEqual([
+      { value: "default", label: "Default (GPU)" },
+      { value: "cpu", label: "CPU" },
+    ]);
+    const combined = combinedModelOptions(lists);
+    expect(combined).toEqual([
+      {
+        value: "diffusion_models:Anima/anima-preview2.safetensors",
+        label: "Anima/anima-preview2",
+        group: "Diffusion Models (Anima / Krea 2 / MOSS)",
+      },
+    ]);
+    expect(ensureOption(combined, "diffusion_models:missing.safetensors").at(-1)).toEqual({
+      value: "diffusion_models:missing.safetensors",
+      label: "missing (not found)",
+    });
   });
 });

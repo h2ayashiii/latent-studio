@@ -1,5 +1,10 @@
 import {
+  ANIMA_CLIP_DEVICES,
+  ANIMA_WEIGHT_DTYPES,
+  CLIP_TYPES,
+  SAMPLE_DIFFUSION_MODELS,
   SAMPLE_MODELS,
+  SAMPLE_TEXT_ENCODERS,
   SAMPLE_UPSCALERS,
   SAMPLE_VAES,
   SAMPLERS,
@@ -11,7 +16,14 @@ import type { ComfyOptions } from "./useComfy";
 /** The choices shown in the Config panel: from ComfyUI when connected, sample values otherwise */
 export interface OptionLists {
   models: Option[];
+  diffusionModels: Option[];
+  textEncoders: Option[];
+  animaTextEncoders: Option[];
+  clipTypes: Option[];
+  weightDtypes: Option[];
+  clipDevices: Option[];
   vaes: Option[];
+  animaVaes: Option[];
   /** For HiresFix: latent upscaling plus the upscale models */
   hiresUpscalers: Option[];
   upscaleModels: Option[];
@@ -96,15 +108,32 @@ function algorithmOptions(values: string[], known: Option[]): Option[] {
   return sortOptionsDesc(values.map((value) => ({ value, label: formatAlgorithmLabel(value, known) })));
 }
 
+function labeledOptions(values: string[], known: Option[]): Option[] {
+  if (values.length === 0) return known;
+  const labels = new Map(known.map((o) => [o.value, o.label]));
+  return values.map((value) => ({
+    value,
+    label: labels.get(value) ?? value,
+  }));
+}
+
 const files = (values: string[]): Option[] => values.map((value) => ({ value, label: stripExtension(value) }));
 
+const DEFAULT_FROM_MODEL: Option = { value: "", label: "Default (from model)" };
 const LATENT_OPTION: Option = { value: "latent", label: "Latent" };
 
 export function getOptionLists(options: ComfyOptions | null): OptionLists {
   if (!options) {
     return {
       models: SAMPLE_MODELS,
+      diffusionModels: SAMPLE_DIFFUSION_MODELS,
+      textEncoders: [DEFAULT_FROM_MODEL, ...SAMPLE_TEXT_ENCODERS],
+      animaTextEncoders: SAMPLE_TEXT_ENCODERS,
+      clipTypes: CLIP_TYPES,
+      weightDtypes: ANIMA_WEIGHT_DTYPES,
+      clipDevices: ANIMA_CLIP_DEVICES,
       vaes: SAMPLE_VAES,
+      animaVaes: SAMPLE_VAES.filter((v) => v.value !== ""),
       hiresUpscalers: SAMPLE_UPSCALERS,
       upscaleModels: SAMPLE_UPSCALERS.filter((u) => u.value !== "latent"),
       samplers: sortOptionsDesc(SAMPLERS),
@@ -114,9 +143,18 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
     };
   }
   const upscaleModels = files(options.upscaleModels);
+  const textEncoderFiles = files(options.textEncoders);
+  const vaeFiles = files(options.vaes);
   return {
     models: files(options.checkpoints),
-    vaes: [{ value: "", label: "Default (from model)" }, ...files(options.vaes)],
+    diffusionModels: files(options.diffusionModels),
+    textEncoders: [DEFAULT_FROM_MODEL, ...textEncoderFiles],
+    animaTextEncoders: textEncoderFiles,
+    clipTypes: labeledOptions(options.clipTypes, CLIP_TYPES),
+    weightDtypes: labeledOptions(options.weightDtypes, ANIMA_WEIGHT_DTYPES),
+    clipDevices: labeledOptions(options.clipDevices, ANIMA_CLIP_DEVICES),
+    vaes: [DEFAULT_FROM_MODEL, ...vaeFiles],
+    animaVaes: vaeFiles,
     hiresUpscalers: [LATENT_OPTION, ...upscaleModels],
     upscaleModels,
     samplers: algorithmOptions(options.samplers, SAMPLERS),
@@ -136,8 +174,21 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
   };
 }
 
+/** Combines SD/SDXL checkpoints and standalone diffusion models into one grouped dropdown list */
+export function combinedModelOptions(lists: OptionLists): Option[] {
+  return [
+    ...lists.models.map((o) => ({ ...o, value: `checkpoints:${o.value}`, group: "SD / SDXL (Checkpoints)" })),
+    ...lists.diffusionModels.map((o) => ({
+      ...o,
+      value: `diffusion_models:${o.value}`,
+      group: "Diffusion Models (Anima / Krea 2 / MOSS)",
+    })),
+  ];
+}
+
 /** Keeps a value that is not in the list visible instead of showing an empty select */
 export function ensureOption(list: Option[], value: string): Option[] {
   if (!value || list.some((o) => o.value === value)) return list;
-  return [...list, { value, label: `${stripExtension(value)} (not found)` }];
+  const raw = value.replace(/^(checkpoints|diffusion_models):/, "");
+  return [...list, { value, label: `${stripExtension(raw)} (not found)` }];
 }

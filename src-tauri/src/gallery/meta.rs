@@ -199,14 +199,56 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
     // Model: follow the model input through LoRA loaders and patches to the loader
     let model_link = inputs.get("model").or_else(|| guider.and_then(|g| g.get("model")));
     let mut node = linked(nodes, model_link);
+    let mut is_unet_loader = false;
     for _ in 0..32 {
         let Some(n) = node else { break };
         let Some(ni) = n.get("inputs").and_then(|i| i.as_object()) else { break };
-        if let Some(name) = ni.get("ckpt_name").or_else(|| ni.get("unet_name")).and_then(|v| v.as_str()) {
+        if let Some(name) = ni.get("ckpt_name").and_then(|v| v.as_str()) {
             out.insert("model".into(), name.into());
+            out.insert("workflow".into(), "auto".into());
+            break;
+        }
+        if let Some(name) = ni.get("unet_name").and_then(|v| v.as_str()) {
+            out.insert("model".into(), name.into());
+            is_unet_loader = true;
+            if let Some(dtype) = ni.get("weight_dtype").and_then(|v| v.as_str()) {
+                out.insert("weightDtype".into(), dtype.into());
+            }
             break;
         }
         node = linked(nodes, ni.get("model"));
+    }
+    for id in &ids {
+        let Some(n) = nodes.get(*id) else { continue };
+        if n.get("class_type").and_then(|c| c.as_str()) != Some("CLIPLoader") {
+            continue;
+        }
+        let Some(ni) = n.get("inputs").and_then(|i| i.as_object()) else { continue };
+        let te_type = ni.get("type").and_then(|v| v.as_str());
+        if is_unet_loader {
+            out.insert("workflow".into(), "anima".into());
+        }
+        if let Some(clip_name) = ni.get("clip_name").and_then(|v| v.as_str()) {
+            out.insert("textEncoder".into(), clip_name.into());
+        }
+        if let Some(te_type) = te_type {
+            out.insert("clipType".into(), te_type.into());
+        }
+        if let Some(device) = ni.get("device").and_then(|v| v.as_str()) {
+            out.insert("clipDevice".into(), device.into());
+        }
+        break;
+    }
+    // External VAE (used by Anima or when overriding checkpoint VAE)
+    for id in &ids {
+        let Some(n) = nodes.get(*id) else { continue };
+        if n.get("class_type").and_then(|c| c.as_str()) != Some("VAELoader") {
+            continue;
+        }
+        if let Some(vae) = n.get("inputs").and_then(|i| i.get("vae_name")).and_then(|v| v.as_str()) {
+            out.insert("vae".into(), vae.into());
+            break;
+        }
     }
     // CLIP Skip: CLIPSetLastLayer uses negative stop_at_clip_layer (e.g. -2 -> clipSkip 2)
     for id in &ids {
@@ -617,6 +659,61 @@ pub mod tests {
         assert_eq!((p["width"].as_u64(), p["height"].as_u64()), (Some(1024), Some(1024)));
         assert_eq!(p["prompt"], "sunrise");
         assert_eq!(p["negativePrompt"], "dark");
+    }
+
+    #[test]
+    fn reads_anima_unet_clip_and_vae_graph() {
+        let graph: serde_json::Value = serde_json::from_str(
+            r#"{
+              "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "Anima/anima-preview2.safetensors", "weight_dtype": "fp8_e4m3fn"}},
+              "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_06b_base.safetensors", "type": "stable_diffusion", "device": "cpu"}},
+              "3": {"class_type": "VAELoader", "inputs": {"vae_name": "qwen_image_vae.safetensors"}},
+              "4": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": "style.safetensors", "strength_model": 0.8}},
+              "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "masterpiece, 1girl", "clip": ["2", 0]}},
+              "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "worst quality", "clip": ["2", 0]}},
+              "7": {"class_type": "EmptyLatentImage", "inputs": {"width": 896, "height": 1152}},
+              "8": {"class_type": "KSampler", "inputs": {
+                "model": ["4", 0], "positive": ["5", 0], "negative": ["6", 0], "latent_image": ["7", 0],
+                "seed": 42, "steps": 30, "cfg": 4.0, "sampler_name": "er_sde", "scheduler": "simple", "denoise": 1.0
+              }}
+            }"#,
+        )
+        .unwrap();
+        let p = graph_params(&graph).unwrap();
+        assert_eq!(p["workflow"], "anima");
+        assert_eq!(p["model"], "Anima/anima-preview2.safetensors");
+        assert_eq!(p["weightDtype"], "fp8_e4m3fn");
+        assert_eq!(p["textEncoder"], "qwen_3_06b_base.safetensors");
+        assert_eq!(p["clipType"], "stable_diffusion");
+        assert_eq!(p["clipDevice"], "cpu");
+        assert_eq!(p["vae"], "qwen_image_vae.safetensors");
+        assert_eq!(p["sampler"], "er_sde");
+        assert_eq!(p["scheduler"], "simple");
+    }
+
+    #[test]
+    fn reads_krea2_and_moss_clip_types_from_graph() {
+        let graph: serde_json::Value = serde_json::from_str(
+            r#"{
+              "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "moss_image_sft_int8.safetensors", "weight_dtype": "default"}},
+              "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3.5_9b_int8.safetensors", "type": "moss_image"}},
+              "3": {"class_type": "VAELoader", "inputs": {"vae_name": "flux2-vae.safetensors"}},
+              "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "a city", "clip": ["2", 0]}},
+              "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}},
+              "6": {"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1024}},
+              "7": {"class_type": "KSampler", "inputs": {
+                "model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0],
+                "seed": 7, "steps": 25, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple", "denoise": 1.0
+              }}
+            }"#,
+        )
+        .unwrap();
+        let p = graph_params(&graph).unwrap();
+        assert_eq!(p["workflow"], "anima");
+        assert_eq!(p["model"], "moss_image_sft_int8.safetensors");
+        assert_eq!(p["textEncoder"], "qwen3.5_9b_int8.safetensors");
+        assert_eq!(p["clipType"], "moss_image");
+        assert_eq!(p["vae"], "flux2-vae.safetensors");
     }
 
     /// TIFF bytes (little endian) with IFD0 tags and an Exif IFD holding a UserComment

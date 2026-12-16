@@ -13,6 +13,7 @@ import {
   imageModels,
   itemFromFile,
   itemFromSummary,
+  mergeRecalledParams,
   metadataFor,
   paramsFromMetadata,
   parseParametersText,
@@ -296,4 +297,98 @@ describe("file name format", () => {
     expect(checkNameFormat("{seed")).not.toBeNull();
     expect(checkNameFormat("seed}")).not.toBeNull();
   });
+
+  it("recalls Anima graph parameters and omits CLIP Skip from Anima A1111 metadata", () => {
+    const item = itemFromFile(
+      file({
+        path: "anima.png",
+        comfyGraph: true,
+        comfyTexts: ["1girl"],
+        comfyParams: {
+          workflow: "anima",
+          model: "Krea2/krea2_turbo_fp8_scaled.safetensors",
+          textEncoder: "qwen3vl_4b_fp8_scaled.safetensors",
+          clipType: "krea2",
+          vae: "qwen_image_vae.safetensors",
+          weightDtype: "fp8_e4m3fn",
+          clipDevice: "cpu",
+          prompt: "1girl",
+          negativePrompt: "blurry",
+          sampler: "er_sde",
+          scheduler: "simple",
+          steps: 30,
+          cfg: 4,
+        },
+      }),
+    );
+    expect(item.recalled).toMatchObject({
+      workflow: "anima",
+      model: "Krea2/krea2_turbo_fp8_scaled.safetensors",
+      textEncoder: "qwen3vl_4b_fp8_scaled.safetensors",
+      clipType: "krea2",
+      vae: "qwen_image_vae.safetensors",
+      weightDtype: "fp8_e4m3fn",
+      clipDevice: "cpu",
+      sampler: "er_sde",
+      scheduler: "simple",
+    });
+
+    const animaText = a1111Parameters(
+      "textToImage",
+      {
+        ...createDefaultParams("textToImage"),
+        workflow: "anima",
+        model: "Anima/anima-preview2.safetensors",
+        clipSkip: 2,
+      },
+      { prompt: "1girl", negativePrompt: "" },
+      null,
+    );
+    expect(animaText).not.toContain("Clip skip");
+  });
+
+  it("resets architecture-specific fields when recalling external images across SD/SDXL and diffusion workflows", () => {
+    const animaBase = {
+      ...createDefaultParams("textToImage"),
+      workflow: "anima",
+      model: "Anima/anima-preview2.safetensors",
+      textEncoder: "qwen_3_06b_base.safetensors",
+      clipType: "krea2",
+      vae: "qwen_image_vae.safetensors",
+      weightDtype: "fp8_e4m3fn",
+      clipDevice: "cpu",
+    };
+    const toSd = mergeRecalledParams(animaBase, { model: "sdxl.safetensors", steps: 25 }, [
+      "Anima/anima-preview2.safetensors",
+    ]);
+    expect(toSd.workflow).toBe("auto");
+    expect(toSd.model).toBe("sdxl.safetensors");
+    expect(toSd.textEncoder).toBe("");
+    expect(toSd.vae).toBe("");
+    expect(toSd.clipType).toBe("stable_diffusion");
+    expect(toSd.weightDtype).toBe("default");
+    expect(toSd.clipDevice).toBe("default");
+
+    const sdBase = {
+      ...createDefaultParams("textToImage"),
+      workflow: "auto",
+      model: "sdxl.safetensors",
+      vae: "sdxl_vae.safetensors",
+    };
+    const toDiffusion = mergeRecalledParams(sdBase, {
+      workflow: "anima",
+      model: "krea2_fp8.safetensors",
+      textEncoder: "qwen3vl_4b.safetensors",
+    });
+    expect(toDiffusion.workflow).toBe("anima");
+    expect(toDiffusion.vae).toBe("");
+    expect(toDiffusion.clipType).toBe("krea2");
+
+    // Partial recall without model/workflow keeps the active workflow and model fields
+    const promptOnly = mergeRecalledParams(animaBase, { prompt: "a forest", steps: 30 });
+    expect(promptOnly.workflow).toBe("anima");
+    expect(promptOnly.textEncoder).toBe("qwen_3_06b_base.safetensors");
+    expect(promptOnly.vae).toBe("qwen_image_vae.safetensors");
+  });
 });
+

@@ -757,6 +757,8 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
                   }}
                   onDoubleClick={() => {
                     if (entry.kind === "checkpoints") onUse(entry, "model");
+                    else if (entry.kind === "diffusion_models") onUse(entry, "animaModel");
+                    else if (entry.kind === "text_encoders") onUse(entry, "textEncoder");
                   }}
                   onContextMenu={(e) => openModelMenu(entry, e)}
                   title={entry.comfyName}

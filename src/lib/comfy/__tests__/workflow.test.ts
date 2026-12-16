@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createAddon, createDefaultParams, createStepModule } from "../../../defaults";
+import { createAddon, createDefaultParams, createStepModule, inferClipType } from "../../../defaults";
 import type { Addon, AddonType, GenerationParams } from "../../../types";
 import type { ComfyPrompt } from "../client";
 import { applyStyle, applyStyles, buildWorkflow, WorkflowError } from "../workflow";
@@ -63,15 +63,18 @@ describe("buildWorkflow", () => {
     expect([width, height]).toEqual([832, 1216]);
   });
 
-  it("uses a separate VAE and CLIP skip when set", () => {
+  it("uses a separate VAE, Text Encoder, and CLIP skip when set", () => {
     const { prompt } = buildWorkflow({
       kind: "textToImage",
-      params: params({ modules: [], vae: "vae.safetensors", clipSkip: 2 }),
+      params: params({ modules: [], textEncoder: "clip_l.safetensors", vae: "vae.safetensors", clipSkip: 2 }),
       seed: 1,
     });
     expectLinksValid(prompt);
+    const [clipId, clip] = single(prompt, "CLIPLoader");
+    expect(clip.inputs).toEqual({ clip_name: "clip_l.safetensors", type: "stable_diffusion" });
     const [vaeId] = single(prompt, "VAELoader");
     const [skipId, skip] = single(prompt, "CLIPSetLastLayer");
+    expect(skip.inputs.clip).toEqual([clipId, 0]);
     expect(skip.inputs.stop_at_clip_layer).toBe(-2);
     expect(byClass(prompt, "CLIPTextEncode").every(([, n]) => (n.inputs.clip as string[])[0] === skipId)).toBe(true);
     expect(single(prompt, "VAEDecode")[1].inputs.vae).toEqual([vaeId, 0]);
@@ -443,5 +446,198 @@ describe("refiner", () => {
     expect(() => buildWorkflow({ kind: "textToImage", params: params({ modules: [step] }), seed: 1 })).toThrow(
       WorkflowError,
     );
+  });
+});
+
+describe("anima workflow", () => {
+  const animaParams = (patch: Partial<GenerationParams> = {}): GenerationParams => ({
+    ...createDefaultParams("textToImage"),
+    workflow: "anima",
+    model: "Anima/anima-preview2.safetensors",
+    textEncoder: "qwen_3_06b_base.safetensors",
+    vae: "qwen_image_vae.safetensors",
+    sampler: "er_sde",
+    scheduler: "simple",
+    steps: 30,
+    cfg: 4,
+    prompt: "masterpiece, 1girl",
+    negativePrompt: "worst quality",
+    modules: [],
+    ...patch,
+  });
+
+  it("builds UNETLoader, CLIPLoader, VAELoader, ModelOnly LoRA and ignores clipSkip", () => {
+    const flow = { ...createAddon("flowShift"), flowShift: { shift: 2.5 } };
+    const { prompt } = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({
+        weightDtype: "fp8_e4m3fn",
+        clipDevice: "cpu",
+        clipSkip: 2,
+        prompt: "masterpiece, <lora:style:0.8>",
+        addons: [flow],
+      }),
+      seed: 123,
+    });
+    expectLinksValid(prompt);
+    expect(byClass(prompt, "CheckpointLoaderSimple")).toHaveLength(0);
+    expect(byClass(prompt, "CLIPSetLastLayer")).toHaveLength(0);
+    expect(byClass(prompt, "LoraLoader")).toHaveLength(0);
+
+    const [unetId, unet] = single(prompt, "UNETLoader");
+    expect(unet.inputs).toEqual({
+      unet_name: "Anima/anima-preview2.safetensors",
+      weight_dtype: "fp8_e4m3fn",
+    });
+
+    const [clipId, clip] = single(prompt, "CLIPLoader");
+    expect(clip.inputs).toEqual({
+      clip_name: "qwen_3_06b_base.safetensors",
+      type: "stable_diffusion",
+      device: "cpu",
+    });
+
+    const [vaeId, vae] = single(prompt, "VAELoader");
+    expect(vae.inputs).toEqual({ vae_name: "qwen_image_vae.safetensors" });
+
+    const [loraId, lora] = single(prompt, "LoraLoaderModelOnly");
+    expect(lora.inputs).toEqual({ model: [unetId, 0], lora_name: "style", strength_model: 0.8 });
+
+    const [shiftId, shift] = single(prompt, "ModelSamplingAuraFlow");
+    expect(shift.inputs).toEqual({ model: [loraId, 0], shift: 2.5 });
+
+    const [, sampler] = single(prompt, "KSampler");
+    expect(sampler.inputs.model).toEqual([shiftId, 0]);
+    expect(sampler.inputs.sampler_name).toBe("er_sde");
+    expect(sampler.inputs.scheduler).toBe("simple");
+
+    const texts = byClass(prompt, "CLIPTextEncode");
+    expect(texts).toHaveLength(2);
+    for (const [, node] of texts) {
+      expect(node.inputs.clip).toEqual([clipId, 0]);
+    }
+    const [, decode] = single(prompt, "VAEDecode");
+    expect(decode.inputs.vae).toEqual([vaeId, 0]);
+  });
+
+  it("supports image to image with VAEEncode using VAELoader", () => {
+    const { prompt } = buildWorkflow({
+      kind: "imageToImage",
+      params: animaParams({ denoise: 0.65 }),
+      seed: 10,
+      inputImageName: "ref.png",
+    });
+    expectLinksValid(prompt);
+    const [vaeId] = single(prompt, "VAELoader");
+    const [, encode] = single(prompt, "VAEEncode");
+    expect(encode.inputs.vae).toEqual([vaeId, 0]);
+  });
+
+  it("requires text encoder and VAE", () => {
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ textEncoder: "" }), seed: 1 }),
+    ).toThrow(WorkflowError);
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ vae: "" }), seed: 1 }),
+    ).toThrow(WorkflowError);
+  });
+
+  it("rejects SD-only addons and refiner, and warns on Latent HiresFix", () => {
+    const freeU = createAddon("freeU");
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ addons: [freeU] }), seed: 1 }),
+    ).toThrow(WorkflowError);
+
+    const refiner = { ...createStepModule("refiner"), enabled: true };
+    refiner.refiner = { model: "SDXL/refiner.safetensors", switchAt: 0.8 };
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ modules: [refiner] }), seed: 1 }),
+    ).toThrow(WorkflowError);
+
+    const hires = { ...createStepModule("hiresFix"), enabled: true };
+    const { warnings } = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({ modules: [hires] }),
+      seed: 1,
+    });
+    expect(warnings.some((w) => w.includes("Latent upscaling"))).toBe(true);
+  });
+
+  it("supports CFGZeroStar on both SD/SDXL and Anima, and restricts Kohya Deep Shrink to SD/SDXL", () => {
+    const cfgZero = createAddon("cfgZeroStar");
+    const shrink = createAddon("kohyaDeepShrink");
+
+    const sd = buildWorkflow({
+      kind: "textToImage",
+      params: params({ modules: [], addons: [shrink, cfgZero] }),
+      seed: 1,
+    });
+    expectLinksValid(sd.prompt);
+    const [shrinkId, shrinkNode] = single(sd.prompt, "PatchModelAddDownscale");
+    expect(shrinkNode.inputs).toMatchObject({
+      block_number: 3,
+      downscale_factor: 2,
+      start_percent: 0,
+      end_percent: 0.35,
+      downscale_after_skip: true,
+      downscale_method: "bicubic",
+      upscale_method: "bicubic",
+    });
+    const [cfgId, cfgNode] = single(sd.prompt, "CFGZeroStar");
+    expect(cfgNode.inputs.model).toEqual([shrinkId, 0]);
+    expect(single(sd.prompt, "KSampler")[1].inputs.model).toEqual([cfgId, 0]);
+
+    const anima = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({ addons: [cfgZero] }),
+      seed: 1,
+    });
+    expectLinksValid(anima.prompt);
+    single(anima.prompt, "CFGZeroStar");
+
+    expect(() =>
+      buildWorkflow({ kind: "textToImage", params: animaParams({ addons: [shrink] }), seed: 1 }),
+    ).toThrow(WorkflowError);
+  });
+
+  it("supports CLIPLoader type selection and inference for Krea 2 and MOSS-Image", () => {
+    expect(inferClipType("krea2_turbo_fp8_scaled.safetensors")).toBe("krea2");
+    expect(inferClipType("moss_image_sft_int8.safetensors")).toBe("moss_image");
+    expect(inferClipType("Anima/anima-preview2.safetensors", "qwen_3_06b_base.safetensors")).toBe("stable_diffusion");
+
+    const krea = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({
+        model: "krea2_turbo_fp8_scaled.safetensors",
+        textEncoder: "qwen3vl_4b_fp8_scaled.safetensors",
+        clipType: "krea2",
+        vae: "qwen_image_vae.safetensors",
+        steps: 8,
+        cfg: 1,
+        sampler: "euler",
+      }),
+      seed: 1,
+    });
+    expectLinksValid(krea.prompt);
+    expect(single(krea.prompt, "CLIPLoader")[1].inputs).toEqual({
+      clip_name: "qwen3vl_4b_fp8_scaled.safetensors",
+      type: "krea2",
+    });
+
+    const moss = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({
+        model: "moss_image_sft_int8.safetensors",
+        textEncoder: "qwen3.5_9b_int8.safetensors",
+        clipType: "moss_image",
+        vae: "flux2-vae.safetensors",
+      }),
+      seed: 2,
+    });
+    expectLinksValid(moss.prompt);
+    expect(single(moss.prompt, "CLIPLoader")[1].inputs).toEqual({
+      clip_name: "qwen3.5_9b_int8.safetensors",
+      type: "moss_image",
+    });
   });
 });

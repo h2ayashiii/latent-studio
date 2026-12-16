@@ -23,6 +23,20 @@
   gap: 8px;
 }
 
+.model-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.model-stack-row {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
 .model-settings {
   margin-top: 8px;
   padding: 8px 0 0;

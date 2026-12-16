@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Option } from "../defaults";
 import { Icon, type IconName } from "./Icon";
 
@@ -68,6 +68,16 @@ export function Select({
   onChange: (value: string) => void;
   placeholder?: string;
 }) {
+  const groups = useMemo(() => {
+    if (!options.some((o) => o.group)) return null;
+    const out: { name: string | undefined; items: Option[] }[] = [];
+    for (const o of options) {
+      const last = out[out.length - 1];
+      if (last && last.name === o.group) last.items.push(o);
+      else out.push({ name: o.group, items: [o] });
+    }
+    return out;
+  }, [options]);
   return (
     <div className="select">
       <select value={value} onChange={(e) => onChange(e.target.value)}>
@@ -76,11 +86,29 @@ export function Select({
             {placeholder}
           </option>
         )}
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
+        {groups
+          ? groups.map((g, i) =>
+              g.name ? (
+                <optgroup key={`${g.name}-${i}`} label={g.name}>
+                  {g.items.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : (
+                g.items.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))
+              ),
+            )
+          : options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
       </select>
       <Icon name="chevronDown" className="select-chevron" />
     </div>
