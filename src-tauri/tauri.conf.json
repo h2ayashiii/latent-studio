@@ -18,6 +18,8 @@
         "height": 960,
         "minWidth": 1100,
         "minHeight": 700,
+        "visible": false,
+        "backgroundColor": "#1c1c1c",
         "dragDropEnabled": false
       }
     ],

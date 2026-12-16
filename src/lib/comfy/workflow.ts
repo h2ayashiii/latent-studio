@@ -167,8 +167,8 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
   const anima = isAnimaWorkflow(params.workflow);
   if (!params.model) throw new WorkflowError(anima ? "Select a diffusion model" : "Select a model");
   if (anima) {
-    if (!params.textEncoder) throw new WorkflowError("Select a Text Encoder for Anima");
-    if (!params.vae) throw new WorkflowError("Select a VAE for Anima");
+    if (!params.textEncoder) throw new WorkflowError("Select a Text Encoder for Split (FLUX / Anima)");
+    if (!params.vae) throw new WorkflowError("Select a VAE for Split (FLUX / Anima)");
   }
   if (kind === "imageToImage" && !request.inputImageName) throw new WorkflowError("Select an input image");
 
@@ -189,12 +189,12 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
   if (anima) {
     for (const addon of addons) {
       if (!isAddonSupported(addon.type, params.workflow)) {
-        throw new WorkflowError(`${ADDON_LABELS[addon.type]} is not supported with Anima models`);
+        throw new WorkflowError(`${ADDON_LABELS[addon.type]} is not supported with Split (FLUX / Anima) models`);
       }
     }
     for (const step of steps) {
       if (!isStepSupported(step.type, params.workflow)) {
-        throw new WorkflowError("Refiner checkpoints are not supported with Anima models");
+        throw new WorkflowError("Refiner checkpoints are not supported with Split (FLUX / Anima) models");
       }
     }
   }
@@ -442,6 +442,7 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
   };
 
   const upscaleWithModel = (modelName: string, targetWidth: number, targetHeight: number, label: string) => {
+    if (!modelName) throw new WorkflowError(`${label}: select an upscale model`);
     const loader = g.add("UpscaleModelLoader", { model_name: modelName });
     const upscaled = g.add("ImageUpscaleWithModel", { upscale_model: out(loader), image: toImage() }, label);
     nodeLabels[upscaled] = label;
@@ -576,7 +577,7 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
         const targetHeight = roundTo8(height * s.scale);
         if (s.upscaler === LATENT_UPSCALER) {
           if (anima) {
-            warnings.push("HiresFix: Latent upscaling may degrade Anima results; use an upscale model instead");
+            warnings.push("HiresFix: Latent upscaling may degrade Split (FLUX / Anima) results; use an upscale model instead");
           }
           state = {
             type: "latent",

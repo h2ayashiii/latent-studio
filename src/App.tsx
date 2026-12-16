@@ -48,6 +48,7 @@ import {
 import { useModels, type ModelEntry, type ModelList } from "./lib/models";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { loraTagName } from "./lib/prompt/completion";
 import { getOptionLists } from "./lib/optionLists";
 import { useComfy } from "./lib/useComfy";
@@ -139,6 +140,13 @@ export function App() {
       void unlisten.then((f) => f());
     };
   }, [comfyConnected]);
+
+  // Show the window after the first render so restored size/position and dark theme are ready
+  useEffect(() => {
+    if (!isTauri()) return;
+    const id = requestAnimationFrame(() => void getCurrentWindow().show());
+    return () => cancelAnimationFrame(id);
+  }, []);
 
   // The window was closed while ComfyUI runs: ask whether to stop it (the Rust side kept the window open)
   useEffect(() => {

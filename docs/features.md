@@ -10,7 +10,7 @@ v0.1.0 の時点でできることをまとめたもの。
 - PNG などの画像をドロップすると、その画像のパラメータ（シードやサンプラー等を含む）をいまのプロジェクトに使います
 - Generate 欄では、左側にバッチ設定（Batch Size・Batches）、右側に固定幅の Generate Image / Cancel ボタンと全ステップ実行ボタン、Queue ボタン（待機件数バッジ付き）を配置しています
 - 生成・全ステップ実行・キャンセルはプロジェクトごとに管理され、あるプロジェクトの生成中に別のプロジェクトへ切り替えて Generate Image または全ステップ実行ボタンを押すと、キューに追加されて順番に実行されます（待機中のプロジェクトは Cancel (#N) でキューから取り消せます）
-- Config の Sampler / Scheduler 一覧は表記（スペース区切り・大文字小文字）を統一し、アルファベット降順で表示します
+- Config の Sampler / Scheduler 一覧は表記（スペース区切り・大文字小文字）を統一し、アルファベット昇順（A→Z）で表示します
 - Width / Height の Presets では、現在のサイズをユーザー定義プリセット（`User` 表示）として追加・削除できます
 - Seed は既定で生成ごとにランダム化され、ランダム化ボタン右隣のロックボタンをオンにしたときだけ固定になります
 - Ctrl+Enter で表示中プロジェクトの生成（またはキュー投入）、実行中・待機中はそのプロジェクトの停止・取り消しを行います
@@ -18,18 +18,18 @@ v0.1.0 の時点でできることをまとめたもの。
 ## ComfyUI への接続と生成
 
 - 起動時に `http://127.0.0.1:8188` へ自動で接続を試みます。接続先はタイトルバーの接続状態の表示から変更できます
-- Config の Model 欄は `SD / SDXL (Checkpoints)` と `Diffusion Models (Anima / Krea 2 / MOSS)` をまとめて選択でき、選んだモデルに応じて方式と Text Enc. / VAE の扱いを自動で切り替えます
-  - `SD / SDXL`：Checkpoint モデル、Text Enc.・VAE（既定は `Default (from model)`、外部ファイルへの差し替え可）、CLIP Skip、各種サンプラー・スケジューラー、ステップ数、CFG、サイズ、シード、バッチ、i2i の入力画像と Denoise、HiresFix、Upscaler、Refiner
-  - `Diffusion Models（Anima / Krea 2 / MOSS-Image など単一 Text Encoder モデル）`：`UNETLoader`（拡散モデル・精度）、`CLIPLoader`（Text Encoder・TE Type・デバイス選択）、`VAELoader`（外部 VAE）を使用（`Default (from model)` を非表示にして選択必須化）、`LoraLoaderModelOnly`（モデル側 LoRA 適用、CLIP Skip 非使用）
+- Config の Model 欄は `All-in-One (SD15 / SDXL)` と `Split (FLUX / Anima)` をまとめて選択でき、選んだモデルに応じて方式と Text Enc. / VAE の扱いを自動で切り替えます
+  - `All-in-One (SD15 / SDXL)`：Checkpoint モデル、Text Enc.・VAE（既定は `Default (from model)`、外部ファイルへの差し替え可）、CLIP Skip、各種サンプラー・スケジューラー、ステップ数、CFG、サイズ、シード、バッチ、i2i の入力画像と Denoise、HiresFix、Upscaler、Refiner
+  - `Split (FLUX / Anima)`（Anima / Krea 2 / MOSS-Image など単一 Text Encoder モデル）：`UNETLoader`（拡散モデル・精度）、`CLIPLoader`（Text Encoder・TE Type・デバイス選択）、`VAELoader`（外部 VAE）を使用（`Default (from model)` を非表示にして選択必須化）、`LoraLoaderModelOnly`（モデル側 LoRA 適用、CLIP Skip 非使用）
 - 生成中は進捗と（ComfyUI 側で有効なら）プレビューを表示し、キャンセルできます
 - 未接続のときは Generate Image が**ダミー**の画像を出します
-- モデル・拡散モデル・Text Encoder・VAE・アップスケールモデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはサンプルの値）
+- モデル・拡散モデル・Text Encoder・VAE・アップスケールモデル・検出モデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはファイル一覧を空欄表示）
 - Generate 欄の Queue でアプリ側のプロジェクトキュー（実行中・待機中のプロジェクトと全ステップ実行）および ComfyUI のキューの確認・削除、タイトルバーの Help で構文とキー操作を表示します
 
 ## Addons と Steps
 
-- Addons：FreeU（SD/SDXL）、Kohya Deep Shrink（`PatchModelAddDownscale`、SD/SDXL）、RescaleCFG、CFGZeroStar、Flow Shift（`ModelSamplingAuraFlow`）、PAG（SD/SDXL）、SAG（SD/SDXL）、ControlNet（前処理付き、複数可、SD/SDXL）、IPAdapter（複数可、SD/SDXL）、LayerDiffuse（透過 PNG、SD/SDXL）
-- ステップ：HiresFix、Upscaler、FaceDetailer、Refiner（SD/SDXL）。HiresFix の Latent の拡大方法を選べます（Anima 等ではアップスケールモデルの使用を推奨）
+- Addons：FreeU（All-in-One: SD15 / SDXL）、Kohya Deep Shrink（`PatchModelAddDownscale`、All-in-One: SD15 / SDXL）、RescaleCFG、CFGZeroStar、Flow Shift（`ModelSamplingAuraFlow`）、PAG（All-in-One: SD15 / SDXL）、SAG（All-in-One: SD15 / SDXL）、ControlNet（前処理付き、複数可、All-in-One: SD15 / SDXL）、IPAdapter（複数可、All-in-One: SD15 / SDXL）、LayerDiffuse（透過 PNG、All-in-One: SD15 / SDXL）
+- ステップ：HiresFix、Upscaler、FaceDetailer、Refiner（All-in-One: SD15 / SDXL）。HiresFix の Latent の拡大方法を選べます（Split (FLUX / Anima) ではアップスケールモデルの使用を推奨）
 - 追加の機能のため、セットアップで次のカスタムノードを GitHub から入れます（アプリには含みません。ライセンスは各リポジトリのもの）：comfyui_controlnet_aux、ComfyUI_IPAdapter_plus、ComfyUI-Impact-Pack、ComfyUI-Impact-Subpack、ComfyUI-layerdiffuse
 - ControlNet・IPAdapter・検出モデル（`ultralytics/bbox/face_yolov8m.pt` など）はモデルフォルダに置いてください
 
