@@ -20,10 +20,17 @@ import { TitleBar, type View } from "./components/TitleBar";
 import { Toasts, type Toast } from "./components/Toasts";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { imageMenuItems } from "./components/imageMenu";
-import { createProject, inferClipType, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
+import { createProject, inferClipType, newId, STEP_MODULE_LABELS } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { isAnimaWorkflow } from "./lib/comfy/workflow";
 import { generateSimulated, generateWithComfy, type StoredImage } from "./lib/generation";
+import {
+  getProjectGenerationState,
+  prepareQueuedGeneration,
+  removeQueuedJob,
+  removeQueuedProject,
+  type QueuedGeneration,
+} from "./lib/generationQueue";
 import { useBackend } from "./lib/backend";
 import {
   a1111Parameters,
