@@ -27,6 +27,7 @@ describe("optionLists", () => {
       checkpoints: [],
       diffusionModels: ["Anima/anima-preview2.safetensors"],
       textEncoders: ["qwen_3_06b_base.safetensors"],
+      clipTypes: ["stable_diffusion", "krea2", "moss_image"],
       weightDtypes: ["default", "fp8_e4m3fn"],
       clipDevices: ["default", "cpu"],
       vaes: ["qwen_image_vae.safetensors"],
@@ -71,6 +72,11 @@ describe("optionLists", () => {
     expect(lists.animaTextEncoders).toEqual([
       { value: "qwen_3_06b_base.safetensors", label: "qwen_3_06b_base" },
     ]);
+    expect(lists.clipTypes).toEqual([
+      { value: "stable_diffusion", label: "Stable Diffusion / Anima" },
+      { value: "krea2", label: "Krea 2" },
+      { value: "moss_image", label: "MOSS-Image" },
+    ]);
     expect(lists.animaVaes).toEqual([
       { value: "qwen_image_vae.safetensors", label: "qwen_image_vae" },
     ]);
@@ -87,7 +93,7 @@ describe("optionLists", () => {
       {
         value: "diffusion_models:Anima/anima-preview2.safetensors",
         label: "Anima/anima-preview2",
-        group: "Anima (Diffusion Models)",
+        group: "Diffusion Models (Anima / Krea 2 / MOSS)",
       },
     ]);
     expect(ensureOption(combined, "diffusion_models:missing.safetensors").at(-1)).toEqual({

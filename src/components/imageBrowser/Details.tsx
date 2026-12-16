@@ -37,6 +37,14 @@ export function Details({
   const p = item.params;
   const r = item.recalled;
   const anima = isAnimaWorkflow(p?.workflow ?? r?.workflow);
+  const clipType = p?.clipType ?? r?.clipType;
+  const architecture = !anima
+    ? null
+    : clipType === "krea2"
+      ? "Krea 2"
+      : clipType === "moss_image"
+        ? "MOSS-Image"
+        : "Anima / Diffusion";
   const steps = p?.modules.filter((m) => m.enabled).map((m) => {
     if (m.type === "hiresFix") return `HiresFix ×${m.hiresFix.scale} (${m.hiresFix.steps} steps, denoise ${m.hiresFix.denoise})`;
     if (m.type === "upscaler") return `Upscaler ${m.upscaler.model} ×${m.upscaler.scale}`;
@@ -46,9 +54,10 @@ export function Details({
   const fields: [string, string | number | null | undefined][] = [
     ["Information", SOURCE_LABELS[item.source]],
     ["Kind", item.kind ? KIND_LABELS[item.kind] : null],
-    ["Architecture", anima ? "Anima" : null],
+    ["Architecture", architecture],
     ["Model", item.model || null],
     ["Text Encoder", p?.textEncoder || r?.textEncoder],
+    ["TE Type", clipType && clipType !== "stable_diffusion" ? clipType : null],
     ["VAE", anima ? p?.vae || r?.vae : p ? p.vae || "From the model" : r?.vae],
     ["Precision", anima && (p?.weightDtype || r?.weightDtype) && (p?.weightDtype || r?.weightDtype) !== "default" ? p?.weightDtype ?? r?.weightDtype : null],
     ["Sampler", p ? formatAlgorithmLabel(p.sampler, SAMPLERS) : r?.sampler ? formatAlgorithmLabel(r.sampler, SAMPLERS) : null],

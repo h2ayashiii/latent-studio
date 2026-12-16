@@ -227,7 +227,7 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     );
     const clipInputs: Record<string, unknown> = {
       clip_name: params.textEncoder,
-      type: "stable_diffusion",
+      type: params.clipType || "stable_diffusion",
     };
     if (params.clipDevice && params.clipDevice !== "default") clipInputs.device = params.clipDevice;
     clip = out(g.add("CLIPLoader", clipInputs, "Text Encoder"), 0);
@@ -240,7 +240,7 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
     if (params.textEncoder) {
       const clipInputs: Record<string, unknown> = {
         clip_name: params.textEncoder,
-        type: "stable_diffusion",
+        type: params.clipType || "stable_diffusion",
       };
       if (params.clipDevice && params.clipDevice !== "default") clipInputs.device = params.clipDevice;
       clip = out(g.add("CLIPLoader", clipInputs, "Text Encoder"), 0);

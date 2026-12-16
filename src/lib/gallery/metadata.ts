@@ -192,7 +192,7 @@ export function paramsFromGraph(found: Record<string, unknown>): Partial<Generat
   for (const key of ["prompt", "negativePrompt", "model"] as const) {
     if (typeof found[key] === "string") out[key] = found[key];
   }
-  for (const key of ["vae", "workflow", "textEncoder", "weightDtype", "clipDevice"] as const) {
+  for (const key of ["vae", "workflow", "textEncoder", "clipType", "weightDtype", "clipDevice"] as const) {
     if (typeof found[key] === "string" && found[key] !== "") out[key] = found[key];
   }
   for (const key of ["steps", "cfg", "seed", "denoise", "width", "height", "clipSkip"] as const) {

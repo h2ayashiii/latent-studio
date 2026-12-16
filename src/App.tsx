@@ -20,7 +20,7 @@ import { TitleBar, type View } from "./components/TitleBar";
 import { Toasts, type Toast } from "./components/Toasts";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { imageMenuItems } from "./components/imageMenu";
-import { createProject, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
+import { createProject, inferClipType, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { isAnimaWorkflow } from "./lib/comfy/workflow";
 import { generateSimulated, generateWithComfy, type StoredImage } from "./lib/generation";
@@ -147,7 +147,7 @@ export function App() {
     setProjects((list) => list.map((p) => (p.id === id ? update(p) : p)));
   }, []);
 
-  // Pick defaults for projects without a model once ComfyUI lists them, and auto-detect Anima models
+  // Pick defaults for projects without a model once ComfyUI lists them, and auto-detect diffusion models
   useEffect(() => {
     const opts = comfy.state.options;
     if (!opts) return;
@@ -159,12 +159,27 @@ export function App() {
           !opts.checkpoints.includes(p.params.model) &&
           opts.diffusionModels.includes(p.params.model)
         ) {
-          return { ...p, params: { ...p.params, workflow: "anima" } };
+          return {
+            ...p,
+            params: {
+              ...p.params,
+              workflow: "anima",
+              clipType: p.params.clipType || inferClipType(p.params.model, p.params.textEncoder),
+            },
+          };
         }
         if (!p.params.model) {
           if (opts.checkpoints[0]) return { ...p, params: { ...p.params, model: opts.checkpoints[0] } };
           if (opts.diffusionModels[0]) {
-            return { ...p, params: { ...p.params, workflow: "anima", model: opts.diffusionModels[0] } };
+            return {
+              ...p,
+              params: {
+                ...p.params,
+                workflow: "anima",
+                model: opts.diffusionModels[0],
+                clipType: inferClipType(opts.diffusionModels[0]),
+              },
+            };
           }
         }
         return p;
@@ -192,7 +207,7 @@ export function App() {
           ? {
               model: name,
               ...(isAnimaWorkflow(active.params.workflow)
-                ? { workflow: "auto", textEncoder: "", vae: "" }
+                ? { workflow: "auto", textEncoder: "", vae: "", clipType: "stable_diffusion" }
                 : {}),
             }
           : { vae: name },
@@ -210,14 +225,19 @@ export function App() {
           ? active.params.textEncoder
           : "";
       const vae =
-        wasAnima || (active.params.vae && lists.animaVaes.some((o) => o.value === active.params.vae) && /qwen/i.test(active.params.vae))
+        wasAnima ||
+        (active.params.vae &&
+          lists.animaVaes.some((o) => o.value === active.params.vae) &&
+          !/sdxl|vae-ft-mse/i.test(active.params.vae))
           ? active.params.vae
           : "";
+      const wasAutoType = !wasAnima || active.params.clipType === inferClipType(active.params.model, active.params.textEncoder);
       updateParams({
         workflow: "anima",
         model: name,
         textEncoder,
         vae,
+        ...(wasAutoType ? { clipType: inferClipType(name, textEncoder) } : {}),
       });
       if (!listed(opts?.diffusionModels)) {
         notify("warning", "ComfyUI does not list this file yet. Reload the model lists or restart the backend.");
@@ -226,7 +246,13 @@ export function App() {
       return;
     }
     if (use === "textEncoder") {
-      updateParams({ textEncoder: name });
+      const autoClipType =
+        isAnimaWorkflow(active.params.workflow) &&
+        active.params.clipType === inferClipType(active.params.model, active.params.textEncoder);
+      updateParams({
+        textEncoder: name,
+        ...(autoClipType ? { clipType: inferClipType(active.params.model, name) } : {}),
+      });
       if (!listed(opts?.textEncoders)) {
         notify("warning", "ComfyUI does not list this file yet. Reload the model lists or restart the backend.");
       }
@@ -249,6 +275,7 @@ export function App() {
     else if (opts?.diffusionModels[0]) {
       project.params.workflow = "anima";
       project.params.model = opts.diffusionModels[0];
+      project.params.clipType = inferClipType(opts.diffusionModels[0]);
     }
     setProjects((list) => [...list, project]);
     setActiveId(project.id);

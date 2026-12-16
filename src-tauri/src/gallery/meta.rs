@@ -224,11 +224,14 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
         }
         let Some(ni) = n.get("inputs").and_then(|i| i.as_object()) else { continue };
         let te_type = ni.get("type").and_then(|v| v.as_str());
-        if is_unet_loader && (te_type.is_none() || te_type == Some("stable_diffusion")) {
+        if is_unet_loader {
             out.insert("workflow".into(), "anima".into());
         }
         if let Some(clip_name) = ni.get("clip_name").and_then(|v| v.as_str()) {
             out.insert("textEncoder".into(), clip_name.into());
+        }
+        if let Some(te_type) = te_type {
+            out.insert("clipType".into(), te_type.into());
         }
         if let Some(device) = ni.get("device").and_then(|v| v.as_str()) {
             out.insert("clipDevice".into(), device.into());
@@ -680,10 +683,36 @@ pub mod tests {
         assert_eq!(p["model"], "Anima/anima-preview2.safetensors");
         assert_eq!(p["weightDtype"], "fp8_e4m3fn");
         assert_eq!(p["textEncoder"], "qwen_3_06b_base.safetensors");
+        assert_eq!(p["clipType"], "stable_diffusion");
         assert_eq!(p["clipDevice"], "cpu");
         assert_eq!(p["vae"], "qwen_image_vae.safetensors");
         assert_eq!(p["sampler"], "er_sde");
         assert_eq!(p["scheduler"], "simple");
+    }
+
+    #[test]
+    fn reads_krea2_and_moss_clip_types_from_graph() {
+        let graph: serde_json::Value = serde_json::from_str(
+            r#"{
+              "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "moss_image_sft_int8.safetensors", "weight_dtype": "default"}},
+              "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3.5_9b_int8.safetensors", "type": "moss_image"}},
+              "3": {"class_type": "VAELoader", "inputs": {"vae_name": "flux2-vae.safetensors"}},
+              "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "a city", "clip": ["2", 0]}},
+              "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}},
+              "6": {"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1024}},
+              "7": {"class_type": "KSampler", "inputs": {
+                "model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0],
+                "seed": 7, "steps": 25, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple", "denoise": 1.0
+              }}
+            }"#,
+        )
+        .unwrap();
+        let p = graph_params(&graph).unwrap();
+        assert_eq!(p["workflow"], "anima");
+        assert_eq!(p["model"], "moss_image_sft_int8.safetensors");
+        assert_eq!(p["textEncoder"], "qwen3.5_9b_int8.safetensors");
+        assert_eq!(p["clipType"], "moss_image");
+        assert_eq!(p["vae"], "flux2-vae.safetensors");
     }
 
     /// TIFF bytes (little endian) with IFD0 tags and an Exif IFD holding a UserComment

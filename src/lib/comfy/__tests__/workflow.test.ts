@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createAddon, createDefaultParams, createStepModule } from "../../../defaults";
+import { createAddon, createDefaultParams, createStepModule, inferClipType } from "../../../defaults";
 import type { Addon, AddonType, GenerationParams } from "../../../types";
 import type { ComfyPrompt } from "../client";
 import { applyStyle, applyStyles, buildWorkflow, WorkflowError } from "../workflow";
@@ -598,5 +598,46 @@ describe("anima workflow", () => {
     expect(() =>
       buildWorkflow({ kind: "textToImage", params: animaParams({ addons: [shrink] }), seed: 1 }),
     ).toThrow(WorkflowError);
+  });
+
+  it("supports CLIPLoader type selection and inference for Krea 2 and MOSS-Image", () => {
+    expect(inferClipType("krea2_turbo_fp8_scaled.safetensors")).toBe("krea2");
+    expect(inferClipType("moss_image_sft_int8.safetensors")).toBe("moss_image");
+    expect(inferClipType("Anima/anima-preview2.safetensors", "qwen_3_06b_base.safetensors")).toBe("stable_diffusion");
+
+    const krea = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({
+        model: "krea2_turbo_fp8_scaled.safetensors",
+        textEncoder: "qwen3vl_4b_fp8_scaled.safetensors",
+        clipType: "krea2",
+        vae: "qwen_image_vae.safetensors",
+        steps: 8,
+        cfg: 1,
+        sampler: "euler",
+      }),
+      seed: 1,
+    });
+    expectLinksValid(krea.prompt);
+    expect(single(krea.prompt, "CLIPLoader")[1].inputs).toEqual({
+      clip_name: "qwen3vl_4b_fp8_scaled.safetensors",
+      type: "krea2",
+    });
+
+    const moss = buildWorkflow({
+      kind: "textToImage",
+      params: animaParams({
+        model: "moss_image_sft_int8.safetensors",
+        textEncoder: "qwen3.5_9b_int8.safetensors",
+        clipType: "moss_image",
+        vae: "flux2-vae.safetensors",
+      }),
+      seed: 2,
+    });
+    expectLinksValid(moss.prompt);
+    expect(single(moss.prompt, "CLIPLoader")[1].inputs).toEqual({
+      clip_name: "qwen3.5_9b_int8.safetensors",
+      type: "moss_image",
+    });
   });
 });

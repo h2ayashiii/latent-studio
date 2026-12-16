@@ -78,6 +78,33 @@ export const ANIMA_CLIP_DEVICES: Option[] = [
   { value: "cpu", label: "CPU" },
 ];
 
+export const CLIP_TYPES: Option[] = [
+  { value: "stable_diffusion", label: "Stable Diffusion / Anima" },
+  { value: "krea2", label: "Krea 2" },
+  { value: "moss_image", label: "MOSS-Image" },
+  { value: "qwen_image", label: "Qwen Image" },
+  { value: "lumina2", label: "Lumina 2" },
+  { value: "chroma", label: "Chroma" },
+  { value: "flux2", label: "FLUX.2" },
+  { value: "omnigen2", label: "OmniGen 2" },
+  { value: "hunyuan_image", label: "Hunyuan Image" },
+  { value: "hidream", label: "HiDream" },
+  { value: "sd3", label: "SD3" },
+];
+
+/** Infers CLIPLoader `type` from model / text encoder filenames for Anima, Krea 2, MOSS-Image, etc. */
+export function inferClipType(model: string, textEncoder = ""): string {
+  const hint = `${model} ${textEncoder}`.toLowerCase();
+  if (/krea[-_ ]?2|qwen3vl[-_ ]?4b/.test(hint)) return "krea2";
+  if (/moss[-_ ]?image|mossimage|qwen3\.5/.test(hint)) return "moss_image";
+  if (/qwen[-_ ]?image/.test(hint)) return "qwen_image";
+  if (/lumina/.test(hint)) return "lumina2";
+  if (/chroma/.test(hint)) return "chroma";
+  if (/flux[-_.]?2/.test(hint)) return "flux2";
+  if (/omnigen/.test(hint)) return "omnigen2";
+  return "stable_diffusion";
+}
+
 export const SAMPLE_UPSCALERS: Option[] = [
   { value: "latent", label: "Latent" },
   { value: "RealESRGAN_x4plus.pth", label: "RealESRGAN x4plus" },
@@ -243,6 +270,7 @@ export function createDefaultParams(kind: ProjectKind): GenerationParams {
     clipSkip: 1,
     workflow: "auto",
     textEncoder: "",
+    clipType: "stable_diffusion",
     weightDtype: "default",
     clipDevice: "default",
     sampler: "euler_ancestral",

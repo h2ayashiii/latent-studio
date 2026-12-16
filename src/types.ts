@@ -156,6 +156,7 @@ export interface GenerationParams {
   clipSkip: number;
   workflow: string;
   textEncoder: string;
+  clipType: string;
   weightDtype: string;
   clipDevice: string;
   sampler: string;

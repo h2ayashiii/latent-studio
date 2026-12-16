@@ -108,7 +108,7 @@ Latent Studio（Tauri）
 | [22-prompt-completion.md](history/22-prompt-completion.md) | プロンプトの `<種類:名前>` への統一と、タグの CSV による単語の候補 |
 | [23-images-models-ux-fixes.md](history/23-images-models-ux-fixes.md) | Images / Models タブのキーボード操作・状態保持・フィルター/ソート永続化とリセット・Folders UI 修正 |
 | [24-generate-ux-fixes.md](history/24-generate-ux-fixes.md) | Generate タブの UX/UI 改善（タブ並び替え、Generate 欄・Batch 配置変更、ボタン幅固定、メタデータ反映修正、Sampler/Scheduler 統一・降順、ユーザー Presets、Seed ロックボタン、Gallery ボタン削除） |
-| [25-anima-support.md](history/25-anima-support.md) | Anima 系モデルへの対応（`UNETLoader` + `CLIPLoader` + `VAELoader` ワークフロー、Model 選択からの自動判別と `Text Enc.`/`VAE` の動的必須化・差し替え、Flow Shift Addon、メタデータ抽出） |
+| [25-anima-support.md](history/25-anima-support.md) | Anima 系・単一 TE 拡散モデル対応（Anima / Krea 2 / MOSS-Image 向け `CLIPLoader` `type` 対応、Model 自動判別、`Text Enc.`/`VAE` 動的切替、Flow Shift・CFGZeroStar・Kohya Deep Shrink、メタデータ抽出） |
 
 ## 7. 動作確認の分担
 

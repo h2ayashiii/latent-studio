@@ -3,6 +3,7 @@ import {
   ADDON_LABELS,
   createAddon,
   createStepModule,
+  inferClipType,
   LATENT_UPSCALE_METHODS,
   randomSeed,
   REPEATABLE_ADDONS,
@@ -68,20 +69,29 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
             ? params.textEncoder
             : "";
         const vae =
-          params.vae && lists.animaVaes.some((o) => o.value === params.vae) && /qwen/i.test(params.vae)
+          params.vae && lists.animaVaes.some((o) => o.value === params.vae) && !/sdxl|vae-ft-mse/i.test(params.vae)
             ? params.vae
             : "";
-        onChange({ workflow: "anima", model, textEncoder, vae });
+        onChange({ workflow: "anima", model, textEncoder, vae, clipType: inferClipType(model, textEncoder) });
       } else {
-        onChange({ model });
+        const wasAuto = params.clipType === inferClipType(params.model, params.textEncoder);
+        onChange({ model, ...(wasAuto ? { clipType: inferClipType(model, params.textEncoder) } : {}) });
       }
       return;
     }
     const model = rawValue.startsWith("checkpoints:") ? rawValue.slice("checkpoints:".length) : rawValue;
     if (anima) {
-      onChange({ workflow: "auto", model, textEncoder: "", vae: "" });
+      onChange({ workflow: "auto", model, textEncoder: "", vae: "", clipType: "stable_diffusion" });
     } else {
       onChange({ model });
+    }
+  };
+
+  const handleTextEncoderChange = (textEncoder: string) => {
+    if (anima && params.clipType === inferClipType(params.model, params.textEncoder)) {
+      onChange({ textEncoder, clipType: inferClipType(params.model, textEncoder) });
+    } else {
+      onChange({ textEncoder });
     }
   };
 
@@ -114,7 +124,7 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
             value={params.textEncoder}
             options={ensureOption(anima ? lists.animaTextEncoders : lists.textEncoders, params.textEncoder)}
             placeholder={anima ? "Select Text Encoder" : undefined}
-            onChange={(textEncoder) => onChange({ textEncoder })}
+            onChange={handleTextEncoderChange}
           />
           <IconButton
             icon="search"
@@ -148,6 +158,13 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
                   onChange={(weightDtype) => onChange({ weightDtype })}
                 />
               </FieldRow>
+              <FieldRow label="TE Type">
+                <Select
+                  value={params.clipType}
+                  options={ensureOption(lists.clipTypes, params.clipType)}
+                  onChange={(clipType) => onChange({ clipType })}
+                />
+              </FieldRow>
               <FieldRow label="TE Device">
                 <Select
                   value={params.clipDevice}
@@ -162,13 +179,22 @@ function ModelCard({ params, lists, onChange, onSearchModels }: Omit<Props, "kin
                 <NumberBox value={params.clipSkip} min={1} max={12} onChange={(clipSkip) => onChange({ clipSkip })} />
               </FieldRow>
               {params.textEncoder && (
-                <FieldRow label="TE Device">
-                  <Select
-                    value={params.clipDevice}
-                    options={ensureOption(lists.clipDevices, params.clipDevice)}
-                    onChange={(clipDevice) => onChange({ clipDevice })}
-                  />
-                </FieldRow>
+                <>
+                  <FieldRow label="TE Type">
+                    <Select
+                      value={params.clipType}
+                      options={ensureOption(lists.clipTypes, params.clipType)}
+                      onChange={(clipType) => onChange({ clipType })}
+                    />
+                  </FieldRow>
+                  <FieldRow label="TE Device">
+                    <Select
+                      value={params.clipDevice}
+                      options={ensureOption(lists.clipDevices, params.clipDevice)}
+                      onChange={(clipDevice) => onChange({ clipDevice })}
+                    />
+                  </FieldRow>
+                </>
               )}
             </>
           )}

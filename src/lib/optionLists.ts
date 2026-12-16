@@ -1,6 +1,7 @@
 import {
   ANIMA_CLIP_DEVICES,
   ANIMA_WEIGHT_DTYPES,
+  CLIP_TYPES,
   SAMPLE_DIFFUSION_MODELS,
   SAMPLE_MODELS,
   SAMPLE_TEXT_ENCODERS,
@@ -18,6 +19,7 @@ export interface OptionLists {
   diffusionModels: Option[];
   textEncoders: Option[];
   animaTextEncoders: Option[];
+  clipTypes: Option[];
   weightDtypes: Option[];
   clipDevices: Option[];
   vaes: Option[];
@@ -126,6 +128,7 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
       diffusionModels: SAMPLE_DIFFUSION_MODELS,
       textEncoders: [DEFAULT_FROM_MODEL, ...SAMPLE_TEXT_ENCODERS],
       animaTextEncoders: SAMPLE_TEXT_ENCODERS,
+      clipTypes: CLIP_TYPES,
       weightDtypes: ANIMA_WEIGHT_DTYPES,
       clipDevices: ANIMA_CLIP_DEVICES,
       vaes: SAMPLE_VAES,
@@ -146,6 +149,7 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
     diffusionModels: files(options.diffusionModels),
     textEncoders: [DEFAULT_FROM_MODEL, ...textEncoderFiles],
     animaTextEncoders: textEncoderFiles,
+    clipTypes: labeledOptions(options.clipTypes, CLIP_TYPES),
     weightDtypes: labeledOptions(options.weightDtypes, ANIMA_WEIGHT_DTYPES),
     clipDevices: labeledOptions(options.clipDevices, ANIMA_CLIP_DEVICES),
     vaes: [DEFAULT_FROM_MODEL, ...vaeFiles],
@@ -169,14 +173,14 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
   };
 }
 
-/** Combines SD/SDXL checkpoints and Anima diffusion models into one grouped dropdown list */
+/** Combines SD/SDXL checkpoints and standalone diffusion models into one grouped dropdown list */
 export function combinedModelOptions(lists: OptionLists): Option[] {
   return [
     ...lists.models.map((o) => ({ ...o, value: `checkpoints:${o.value}`, group: "SD / SDXL (Checkpoints)" })),
     ...lists.diffusionModels.map((o) => ({
       ...o,
       value: `diffusion_models:${o.value}`,
-      group: "Anima (Diffusion Models)",
+      group: "Diffusion Models (Anima / Krea 2 / MOSS)",
     })),
   ];
 }

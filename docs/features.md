@@ -17,9 +17,9 @@ v0.1.0 の時点でできることをまとめたもの。
 ## ComfyUI への接続と生成
 
 - 起動時に `http://127.0.0.1:8188` へ自動で接続を試みます。接続先はタイトルバーの接続状態の表示から変更できます
-- Config の Model 欄は `SD / SDXL (Checkpoints)` と `Anima (Diffusion Models)` をまとめて選択でき、選んだモデルに応じて方式と Text Enc. / VAE の扱いを自動で切り替えます
+- Config の Model 欄は `SD / SDXL (Checkpoints)` と `Diffusion Models (Anima / Krea 2 / MOSS)` をまとめて選択でき、選んだモデルに応じて方式と Text Enc. / VAE の扱いを自動で切り替えます
   - `SD / SDXL`：Checkpoint モデル、Text Enc.・VAE（既定は `Default (from model)`、外部ファイルへの差し替え可）、CLIP Skip、各種サンプラー・スケジューラー、ステップ数、CFG、サイズ、シード、バッチ、i2i の入力画像と Denoise、HiresFix、Upscaler、Refiner
-  - `Anima`：`UNETLoader`（拡散モデル・精度）、`CLIPLoader`（Text Encoder・デバイス選択）、`VAELoader`（外部 VAE）を使用（`Default (from model)` を非表示にして選択必須化）、`LoraLoaderModelOnly`（モデル側 LoRA 適用、CLIP Skip 非使用）
+  - `Diffusion Models（Anima / Krea 2 / MOSS-Image など単一 Text Encoder モデル）`：`UNETLoader`（拡散モデル・精度）、`CLIPLoader`（Text Encoder・TE Type・デバイス選択）、`VAELoader`（外部 VAE）を使用（`Default (from model)` を非表示にして選択必須化）、`LoraLoaderModelOnly`（モデル側 LoRA 適用、CLIP Skip 非使用）
 - 生成中は進捗と（ComfyUI 側で有効なら）プレビューを表示し、キャンセルできます
 - 未接続のときは Generate Image が**ダミー**の画像を出します
 - モデル・拡散モデル・Text Encoder・VAE・アップスケールモデル・サンプラー・スケジューラーの一覧は、接続中は ComfyUI から取得します（未接続のときはサンプルの値）
@@ -27,8 +27,8 @@ v0.1.0 の時点でできることをまとめたもの。
 
 ## Addons と Steps
 
-- Addons：FreeU（SD/SDXL）、RescaleCFG、Flow Shift（`ModelSamplingAuraFlow`）、PAG（SD/SDXL）、SAG（SD/SDXL）、ControlNet（前処理付き、複数可、SD/SDXL）、IPAdapter（複数可、SD/SDXL）、LayerDiffuse（透過 PNG、SD/SDXL）
-- ステップ：HiresFix、Upscaler、FaceDetailer、Refiner（SD/SDXL）。HiresFix の Latent の拡大方法を選べます（Anima ではアップスケールモデルの使用を推奨）
+- Addons：FreeU（SD/SDXL）、Kohya Deep Shrink（`PatchModelAddDownscale`、SD/SDXL）、RescaleCFG、CFGZeroStar、Flow Shift（`ModelSamplingAuraFlow`）、PAG（SD/SDXL）、SAG（SD/SDXL）、ControlNet（前処理付き、複数可、SD/SDXL）、IPAdapter（複数可、SD/SDXL）、LayerDiffuse（透過 PNG、SD/SDXL）
+- ステップ：HiresFix、Upscaler、FaceDetailer、Refiner（SD/SDXL）。HiresFix の Latent の拡大方法を選べます（Anima 等ではアップスケールモデルの使用を推奨）
 - 追加の機能のため、セットアップで次のカスタムノードを GitHub から入れます（アプリには含みません。ライセンスは各リポジトリのもの）：comfyui_controlnet_aux、ComfyUI_IPAdapter_plus、ComfyUI-Impact-Pack、ComfyUI-Impact-Subpack、ComfyUI-layerdiffuse
 - ControlNet・IPAdapter・検出モデル（`ultralytics/bbox/face_yolov8m.pt` など）はモデルフォルダに置いてください
 

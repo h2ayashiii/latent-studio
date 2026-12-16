@@ -7,7 +7,7 @@ export type ModelUse = "model" | "animaModel" | "textEncoder" | "vae" | "prompt"
 
 export function modelUses(entry: ModelEntry): [ModelUse, string][] {
   if (entry.kind === "checkpoints") return [["model", "Use as model"]];
-  if (entry.kind === "diffusion_models") return [["animaModel", "Use as Anima model"]];
+  if (entry.kind === "diffusion_models") return [["animaModel", "Use as Diffusion model"]];
   if (entry.kind === "text_encoders") return [["textEncoder", "Use as Text Encoder"]];
   if (entry.kind === "vae") return [["vae", "Use as VAE"]];
   if (entry.kind === "loras") return [["prompt", "Add to prompt"]];

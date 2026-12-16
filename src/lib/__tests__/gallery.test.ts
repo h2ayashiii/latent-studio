@@ -305,8 +305,9 @@ describe("file name format", () => {
         comfyTexts: ["1girl"],
         comfyParams: {
           workflow: "anima",
-          model: "Anima/anima-preview2.safetensors",
-          textEncoder: "qwen_3_06b_base.safetensors",
+          model: "Krea2/krea2_turbo_fp8_scaled.safetensors",
+          textEncoder: "qwen3vl_4b_fp8_scaled.safetensors",
+          clipType: "krea2",
           vae: "qwen_image_vae.safetensors",
           weightDtype: "fp8_e4m3fn",
           clipDevice: "cpu",
@@ -321,8 +322,9 @@ describe("file name format", () => {
     );
     expect(item.recalled).toMatchObject({
       workflow: "anima",
-      model: "Anima/anima-preview2.safetensors",
-      textEncoder: "qwen_3_06b_base.safetensors",
+      model: "Krea2/krea2_turbo_fp8_scaled.safetensors",
+      textEncoder: "qwen3vl_4b_fp8_scaled.safetensors",
+      clipType: "krea2",
       vae: "qwen_image_vae.safetensors",
       weightDtype: "fp8_e4m3fn",
       clipDevice: "cpu",
