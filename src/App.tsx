@@ -20,10 +20,17 @@ import { TitleBar, type View } from "./components/TitleBar";
 import { Toasts, type Toast } from "./components/Toasts";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { imageMenuItems } from "./components/imageMenu";
-import { createProject, inferClipType, newId, randomSeed, STEP_MODULE_LABELS } from "./defaults";
+import { createProject, inferClipType, newId, STEP_MODULE_LABELS } from "./defaults";
 import { GenerationCancelledError } from "./lib/comfy/connection";
 import { isAnimaWorkflow } from "./lib/comfy/workflow";
 import { generateSimulated, generateWithComfy, type StoredImage } from "./lib/generation";
+import {
+  getProjectGenerationState,
+  prepareQueuedGeneration,
+  removeQueuedJob,
+  removeQueuedProject,
+  type QueuedGeneration,
+} from "./lib/generationQueue";
 import { useBackend } from "./lib/backend";
 import {
   a1111Parameters,
@@ -54,6 +61,8 @@ export function App() {
   const [activeId, setActiveId] = useState(() => projects[0].id);
   const [progress, setProgress] = useState<GenerationProgress | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [generationQueue, setGenerationQueue] = useState<QueuedGeneration[]>([]);
+  const [runningJob, setRunningJob] = useState<QueuedGeneration | null>(null);
   const [showConnection, setShowConnection] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -70,6 +79,11 @@ export function App() {
   const [dropOver, setDropOver] = useState(false);
   const fileOverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const abortRef = useRef<AbortController | null>(null);
+  const runningJobRef = useRef<QueuedGeneration | null>(null);
+  runningJobRef.current = runningJob;
+  const generationQueueRef = useRef<QueuedGeneration[]>(generationQueue);
+  generationQueueRef.current = generationQueue;
+  const isProcessingQueueRef = useRef(false);
   const projectCounter = useRef(1);
 
   const comfy = useComfy();
@@ -294,6 +308,10 @@ export function App() {
   };
 
   const closeProject = (id: string) => {
+    if (runningJobRef.current?.projectId === id) {
+      abortRef.current?.abort();
+    }
+    setGenerationQueue((q) => removeQueuedProject(q, id));
     setProjects((list) => {
       const index = list.findIndex((p) => p.id === id);
       const next = list.filter((p) => p.id !== id);
@@ -345,37 +363,26 @@ export function App() {
     return hash;
   };
 
-  /**
-   * Generates with the active project's settings. With `allSteps`, once more with every step of the Steps list
-   * turned on (the project's settings are not changed), reusing the seed of the image shown in Image Output.
-   */
-  const generate = async (options: { allSteps?: boolean } = {}) => {
-    const project = active;
-    const connection = comfy.state.connection;
+  const comfyStateRef = useRef(comfy.state);
+  comfyStateRef.current = comfy.state;
+  const galleryRef = useRef(gallery);
+  galleryRef.current = gallery;
+  const ownComfyRef = useRef(ownComfy);
+  ownComfyRef.current = ownComfy;
+
+  const runQueuedJob = async (job: QueuedGeneration) => {
+    const { projectId, kind, params } = job;
+    const connection = comfyStateRef.current.connection;
+    const currentGallery = galleryRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
-    let params = project.params;
-    if (options.allSteps) {
-      const shown = project.outputs.find((o) => o.id === project.selectedOutputId) ?? project.outputs[0];
-      params = {
-        ...params,
-        modules: params.modules.map((m) => ({ ...m, enabled: true })),
-        ...(shown ? { seed: shown.seed, randomizeSeed: false } : {}),
-      };
-    }
     const shownWarnings = new Set<string>();
 
     try {
-      // A new seed when Generate is pressed, so the seed shown is the one being used
-      if (params.randomizeSeed) {
-        const seed = randomSeed();
-        params = { ...params, seed };
-        updateProject(project.id, (p) => ({ ...p, params: { ...p.params, seed } }));
-      }
       const callbacks = {
         signal: controller.signal,
         onProgress: (current: number, total: number, label: string) =>
-          setProgress({ projectId: project.id, current, total, label }),
+          setProgress({ projectId, current, total, label }),
         onPreview: setPreviewUrl,
         onWarning: (message: string) => {
           if (shownWarnings.has(message)) return;
@@ -383,17 +390,17 @@ export function App() {
           notify("warning", message);
         },
       };
-      setProgress({ projectId: project.id, current: 0, total: 1, label: "Starting" });
-      const format = gallery.settings.fileNameFormat;
+      setProgress({ projectId, current: 0, total: 1, label: "Starting" });
+      const format = currentGallery.settings.fileNameFormat;
       let hash: string | null = null;
-      if (connection && gallery.available) {
+      if (connection && currentGallery.available) {
         // The file name may need the hash; the A1111 parameters use it only when it is known
         const needed = format.includes("{model_hash}");
         hash = await modelHash(params.model, params.workflow, needed).catch(() => null);
         if (hash === null && needed) notify("warning", "The model's hash is not known; the file name uses \"unknown\"");
       }
       const store = (ref: ImageRef, data: Uint8Array, image: StoredImage) =>
-        gallery.store(
+        galleryRef.current.store(
           ref,
           data,
           formatFileName(format, {
@@ -405,26 +412,26 @@ export function App() {
             width: image.width,
             height: image.height,
           }),
-          a1111Parameters(project.kind, image.params, image.prompts, hash),
+          a1111Parameters(kind, image.params, image.prompts, hash),
         );
       const produced = connection
         ? await generateWithComfy(
             connection,
-            project.kind,
+            kind,
             params,
             {
               ...callbacks,
-              store: gallery.available ? store : undefined,
-              outputIsGallery: ownComfy,
-              filenamePrefix: filenamePrefix(new Date(), gallery.settings.folderFormat),
+              store: currentGallery.available ? store : undefined,
+              outputIsGallery: ownComfyRef.current,
+              filenamePrefix: filenamePrefix(new Date(), currentGallery.settings.folderFormat),
             },
-            comfy.state.options,
+            comfyStateRef.current.options,
           )
-        : await generateSimulated(project.kind, params, callbacks);
+        : await generateSimulated(kind, params, callbacks);
       setPreviewUrl(null);
       if (!controller.signal.aborted && produced.length > 0) {
-        updateProject(project.id, (p) => ({ ...p, outputs: produced, selectedOutputId: produced[0].id }));
-        gallery.addSession(produced.filter((image) => !image.galleryPath));
+        updateProject(projectId, (p) => ({ ...p, outputs: produced, selectedOutputId: produced[0].id }));
+        galleryRef.current.addSession(produced.filter((image) => !image.galleryPath));
       }
     } catch (e) {
       if (!(e instanceof GenerationCancelledError)) notify("error", e instanceof Error ? e.message : String(e));
@@ -432,6 +439,48 @@ export function App() {
       abortRef.current = null;
       setPreviewUrl(null);
       setProgress(null);
+    }
+  };
+
+  const runQueuedJobRef = useRef(runQueuedJob);
+  runQueuedJobRef.current = runQueuedJob;
+
+  useEffect(() => {
+    if (isProcessingQueueRef.current || runningJob || generationQueue.length === 0) return;
+    const nextJob = generationQueue[0];
+    isProcessingQueueRef.current = true;
+    setGenerationQueue((q) => removeQueuedJob(q, nextJob.id));
+    setRunningJob(nextJob);
+    void runQueuedJobRef.current(nextJob).finally(() => {
+      isProcessingQueueRef.current = false;
+      setRunningJob(null);
+    });
+  }, [generationQueue, runningJob]);
+
+  /**
+   * Enqueues generation with the active project's settings. With `allSteps`, once more with every step of the Steps list
+   * turned on (the project's settings are not changed), reusing the seed of the image shown in Image Output.
+   */
+  const generate = (options: { allSteps?: boolean } = {}) => {
+    const project = active;
+    const prepared = prepareQueuedGeneration(project, {
+      allSteps: options.allSteps,
+      runningProjectId: runningJobRef.current?.projectId ?? null,
+      queue: generationQueueRef.current,
+    });
+    if (!prepared) return;
+    if (prepared.updatedSeed !== null) {
+      const seed = prepared.updatedSeed;
+      updateProject(project.id, (p) => ({ ...p, params: { ...p.params, seed } }));
+    }
+    setGenerationQueue((q) => [...q, prepared.job]);
+  };
+
+  const cancelProjectGeneration = (projectId: string) => {
+    if (runningJobRef.current?.projectId === projectId) {
+      abortRef.current?.abort();
+    } else {
+      setGenerationQueue((q) => removeQueuedProject(q, projectId));
     }
   };
 
@@ -546,17 +595,27 @@ export function App() {
     setConfirmDeleteImages(items);
   };
 
-  // Ctrl+Enter generates from anywhere on the Generate view, and stops the generation while it runs
+  // Ctrl+Enter generates from anywhere on the Generate view, and stops the active project's generation/queue while it runs
   const generateRef = useRef(generate);
   generateRef.current = generate;
+  const cancelProjectGenerationRef = useRef(cancelProjectGeneration);
+  cancelProjectGenerationRef.current = cancelProjectGeneration;
+  const activeIdRef = useRef(active.id);
+  activeIdRef.current = active.id;
   const onGenerateView = view === "generate";
   useEffect(() => {
     if (!onGenerateView) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.repeat) return;
       e.preventDefault();
-      if (abortRef.current) abortRef.current.abort();
-      else void generateRef.current();
+      const projectId = activeIdRef.current;
+      const state = getProjectGenerationState(
+        projectId,
+        runningJobRef.current?.projectId ?? null,
+        generationQueueRef.current,
+      );
+      if (state.status !== "idle") cancelProjectGenerationRef.current(projectId);
+      else generateRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -681,7 +740,20 @@ export function App() {
     [gallery.items, outputTop],
   );
 
-  const activeProgress = progress?.projectId === active.id ? progress : null;
+  const activeGenerationState = getProjectGenerationState(
+    active.id,
+    runningJob?.projectId ?? null,
+    generationQueue,
+  );
+  const activeProgress =
+    progress?.projectId === active.id
+      ? progress
+      : activeGenerationState.status === "queued"
+        ? { projectId: active.id, current: 0, total: 1, label: `Queued (#${activeGenerationState.queuePosition})` }
+        : null;
+  const activePreviewUrl = progress?.projectId === active.id ? previewUrl : null;
+  const queuedProjectIds = useMemo(() => generationQueue.map((j) => j.projectId), [generationQueue]);
+  const projectNames = useMemo(() => Object.fromEntries(projects.map((p) => [p.id, p.name])), [projects]);
   const connected = comfy.state.status === "connected";
 
   return (
@@ -730,6 +802,8 @@ export function App() {
         <ProjectTabs
           projects={projects}
           activeId={active.id}
+          runningProjectId={runningJob?.projectId ?? null}
+          queuedProjectIds={queuedProjectIds}
           onSelect={setActiveId}
           onClose={closeProject}
           onAdd={(kind) => addProject(kind)}
@@ -752,13 +826,15 @@ export function App() {
         </div>
         <Panel title="Generate" className="generate-panel">
           <GenerateBar
-            progress={progress}
+            status={activeGenerationState.status}
+            queuePosition={activeGenerationState.queuePosition}
+            queueCount={generationQueue.length}
             batchSize={active.params.batchSize}
             batches={active.params.batches}
             onBatchSizeChange={(batchSize) => updateParams({ batchSize })}
             onBatchesChange={(batches) => updateParams({ batches })}
-            onGenerate={() => void generate()}
-            onGenerateAllSteps={active.params.modules.length > 0 ? () => void generate({ allSteps: true }) : undefined}
+            onGenerate={() => generate()}
+            onGenerateAllSteps={active.params.modules.length > 0 ? () => generate({ allSteps: true }) : undefined}
             allStepsTitle={
               active.params.modules.length === 0
                 ? "Generate with every step on: add steps under Config > Steps first"
@@ -767,7 +843,7 @@ export function App() {
                     .join(", ")})${active.outputs.length ? ", with the seed of the image shown" : ""}. The settings are not changed.`
             }
             onOpenQueue={() => setShowQueue(true)}
-            onCancel={() => abortRef.current?.abort()}
+            onCancel={() => cancelProjectGeneration(active.id)}
           />
         </Panel>
         <Panel title="Image Output" className="output-panel">
@@ -776,7 +852,7 @@ export function App() {
             selectedId={active.selectedOutputId}
             onSelect={(id) => updateProject(active.id, (p) => ({ ...p, selectedOutputId: id }))}
             progress={activeProgress}
-            previewUrl={activeProgress ? previewUrl : null}
+            previewUrl={activePreviewUrl}
             onImageMenu={(image, e) =>
               openImageMenu(
                 gallery.items.find((i) => image.galleryPath && i.path === image.galleryPath) ?? itemFromGenerated(image),
@@ -828,7 +904,17 @@ export function App() {
         />
       )}
       {showQueue && (
-        <QueueDialog client={comfy.state.connection?.client ?? null} onClose={() => setShowQueue(false)} notify={notify} />
+        <QueueDialog
+          client={comfy.state.connection?.client ?? null}
+          runningJob={runningJob}
+          queuedJobs={generationQueue}
+          projectNames={projectNames}
+          onCancelRunning={() => abortRef.current?.abort()}
+          onRemoveQueued={(jobId) => setGenerationQueue((q) => removeQueuedJob(q, jobId))}
+          onClearQueued={() => setGenerationQueue([])}
+          onClose={() => setShowQueue(false)}
+          notify={notify}
+        />
       )}
       {showHelp && <HelpDialog onClose={() => setShowHelp(false)} />}
       {viewing && <ImageViewer item={viewing} onClose={closeViewer} />}

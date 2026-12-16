@@ -68,6 +68,21 @@
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
+.project-tab .tab-status {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.project-tab.running .tab-status {
+  background: var(--accent);
+}
+
+.project-tab.queued .tab-status {
+  background: var(--text-muted);
+}
+
 /* The text turned sideways, read from top to bottom; the name is cut when the tab gets short */
 .project-tab-text {
   writing-mode: vertical-rl;
