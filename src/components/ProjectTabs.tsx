@@ -7,6 +7,8 @@ import { Icon } from "./Icon";
 interface Props {
   projects: Project[];
   activeId: string;
+  runningProjectId: string | null;
+  queuedProjectIds: string[];
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onAdd: (kind: ProjectKind) => void;
@@ -22,7 +24,16 @@ const PROJECT_TAB_DRAG_TYPE = "application/x-latent-studio-project-tab";
 /** Below this height per tab the tabs drop the type label and the close buttons of inactive tabs */
 const COMPACT_TAB_HEIGHT = 96;
 
-export function ProjectTabs({ projects, activeId, onSelect, onClose, onAdd, onReorder }: Props) {
+export function ProjectTabs({
+  projects,
+  activeId,
+  runningProjectId,
+  queuedProjectIds,
+  onSelect,
+  onClose,
+  onAdd,
+  onReorder,
+}: Props) {
   const navRef = useRef<HTMLElement>(null);
   const [compact, setCompact] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -64,13 +75,16 @@ export function ProjectTabs({ projects, activeId, onSelect, onClose, onAdd, onRe
         {projects.map((p) => {
           const dropClass =
             dropTarget?.id === p.id && draggedId !== p.id ? `drop-${dropTarget.position}` : "";
+          const isRunning = runningProjectId === p.id;
+          const isQueued = queuedProjectIds.includes(p.id);
+          const statusClass = isRunning ? "running" : isQueued ? "queued" : "";
           return (
             <div
               key={p.id}
               role="tab"
               aria-selected={p.id === activeId}
-              className={`project-tab ${p.id === activeId ? "active" : ""} ${draggedId === p.id ? "dragging" : ""} ${dropClass}`}
-              title={`${p.name} (${KIND_LABELS[p.kind]})`}
+              className={`project-tab ${p.id === activeId ? "active" : ""} ${statusClass} ${draggedId === p.id ? "dragging" : ""} ${dropClass}`}
+              title={`${p.name} (${KIND_LABELS[p.kind]})${isRunning ? " — Generating" : isQueued ? " — Queued" : ""}`}
               draggable={projects.length > 1}
               onClick={() => onSelect(p.id)}
               onAuxClick={(e) => {
@@ -103,6 +117,9 @@ export function ProjectTabs({ projects, activeId, onSelect, onClose, onAdd, onRe
               }}
               onDragEnd={clearDrag}
             >
+              {(isRunning || isQueued) && (
+                <span className="tab-status" aria-label={isRunning ? "Generating" : "Queued"} />
+              )}
               <span className="project-tab-text">
                 <span className="tab-name">{p.name}</span>
                 <span className="tab-kind">{p.kind === "imageToImage" ? "i2i" : "t2i"}</span>

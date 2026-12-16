@@ -1,9 +1,11 @@
-import type { GenerationProgress } from "../types";
+import type { ProjectGenerationStatus } from "../lib/generationQueue";
 import { IconButton, NumberBox } from "./Controls";
 import { Icon } from "./Icon";
 
 interface Props {
-  progress: GenerationProgress | null;
+  status: ProjectGenerationStatus;
+  queuePosition: number | null;
+  queueCount: number;
   batchSize: number;
   batches: number;
   onBatchSizeChange: (batchSize: number) => void;
@@ -18,7 +20,8 @@ interface Props {
 }
 
 export function GenerateBar(props: Props) {
-  const running = props.progress !== null;
+  const busy = props.status !== "idle";
+  const queueTitle = props.queueCount > 0 ? `Queue (${props.queueCount} waiting)` : "Queue";
   return (
     <div className="generate-bar">
       <div className="generate-batch">
@@ -37,10 +40,15 @@ export function GenerateBar(props: Props) {
       </div>
       <span className="generate-bar-divider" aria-hidden="true" />
       <div className="generate-bar-actions">
-        {running ? (
-          <button type="button" className="generate-button cancel" onClick={props.onCancel}>
+        {busy ? (
+          <button
+            type="button"
+            className="generate-button cancel"
+            title={props.status === "queued" ? "Remove this project from the queue" : "Cancel generation"}
+            onClick={props.onCancel}
+          >
             <Icon name="stop" size={14} />
-            Cancel
+            {props.status === "queued" && props.queuePosition !== null ? `Cancel (#${props.queuePosition})` : "Cancel"}
           </button>
         ) : (
           <button type="button" className="generate-button" onClick={props.onGenerate}>
@@ -50,10 +58,13 @@ export function GenerateBar(props: Props) {
         <IconButton
           icon="rocket"
           title={props.allStepsTitle}
-          disabled={running || !props.onGenerateAllSteps}
+          disabled={busy || !props.onGenerateAllSteps}
           onClick={props.onGenerateAllSteps}
         />
-        <IconButton icon="list" title="Queue" onClick={props.onOpenQueue} />
+        <span className="queue-button-wrap">
+          <IconButton icon="list" title={queueTitle} onClick={props.onOpenQueue} />
+          {props.queueCount > 0 && <span className="queue-badge">{props.queueCount}</span>}
+        </span>
       </div>
     </div>
   );
