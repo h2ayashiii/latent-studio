@@ -43,29 +43,6 @@ export const SCHEDULERS: Option[] = [
   { value: "beta", label: "Beta" },
 ];
 
-// Sample entries until the model folder is scanned
-export const SAMPLE_MODELS: Option[] = [
-  { value: "SDXL/sd_xl_base_1.0.safetensors", label: "SDXL/sd_xl_base_1.0" },
-  { value: "SDXL/illustrious_v1.safetensors", label: "SDXL/illustrious_v1" },
-  { value: "SD15/v1-5-pruned-emaonly.safetensors", label: "SD15/v1-5-pruned-emaonly" },
-];
-
-export const SAMPLE_DIFFUSION_MODELS: Option[] = [
-  { value: "Anima/anima-preview2.safetensors", label: "Anima/anima-preview2" },
-  { value: "Anima/anima-preview.safetensors", label: "Anima/anima-preview" },
-];
-
-export const SAMPLE_TEXT_ENCODERS: Option[] = [
-  { value: "qwen_3_06b_base.safetensors", label: "qwen_3_06b_base" },
-];
-
-export const SAMPLE_VAES: Option[] = [
-  { value: "", label: "Default (from model)" },
-  { value: "sdxl_vae.safetensors", label: "sdxl_vae" },
-  { value: "vae-ft-mse-840000-ema-pruned.safetensors", label: "vae-ft-mse-840000-ema-pruned" },
-  { value: "qwen_image_vae.safetensors", label: "qwen_image_vae" },
-];
-
 export const ANIMA_WEIGHT_DTYPES: Option[] = [
   { value: "default", label: "Default" },
   { value: "fp8_e4m3fn", label: "FP8 (e4m3fn)" },
@@ -104,12 +81,6 @@ export function inferClipType(model: string, textEncoder = ""): string {
   if (/omnigen/.test(hint)) return "omnigen2";
   return "stable_diffusion";
 }
-
-export const SAMPLE_UPSCALERS: Option[] = [
-  { value: "latent", label: "Latent" },
-  { value: "RealESRGAN_x4plus.pth", label: "RealESRGAN x4plus" },
-  { value: "4x-UltraSharp.pth", label: "4x UltraSharp" },
-];
 
 /** LatentUpscale's methods (ComfyUI nodes.py) */
 export const LATENT_UPSCALE_METHODS: Option[] = ["nearest-exact", "bilinear", "area", "bicubic", "bislerp"].map((value) => ({
@@ -183,10 +154,10 @@ export function createStepModule(type: StepModuleType): StepModule {
     enabled: false,
     expanded: false,
     hiresFix: { scale: 1.5, steps: 10, denoise: 0.5, upscaler: "latent", latentMethod: "bilinear" },
-    upscaler: { model: "RealESRGAN_x4plus.pth", scale: 2 },
+    upscaler: { model: "", scale: 2 },
     // Impact Pack's defaults, with a lower denoise as usual for faces
     faceDetailer: {
-      detector: "bbox/face_yolov8m.pt",
+      detector: "",
       sam: "",
       guideSize: 512,
       maxSize: 1024,

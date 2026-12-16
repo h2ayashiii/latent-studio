@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SAMPLERS, SCHEDULERS } from "../../defaults";
-import { combinedModelOptions, ensureOption, formatAlgorithmLabel, getOptionLists, sortOptionsDesc } from "../optionLists";
+import { combinedModelOptions, ensureOption, formatAlgorithmLabel, getOptionLists, sortOptionsAsc } from "../optionLists";
 import type { ComfyOptions } from "../useComfy";
 
 describe("optionLists", () => {
@@ -12,17 +12,27 @@ describe("optionLists", () => {
     expect(formatAlgorithmLabel("kl_optimal", SCHEDULERS)).toBe("KL Optimal");
   });
 
-  it("sorts samplers and schedulers in alphabetical descending order", () => {
+  it("sorts samplers and schedulers in alphabetical ascending order and leaves file lists empty before connecting", () => {
     const offline = getOptionLists(null);
     const samplerLabels = offline.samplers.map((o) => o.label);
     const schedulerLabels = offline.schedulers.map((o) => o.label);
-    expect(samplerLabels).toEqual(sortOptionsDesc(offline.samplers).map((o) => o.label));
-    expect(schedulerLabels).toEqual(sortOptionsDesc(offline.schedulers).map((o) => o.label));
-    expect(samplerLabels[0]).toBe("UniPC");
-    expect(schedulerLabels[0]).toBe("Simple");
+    expect(samplerLabels).toEqual(sortOptionsAsc(offline.samplers).map((o) => o.label));
+    expect(schedulerLabels).toEqual(sortOptionsAsc(offline.schedulers).map((o) => o.label));
+    expect(samplerLabels[0]).toBe("DDIM");
+    expect(schedulerLabels[0]).toBe("Beta");
+    expect(offline.models).toEqual([]);
+    expect(offline.diffusionModels).toEqual([]);
+    expect(offline.animaTextEncoders).toEqual([]);
+    expect(offline.animaVaes).toEqual([]);
+    expect(offline.upscaleModels).toEqual([]);
+    expect(offline.controlNets).toEqual([]);
+    expect(offline.detectors).toEqual([]);
+    expect(offline.textEncoders).toEqual([{ value: "", label: "Default (from model)" }]);
+    expect(offline.vaes).toEqual([{ value: "", label: "Default (from model)" }]);
+    expect(offline.hiresUpscalers).toEqual([{ value: "latent", label: "Latent" }]);
   });
 
-  it("formats and sorts ComfyUI-provided samplers and schedulers in descending order", () => {
+  it("formats and sorts ComfyUI-provided samplers and schedulers in ascending order", () => {
     const mockOptions: ComfyOptions = {
       checkpoints: [],
       diffusionModels: ["Anima/anima-preview2.safetensors"],
@@ -53,14 +63,14 @@ describe("optionLists", () => {
     };
     const lists = getOptionLists(mockOptions);
     expect(lists.samplers).toEqual([
-      { value: "res_multistep", label: "RES Multistep" },
-      { value: "euler", label: "Euler" },
       { value: "dpmpp_2m_sde_gpu", label: "DPM++ 2M SDE GPU" },
+      { value: "euler", label: "Euler" },
+      { value: "res_multistep", label: "RES Multistep" },
     ]);
     expect(lists.schedulers).toEqual([
-      { value: "normal", label: "Normal" },
-      { value: "linear_quadratic", label: "Linear Quadratic" },
       { value: "beta", label: "Beta" },
+      { value: "linear_quadratic", label: "Linear Quadratic" },
+      { value: "normal", label: "Normal" },
     ]);
     expect(lists.diffusionModels).toEqual([
       { value: "Anima/anima-preview2.safetensors", label: "Anima/anima-preview2" },
@@ -93,7 +103,7 @@ describe("optionLists", () => {
       {
         value: "diffusion_models:Anima/anima-preview2.safetensors",
         label: "Anima/anima-preview2",
-        group: "Diffusion Models (Anima / Krea 2 / MOSS)",
+        group: "Split (FLUX / Anima)",
       },
     ]);
     expect(ensureOption(combined, "diffusion_models:missing.safetensors").at(-1)).toEqual({

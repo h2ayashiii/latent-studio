@@ -110,6 +110,7 @@ Latent Studio（Tauri）
 | [24-generate-ux-fixes.md](history/24-generate-ux-fixes.md) | Generate タブの UX/UI 改善（タブ並び替え、Generate 欄・Batch 配置変更、ボタン幅固定、メタデータ反映修正、Sampler/Scheduler 統一・降順、ユーザー Presets、Seed ロックボタン、Gallery ボタン削除） |
 | [25-anima-support.md](history/25-anima-support.md) | Anima 系・単一 TE 拡散モデル対応（Anima / Krea 2 / MOSS-Image 向け `CLIPLoader` `type` 対応、Model 自動判別、`Text Enc.`/`VAE` 動的切替、Flow Shift・CFGZeroStar・Kohya Deep Shrink、メタデータ抽出） |
 | [26-generation-queue.md](history/26-generation-queue.md) | プロジェクトごとの生成キュー実装（通常生成・全ステップ実行のプロジェクト別キュー投入、順次実行、Queue ダイアログ・プロジェクトタブ・GenerateBar の状態表示と取り消し） |
+| [27-ux-spec-fixes.md](history/27-ux-spec-fixes.md) | 仕様修正（Sampler/Scheduler 昇順化、All-in-One/Split 表記統一、起動時ウィンドウちらつき防止、未接続時ダミー一覧の削除） |
 
 ## 7. 動作確認の分担
 

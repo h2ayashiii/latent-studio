@@ -44,7 +44,7 @@ export function Details({
       ? "Krea 2"
       : clipType === "moss_image"
         ? "MOSS-Image"
-        : "Anima / Diffusion";
+        : "Split (FLUX / Anima)";
   const steps = p?.modules.filter((m) => m.enabled).map((m) => {
     if (m.type === "hiresFix") return `HiresFix ×${m.hiresFix.scale} (${m.hiresFix.steps} steps, denoise ${m.hiresFix.denoise})`;
     if (m.type === "upscaler") return `Upscaler ${m.upscaler.model} ×${m.upscaler.scale}`;

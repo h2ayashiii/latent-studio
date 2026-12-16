@@ -2,18 +2,13 @@ import {
   ANIMA_CLIP_DEVICES,
   ANIMA_WEIGHT_DTYPES,
   CLIP_TYPES,
-  SAMPLE_DIFFUSION_MODELS,
-  SAMPLE_MODELS,
-  SAMPLE_TEXT_ENCODERS,
-  SAMPLE_UPSCALERS,
-  SAMPLE_VAES,
   SAMPLERS,
   SCHEDULERS,
   type Option,
 } from "../defaults";
 import type { ComfyOptions } from "./useComfy";
 
-/** The choices shown in the Config panel: from ComfyUI when connected, sample values otherwise */
+/** The choices shown in the Config panel: from ComfyUI when connected, empty file lists otherwise */
 export interface OptionLists {
   models: Option[];
   diffusionModels: Option[];
@@ -46,13 +41,13 @@ const plain = (values: string[]): Option[] => values.map((value) => ({ value, la
 const NONE_PREPROCESSOR: Option = { value: "none", label: "None (the image is already a hint)" };
 const CANNY_OPTION: Option = { value: "canny", label: "Canny (ComfyUI built-in)" };
 
-// Shown before connecting; the real lists come from ComfyUI
-const SAMPLE_EXTRAS = {
+// Built-in node choices shown before connecting; file lists stay empty until ComfyUI responds
+const OFFLINE_EXTRAS = {
   controlNets: [] as Option[],
   preprocessors: [NONE_PREPROCESSOR, CANNY_OPTION],
   ipAdapterPresets: plain(["PLUS (high strength)", "STANDARD (medium strength)", "PLUS FACE (portraits)"]),
   ipAdapterWeightTypes: plain(["linear", "style transfer", "composition"]),
-  detectors: plain(["bbox/face_yolov8m.pt"]),
+  detectors: [] as Option[],
   sams: [{ value: "", label: "None" }],
   layerDiffuseConfigs: plain(["SDXL, Conv Injection", "SDXL, Attention Injection", "SD15, Attention Injection"]),
 };
@@ -100,12 +95,12 @@ export function formatAlgorithmLabel(value: string, known: Option[] = []): strin
   return tokens.join(" ").replace(/\bCFG \+\+/g, "CFG++").replace(/\bUni PC\b/g, "UniPC");
 }
 
-export function sortOptionsDesc(options: Option[]): Option[] {
-  return [...options].sort((a, b) => b.label.localeCompare(a.label, "en", { sensitivity: "base" }));
+export function sortOptionsAsc(options: Option[]): Option[] {
+  return [...options].sort((a, b) => a.label.localeCompare(b.label, "en", { sensitivity: "base" }));
 }
 
 function algorithmOptions(values: string[], known: Option[]): Option[] {
-  return sortOptionsDesc(values.map((value) => ({ value, label: formatAlgorithmLabel(value, known) })));
+  return sortOptionsAsc(values.map((value) => ({ value, label: formatAlgorithmLabel(value, known) })));
 }
 
 function labeledOptions(values: string[], known: Option[]): Option[] {
@@ -125,20 +120,20 @@ const LATENT_OPTION: Option = { value: "latent", label: "Latent" };
 export function getOptionLists(options: ComfyOptions | null): OptionLists {
   if (!options) {
     return {
-      models: SAMPLE_MODELS,
-      diffusionModels: SAMPLE_DIFFUSION_MODELS,
-      textEncoders: [DEFAULT_FROM_MODEL, ...SAMPLE_TEXT_ENCODERS],
-      animaTextEncoders: SAMPLE_TEXT_ENCODERS,
+      models: [],
+      diffusionModels: [],
+      textEncoders: [DEFAULT_FROM_MODEL],
+      animaTextEncoders: [],
       clipTypes: CLIP_TYPES,
       weightDtypes: ANIMA_WEIGHT_DTYPES,
       clipDevices: ANIMA_CLIP_DEVICES,
-      vaes: SAMPLE_VAES,
-      animaVaes: SAMPLE_VAES.filter((v) => v.value !== ""),
-      hiresUpscalers: SAMPLE_UPSCALERS,
-      upscaleModels: SAMPLE_UPSCALERS.filter((u) => u.value !== "latent"),
-      samplers: sortOptionsDesc(SAMPLERS),
-      schedulers: sortOptionsDesc(SCHEDULERS),
-      ...SAMPLE_EXTRAS,
+      vaes: [DEFAULT_FROM_MODEL],
+      animaVaes: [],
+      hiresUpscalers: [LATENT_OPTION],
+      upscaleModels: [],
+      samplers: sortOptionsAsc(SAMPLERS),
+      schedulers: sortOptionsAsc(SCHEDULERS),
+      ...OFFLINE_EXTRAS,
       nodes: null,
     };
   }
@@ -174,14 +169,14 @@ export function getOptionLists(options: ComfyOptions | null): OptionLists {
   };
 }
 
-/** Combines SD/SDXL checkpoints and standalone diffusion models into one grouped dropdown list */
+/** Combines all-in-one checkpoints and split diffusion models into one grouped dropdown list */
 export function combinedModelOptions(lists: OptionLists): Option[] {
   return [
-    ...lists.models.map((o) => ({ ...o, value: `checkpoints:${o.value}`, group: "SD / SDXL (Checkpoints)" })),
+    ...lists.models.map((o) => ({ ...o, value: `checkpoints:${o.value}`, group: "All-in-One (SD15 / SDXL)" })),
     ...lists.diffusionModels.map((o) => ({
       ...o,
       value: `diffusion_models:${o.value}`,
-      group: "Diffusion Models (Anima / Krea 2 / MOSS)",
+      group: "Split (FLUX / Anima)",
     })),
   ];
 }

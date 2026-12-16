@@ -347,7 +347,7 @@ function SamplerCard({ kind, params, lists, onChange }: Props) {
               const supported = isAddonSupported(type, params.workflow);
               return {
                 label: ADDON_LABELS[type],
-                hint: supported ? undefined : "SD / SDXL",
+                hint: supported ? undefined : "All-in-One (SD15 / SDXL)",
                 disabled: !supported || (usedAddons.has(type) && !REPEATABLE_ADDONS.includes(type)),
                 onSelect: () => addAddon(type),
               };
@@ -378,7 +378,7 @@ function SamplerCard({ kind, params, lists, onChange }: Props) {
               )}
             </div>
             {!supported && addon.enabled && (
-              <div className="addon-note warning">Not supported with Anima models. Turn this off before generating.</div>
+              <div className="addon-note warning">Not supported with Split (FLUX / Anima) models. Turn this off before generating.</div>
             )}
             {addon.expanded && !editAddons && (
               <AddonSettings addon={addon} lists={lists} update={(patch) => updateAddon(addon.id, patch)} />
@@ -417,7 +417,7 @@ function StepsSection({ params, lists, onChange }: Omit<Props, "kind">) {
               const supported = isStepSupported(type, params.workflow);
               return {
                 label: STEP_MODULE_LABELS[type],
-                hint: supported ? undefined : "SD / SDXL",
+                hint: supported ? undefined : "All-in-One (SD15 / SDXL)",
                 disabled: !supported,
                 onSelect: () => onChange({ modules: [...params.modules, createStepModule(type)] }),
               };
@@ -459,7 +459,7 @@ function StepsSection({ params, lists, onChange }: Omit<Props, "kind">) {
               )}
             </div>
             {!supported && module.enabled && (
-              <div className="addon-note warning">Not supported with Anima models. Turn this off before generating.</div>
+              <div className="addon-note warning">Not supported with Split (FLUX / Anima) models. Turn this off before generating.</div>
             )}
             {module.expanded && !editing && (
               <ModuleSettings module={module} anima={anima} lists={lists} update={(p) => update(module.id, p)} />
@@ -504,7 +504,7 @@ function ModuleSettings({
               />
             </FieldRow>
             {anima && (
-              <div className="addon-note warning">Latent upscaling degrades Anima results; pick an upscale model instead.</div>
+              <div className="addon-note warning">Latent upscaling degrades Split (FLUX / Anima) results; pick an upscale model instead.</div>
             )}
           </>
         )}
@@ -526,10 +526,10 @@ function ModuleSettings({
     return (
       <div className="form-grid module-body">
         {anima && (
-          <div className="addon-note warning">Refiner checkpoints are for SD / SDXL only and cannot be used with Anima.</div>
+          <div className="addon-note warning">Refiner checkpoints are for All-in-One (SD15 / SDXL) only and cannot be used with Split (FLUX / Anima).</div>
         )}
         <FieldRow label="Model">
-          <Select value={s.model} options={ensureOption(lists.models, s.model)} onChange={(model) => set({ model })} />
+          <Select value={s.model} options={ensureOption(lists.models, s.model)} placeholder="" onChange={(model) => set({ model })} />
         </FieldRow>
         <FieldRow label="Switch at">
           <Slider value={s.switchAt} min={0.05} max={0.95} step={0.05} onChange={(switchAt) => set({ switchAt })} />
@@ -551,6 +551,7 @@ function ModuleSettings({
           <Select
             value={s.model}
             options={ensureOption(lists.upscaleModels, s.model)}
+            placeholder=""
             onChange={(model) => set({ model })}
           />
         </FieldRow>
@@ -567,7 +568,7 @@ function ModuleSettings({
       <div className="form-grid module-body">
         <MissingNodes lists={lists} nodes={["FaceDetailer", "UltralyticsDetectorProvider"]} />
         <FieldRow label="Detector">
-          <Select value={s.detector} options={ensureOption(lists.detectors, s.detector)} onChange={(detector) => set({ detector })} />
+          <Select value={s.detector} options={ensureOption(lists.detectors, s.detector)} placeholder="" onChange={(detector) => set({ detector })} />
         </FieldRow>
         <FieldRow label="SAM">
           <Select value={s.sam} options={ensureOption(lists.sams, s.sam)} onChange={(sam) => set({ sam })} />
@@ -706,7 +707,7 @@ function AddonSettings({
             />
           </FieldRow>
           <div className="addon-note">
-            Shrinks intermediate UNet blocks early in sampling to reduce duplicate subjects above 1024px (SD / SDXL).
+            Shrinks intermediate UNet blocks early in sampling to reduce duplicate subjects above 1024px (All-in-One: SD15 / SDXL).
           </div>
         </div>
       );

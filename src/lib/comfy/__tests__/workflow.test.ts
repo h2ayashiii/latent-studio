@@ -297,9 +297,11 @@ describe("addons", () => {
     expect(decode.inputs.sd_version).toBe("SDXL");
     expect(linkTo(built.prompt[built.outputNodeId].inputs.images)).toBe(decodeId);
 
+    const up = { ...createStepModule("upscaler"), enabled: true };
+    up.upscaler = { ...up.upscaler, model: "4x.pth" };
     const upscaled = buildWorkflow({
       kind: "textToImage",
-      params: params({ addons: [ld], modules: [{ ...createStepModule("upscaler"), enabled: true }] }),
+      params: params({ addons: [ld], modules: [up] }),
       seed: 1,
     });
     expect(byClass(upscaled.prompt, "LayeredDiffusionDecodeRGBA")).toHaveLength(0);
@@ -310,11 +312,13 @@ describe("addons", () => {
 describe("FaceDetailer", () => {
   it("details the image with the detector, the model and the prompt without ControlNet", () => {
     const face = { ...createStepModule("faceDetailer"), enabled: true };
-    face.faceDetailer = { ...face.faceDetailer, sam: "sam_vit_b.pth", prompt: "smiling face" };
+    face.faceDetailer = { ...face.faceDetailer, detector: "bbox/face_yolov8m.pt", sam: "sam_vit_b.pth", prompt: "smiling face" };
+    const up = { ...createStepModule("upscaler"), enabled: true };
+    up.upscaler = { ...up.upscaler, model: "4x.pth" };
     const cn = addon("controlNet", { controlNet: { ...createAddon("controlNet").controlNet, model: "c.safetensors", image } });
     const { prompt, nodeLabels } = buildWorkflow({
       kind: "textToImage",
-      params: params({ modules: [face, { ...createStepModule("upscaler"), enabled: true }], addons: [cn] }),
+      params: params({ modules: [face, up], addons: [cn] }),
       seed: 7,
       addonImages: { [cn.id]: "x.png" },
     });
