@@ -1,11 +1,11 @@
-//! Wildcard files for the prompt: `wildcards/<name>.txt` in the app's data folder, one choice per line.
+//! Wildcard files for the prompt: `<Documents>/LatentStudio/Wildcards/<name>.txt`, one choice per line.
 //! `__name__` in a prompt picks a line (the frontend picks it from the seed).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 /// A file larger than this is skipped (a wildcard list is text, not data)
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -20,7 +20,7 @@ pub struct WildcardList {
 }
 
 pub fn dir(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("wildcards"))
+    Ok(crate::backend::documents_home(app)?.join("Wildcards"))
 }
 
 pub fn list(dir: &Path) -> WildcardList {

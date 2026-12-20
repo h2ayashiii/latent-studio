@@ -1,7 +1,7 @@
 /**
  * Random parts of a prompt, chosen from the seed so a seed gives the same text again:
  *
- * - `<wildcard:name>` (or `__name__`) is a random line of the wildcard file `wildcards/name.txt`
+ * - `<wildcard:name>` (or `__name__`) is a random line of `Documents/LatentStudio/Wildcards/name.txt`
  *   (`<wildcard:folder/name>` for subfolders).
  * - `{a|b|c}` is one of the choices. `{prompt}` (no `|`) is left alone: Styles use it.
  *

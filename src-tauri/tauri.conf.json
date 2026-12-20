@@ -43,8 +43,8 @@
       }
     },
     "appDirectoriesOverride": {
-      "config": "$CONFIG/LatentStudio",
-      "data": "$DATA/LatentStudio",
+      "config": "$LOCALDATA/LatentStudio",
+      "data": "$LOCALDATA/LatentStudio",
       "localData": "$LOCALDATA/LatentStudio",
       "cache": "$CACHE/LatentStudio",
       "log": "$LOCALDATA/LatentStudio/logs"

@@ -75,7 +75,7 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
   - 修正がまとまったら、PR にラベル `run-ci` を付けると実行します。ラベルは実行の開始時に外れるので、次に実行するときにまた付けます
   - 結果は PR の最新の commit に commit status `ci` として付きます。main のブランチルールで `ci` を必須にしているので、最新の commit で `ci` が成功していないと merge できません（CI の後に push した commit も、`run-ci` で実行し直すまで merge できません）
   - Actions の「CI」→「Run workflow」でも実行できます。この実行は `ci` を付けません
-- Windows のビルド（`.github/workflows/build-windows.yml`）：インストーラー（`LatentStudio_<バージョン>_x64-setup.exe`）とポータブル版（`LatentStudio_<バージョン>_x64-portable.zip`）、その SHA-256 の一覧（`SHA256SUMS.txt`）を作ります。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。ポータブル版も設定は `%APPDATA%\LatentStudio` に、モデルと生成画像は `ドキュメント\LatentStudio` に置きます
+- Windows のビルド（`.github/workflows/build-windows.yml`）：インストーラー（`LatentStudio_<バージョン>_x64-setup.exe`）とポータブル版（`LatentStudio_<バージョン>_x64-portable.zip`）、その SHA-256 の一覧（`SHA256SUMS.txt`）を作ります。署名はしていないので、初回の実行時に SmartScreen の警告が出ます。ポータブル版も設定は `%LOCALAPPDATA%\LatentStudio` に、モデルと生成画像は `ドキュメント\LatentStudio` に置きます
 
   | きっかけ | 動き |
   |---|---|
