@@ -11,7 +11,7 @@ const SECTIONS: { title: string; rows: [string, string][] }[] = [
       ["<lora:name:0.8>", "Applies a LoRA (model and CLIP strength). <lora:name:0.8:0.5> sets them apart"],
       ["<embedding:name>", "Uses a textual inversion embedding. <embedding:name:1.2> weights it"],
       ["(word:1.2)", "Weights words (ComfyUI's syntax)"],
-      ["<wildcard:name>", "Wildcard: a random line of wildcards/name.txt, chosen from the seed (__name__ also works)"],
+      ["<wildcard:name>", "Wildcard: a random line of Documents/LatentStudio/Wildcards/name.txt, chosen from the seed (__name__ also works)"],
       ["{a|b|c}", "Picks one of the choices, chosen from the seed"],
       ["# or //", "A line starting with these is a comment"],
       ["Styles", "Saved text added to the prompt; {prompt} in a style marks where the prompt goes"],

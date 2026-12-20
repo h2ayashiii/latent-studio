@@ -279,7 +279,7 @@ async fn full_lifecycle() {
         .unwrap();
     println!("checkpoints: {body}");
     assert!(body.contains("ckpt_name"));
-    assert!(dir.path().join("Documents/LatentStudio/Config/extra_model_paths.yaml").is_file());
+    assert!(dir.path().join("config/extra_model_paths.yaml").is_file());
 
     backend.stop().await.unwrap();
     assert_eq!(backend.status().phase, Phase::Stopped);

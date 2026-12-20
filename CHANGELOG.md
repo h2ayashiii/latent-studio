@@ -13,3 +13,4 @@
 - GitHub Actions：PR の作成時とラベル `run-ci` でのテスト、Windows のインストーラーとポータブル版の手動ビルド、タグからのリリース
 - アイコンとインストーラー：新しいアプリのアイコン。インストーラーの画面の画像（サイドバーとヘッダー）、インストーラーとアンインストーラーのアイコンをアプリと同じに
 - ライセンス：Commons Clause を付した MIT ライセンス。第三者ソフトウェアのライセンス表示（`THIRD-PARTY-NOTICES`）をアプリに同梱
+- 保存場所の整理：設定ファイルと自動生成する `extra_model_paths.yaml` を `%LOCALAPPDATA%\LatentStudio\` にまとめ（`%APPDATA%\LatentStudio\` を使用しない）、ワイルドカードを `ドキュメント\LatentStudio\Wildcards\` に移動（既存ファイルの自動移行は行わない）

@@ -121,7 +121,6 @@ pub struct Backend {
     output: Arc<OutputDir>,
     /// `<Documents>/LatentStudio/Models`, used when no models folder is chosen
     default_models: PathBuf,
-    home: PathBuf,
     wslc: Option<PathBuf>,
     /// The app's own wslc session (None: wslc's default session, as in tests with Docker)
     session: Option<Arc<Session>>,
@@ -134,7 +133,7 @@ pub struct Backend {
 }
 
 impl Backend {
-    /// `home`: the app's folder in the user's documents, for the default models folder and the config.
+    /// `home`: the app's folder in the user's documents, for the default models folder.
     /// `cache_dir`: the app's cache folder, for the image's build files.
     pub fn new(
         data_dir: PathBuf,
@@ -151,7 +150,6 @@ impl Backend {
             cache_dir,
             output,
             default_models: home.join("Models"),
-            home,
             wslc,
             session,
             sink,
@@ -202,7 +200,7 @@ impl Backend {
     }
 
     fn config_dir(&self) -> PathBuf {
-        self.home.join("Config")
+        self.data_dir.join("config")
     }
 
     fn saved(&self) -> SavedBackend {

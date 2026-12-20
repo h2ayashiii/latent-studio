@@ -54,15 +54,14 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | 場所 | 中身 | 作るもの |
 |---|---|---|
 | アプリのインストール先 | `Latent Studio.exe` など。インストール版は NSIS のインストーラーの既定で `C:\Program Files\Latent Studio`（全ユーザー用。インストールに管理者の権限が要る。実機で未確認）。ポータブル版は zip を展開した場所 | インストーラー |
-| `ドキュメント\LatentStudio\` | 利用者が触るもの：モデル、生成画像、ComfyUI が読む設定ファイル（下の表） | アプリ、ComfyUI、利用者 |
-| `%APPDATA%\LatentStudio\` | 設定などのアプリのデータ（下の表） | アプリ |
-| `%LOCALAPPDATA%\LatentStudio\` | 作り直せるキャッシュ、wslc のセッションのディスク（下の表）と、WebView2 のデータ（`EBWebView`）。画面の保存データ（接続先の URL、Styles）は WebView2 の localStorage にあり、ここに入る | アプリ、wslc、WebView2 |
+| `ドキュメント\LatentStudio\` | 利用者が触るもの：モデル、生成画像、タグ辞書、ワイルドカード（下の表） | アプリ、ComfyUI、利用者 |
+| `%LOCALAPPDATA%\LatentStudio\` | 設定などのアプリのデータ、自動生成する ComfyUI の設定、作り直せるキャッシュ、wslc のセッションのディスク（下の表）と、WebView2 のデータ（`EBWebView`）。画面の保存データ（接続先の URL、Styles）は WebView2 の localStorage にあり、ここに入る | アプリ、wslc、WebView2 |
 | output フォルダ | 生成画像（Images 画面で見るフォルダ）。既定は `ドキュメント\LatentStudio\Image` で、新しい画像はその中の `Output` に入る。Images 画面の設定で変えられる | ComfyUI、アプリ |
 | モデルフォルダ | モデル。既定は `ドキュメント\LatentStudio\Models`（ComfyUI の models フォルダの構成。既定のときはアプリが空のサブフォルダを作る）。「Get info from Civitai」を実行すると、モデルと同じフォルダに `<モデル名>.preview.png`（メインのサムネイルに Civitai のメタ情報を埋め込んだ PNG）を書き込む | 利用者、アプリ |
 | ごみ箱 | ギャラリーで削除した画像・フォルダ（ごみ箱へ移動する） | アプリ |
 | wslc のセッションのディスク | コンテナのイメージとボリューム。`%LOCALAPPDATA%\LatentStudio\wslc\session\` の VHD（最大 1 TB まで、使った分だけ大きくなる）。中のファイルを消しても、VHD のファイル自体が小さくなるかは不明 | wslc |
 
-- 以前の版は、フォルダ名が `dev.h2ayashiii.latentstudio`（Tauri の identifier）だった。いまは `tauri.conf.json` の `appDirectoriesOverride` でアプリ名にしている（identifier はインストーラーが同じアプリとして上書きできるように変えていない）。古いフォルダは移さない（リリース前のため。必要なら手で移すか消す）。
+- 以前の版は、フォルダ名が `dev.h2ayashiii.latentstudio`（Tauri の identifier）で、設定などを `%APPDATA%` に置いていた。いまは `tauri.conf.json` の `appDirectoriesOverride` で `config` と `data` も `%LOCALAPPDATA%\LatentStudio` に統一している（identifier はインストーラーが同じアプリとして上書きできるように変えていない）。古いフォルダの自動移行は行わない（必要なら手で移すか消す）。
 
 ### `ドキュメント\LatentStudio\` の中身
 
@@ -73,11 +72,13 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `Models\` | モデルフォルダの既定の場所（下の「モデルの置き場所」） |
 | `Image\` | 生成画像の既定の置き場所（Images 画面で見るフォルダ）。新しい画像は `Image\Output\` に入る。ほかのフォルダは Images 画面で作り、画像をドラッグして移せる（下の「生成画像の置き場所」） |
 | `Tags\*.csv` | プロンプトの単語の候補にする CSV（列は `tag,count,aliases`）。利用者がダウンロードして置く。アプリは読むだけで、書き込まない |
-| `Config\extra_model_paths.yaml` | ComfyUI に `/models` のサブフォルダを伝えるファイル（ComfyUI の起動のたびにアプリが書く） |
+| `Wildcards\*.txt` | ワイルドカードのファイル（`<wildcard:名前>` または `__名前__` → `名前.txt`） |
 
-- 以前の版は、イメージのビルドに使う Dockerfile を `wslc\Dockerfile` に書いていた。いまはキャッシュのフォルダに書いてビルド後に消す。古い `wslc\Dockerfile` はアプリの起動時に消す（`wslc` フォルダはほかに何もなければ消す）。
+- 以前の版は、イメージのビルドに使う Dockerfile を `wslc\Dockerfile`、`extra_model_paths.yaml` を `Config\` に置いていた。いまはどちらも `%LOCALAPPDATA%\LatentStudio\` 配下に移した。古い `wslc\Dockerfile` はアプリの起動時に消す（`wslc` フォルダはほかに何もなければ消す）。
 
-### `%APPDATA%\LatentStudio\` の中身（設定と、利用者が作ったもの）
+### `%LOCALAPPDATA%\LatentStudio\` の中身
+
+#### 設定（アプリが管理するもの）
 
 | パス | 中身 |
 |---|---|
@@ -85,10 +86,10 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `output.json` | output フォルダを変えたときの場所（既定のときは空） |
 | `gallery\` | お気に入り（`favorites.json`）、ファイル名とフォルダの書式（`settings.json`） |
 | `models\` | モデル画面の設定（`settings.json`）、手入力の情報（`user.json`） |
-| `wildcards\*.txt` | ワイルドカードのファイル（`<wildcard:名前>` または `__名前__` → `名前.txt`） |
+| `config\extra_model_paths.yaml` | ComfyUI に `/models` のサブフォルダを伝えるファイル（ComfyUI の起動のたびにアプリが書く） |
 | `.window-state.json` | ウィンドウの大きさ・位置・最大化（終了時に保存し、次の起動で戻す。tauri-plugin-window-state） |
 
-### `%LOCALAPPDATA%\LatentStudio\` の中身（作り直せるもの）
+#### 作り直せるもの・実行環境
 
 | パス | 中身 |
 |---|---|
@@ -99,8 +100,8 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 | `wslc-build\` | イメージのビルド中だけ置く Dockerfile（ビルドが終わると消す） |
 | `EBWebView\` | WebView2 のデータ（画面の localStorage を含む） |
 
-- キャッシュ（`gallery\`、`models\`）を消しても、次に開いたときに作り直す（`<モデル名>.preview.png` に埋め込まれた Civitai の情報とハッシュはそのまま残る）。
-- 以前の版は、これらのキャッシュも `%APPDATA%` に置いていた。古いキャッシュは移さない（新しい場所で作り直す）。
+- キャッシュ（`gallery\`、`models\` の索引・サムネイル）を消しても、次に開いたときに作り直す（`<モデル名>.preview.png` に埋め込まれた Civitai の情報とハッシュはそのまま残る）。
+- 以前の版は、設定ファイルを `%APPDATA%\LatentStudio\` に、`extra_model_paths.yaml` を `ドキュメント\LatentStudio\Config\` に置いていた。自動移行は行わない（必要なファイルは手動で移動する）。
 
 ## wslc のセッション
 
