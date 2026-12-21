@@ -26,11 +26,12 @@ fn is_disallowed_ip(ip: IpAddr) -> bool {
                 || v4.is_multicast()
         }
         IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
                 || v6.to_ipv4_mapped().is_some_and(|v4| is_disallowed_ip(IpAddr::V4(v4)))
         }
     }

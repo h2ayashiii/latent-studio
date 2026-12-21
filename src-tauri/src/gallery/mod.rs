@@ -802,7 +802,7 @@ impl Gallery {
             }
             (hits, missing)
         });
-        let computed: Vec<(String, PathBuf, u64, u64, meta::ImageMeta)> = missing
+        let computed: Vec<(String, PathBuf, u64, i64, meta::ImageMeta)> = missing
             .into_iter()
             .map(|(rel, path, size, modified)| {
                 let meta = meta::read(&path).unwrap_or_default();

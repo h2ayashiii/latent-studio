@@ -38,7 +38,10 @@ fn walk(root: &Path, dir: &Path, depth: usize, visit: &mut dyn FnMut(&Path, Stri
         if name.starts_with('.') {
             continue;
         }
-        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
             if depth < MAX_DEPTH {
                 walk(root, &path, depth + 1, visit);

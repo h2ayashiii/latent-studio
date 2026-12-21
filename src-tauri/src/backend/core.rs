@@ -455,8 +455,7 @@ impl Backend {
             .await
             .map_err(|e| e.to_string())??;
             let status = process::run_logged(&wslc, &plan::build_args(&tag, &context), log.clone()).await;
-            let ctx_clean = context.clone();
-            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&ctx_clean)).await;
+            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&context)).await;
             let status = status?;
             if !status.success() {
                 return Err(format!("Building the container image failed ({status})"));

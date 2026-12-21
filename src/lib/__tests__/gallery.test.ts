@@ -417,9 +417,10 @@ describe("file name format", () => {
     });
     expect(safe?.params.inputImage?.outputPath).toBe("Output/ok.png");
 
-    const a1111 = parseParametersText("a cat\nSteps: , CFG scale: 7, Seed: ");
-    expect(a1111?.steps).toBeUndefined();
+    const a1111 = parseParametersText("a cat\nSteps: 20, CFG scale: 7, Seed: , Denoising strength: ");
+    expect(a1111?.steps).toBe(20);
     expect(a1111?.seed).toBeUndefined();
+    expect(a1111?.denoise).toBeUndefined();
     expect(a1111?.cfg).toBe(7);
   });
 });
