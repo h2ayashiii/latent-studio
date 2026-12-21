@@ -76,6 +76,14 @@ pub struct RemoteImage {
     pub nsfw_level: Option<i64>,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct CivitaiVersion {
@@ -83,9 +91,11 @@ struct CivitaiVersion {
     model_id: Option<i64>,
     name: Option<String>,
     base_model: Option<String>,
+    #[serde(deserialize_with = "deserialize_null_default")]
     trained_words: Vec<String>,
     description: Option<String>,
     model: Option<CivitaiModel>,
+    #[serde(deserialize_with = "deserialize_null_default")]
     images: Vec<CivitaiImage>,
     creator: Option<CivitaiCreator>,
 }
@@ -97,6 +107,7 @@ struct CivitaiModel {
     #[serde(rename = "type")]
     model_type: Option<String>,
     nsfw: Option<bool>,
+    #[serde(deserialize_with = "deserialize_null_default")]
     tags: Vec<Value>,
     description: Option<String>,
 }
@@ -128,9 +139,7 @@ fn tag_names(tags: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// Civitai's model version (the response of `/api/v1/model-versions/by-hash/<hash>`)
-pub fn from_civitai(json: &str, source: &str) -> Result<(ModelInfo, Vec<RemoteImage>), String> {
-    let version: CivitaiVersion = serde_json::from_str(json).map_err(|e| format!("Unexpected answer from Civitai: {e}"))?;
+fn from_civitai_parsed(version: CivitaiVersion, source: &str) -> (ModelInfo, Vec<RemoteImage>) {
     let model = version.model.unwrap_or_default();
     let images = version
         .images
@@ -160,7 +169,20 @@ pub fn from_civitai(json: &str, source: &str) -> Result<(ModelInfo, Vec<RemoteIm
         description: version.description.or(model.description),
         url: ModelInfo::civitai_url(version.model_id, version.id),
     };
-    Ok((info, images))
+    (info, images)
+}
+
+/// Civitai's model version (the response of `/api/v1/model-versions/by-hash/<hash>`)
+pub fn from_civitai(json: &str, source: &str) -> Result<(ModelInfo, Vec<RemoteImage>), String> {
+    let version: CivitaiVersion = serde_json::from_str(json).map_err(|e| format!("Unexpected answer from Civitai: {e}"))?;
+    Ok(from_civitai_parsed(version, source))
+}
+
+/// Same as `from_civitai`, directly from an already-parsed JSON `Value`
+pub fn from_civitai_value(value: &Value, source: &str) -> Result<(ModelInfo, Vec<RemoteImage>), String> {
+    let version: CivitaiVersion =
+        serde_json::from_value(value.clone()).map_err(|e| format!("Unexpected answer from Civitai: {e}"))?;
+    Ok(from_civitai_parsed(version, source))
 }
 
 #[derive(Deserialize, Default)]
@@ -170,14 +192,13 @@ struct CivitaiModelDetails {
     #[serde(rename = "type")]
     model_type: Option<String>,
     nsfw: Option<bool>,
+    #[serde(deserialize_with = "deserialize_null_default")]
     tags: Vec<Value>,
     description: Option<String>,
     creator: Option<CivitaiCreator>,
 }
 
-/// Adds what only the model (`/api/v1/models/<id>`) has: tags, author, and the model's description
-pub fn merge_civitai_model(info: &mut ModelInfo, json: &str) {
-    let Ok(model) = serde_json::from_str::<CivitaiModelDetails>(json) else { return };
+fn merge_civitai_model_parsed(info: &mut ModelInfo, model: CivitaiModelDetails) {
     let tags = tag_names(&model.tags);
     if !tags.is_empty() {
         info.tags = tags;
@@ -187,6 +208,18 @@ pub fn merge_civitai_model(info: &mut ModelInfo, json: &str) {
     info.model_name = info.model_name.take().or(model.name);
     info.model_type = info.model_type.take().or(model.model_type);
     info.nsfw = info.nsfw || model.nsfw.unwrap_or(false);
+}
+
+/// Adds what only the model (`/api/v1/models/<id>`) has: tags, author, and the model's description
+pub fn merge_civitai_model(info: &mut ModelInfo, json: &str) {
+    let Ok(model) = serde_json::from_str::<CivitaiModelDetails>(json) else { return };
+    merge_civitai_model_parsed(info, model);
+}
+
+/// Same as `merge_civitai_model`, directly from an already-parsed JSON `Value`
+pub fn merge_civitai_model_value(info: &mut ModelInfo, value: &Value) {
+    let Ok(model) = serde_json::from_value::<CivitaiModelDetails>(value.clone()) else { return };
+    merge_civitai_model_parsed(info, model);
 }
 
 /// Civitai serves images in other sizes when the size part of the URL is changed:
@@ -213,6 +246,7 @@ struct ConnectedInfo {
     model_name: Option<String>,
     model_description: Option<String>,
     nsfw: Option<bool>,
+    #[serde(deserialize_with = "deserialize_null_default")]
     tags: Vec<String>,
     /// A name or Stability Matrix's enum number
     model_type: Option<Value>,

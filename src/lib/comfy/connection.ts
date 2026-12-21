@@ -170,6 +170,8 @@ export class ComfyConnection {
     const images: ImageRef[] = [];
     let settle: { resolve: () => void; reject: (e: Error) => void } | null = null;
     const finished = new Promise<void>((resolve, reject) => (settle = { resolve, reject }));
+    // Prevent unhandled rejection if WS closes while queuePrompt() is still awaiting and also rejects
+    finished.catch(() => {});
 
     const listener: PromptListener = ({ type, data }) => {
       switch (type) {

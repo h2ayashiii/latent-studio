@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -162,11 +162,12 @@ export function baseModels(entries: ModelEntry[]): string[] {
   return [...new Set(entries.map((e) => e.info?.baseModel).filter((b): b is string => !!b))].sort();
 }
 
+const KIND_ORDER = new Map(Object.keys(KIND_LABELS).map((k, i) => [k, i]));
+
 export function kindCounts(entries: ModelEntry[]): [string, number][] {
   const counts = new Map<string, number>();
   for (const e of entries) counts.set(e.kind, (counts.get(e.kind) ?? 0) + 1);
-  const order = Object.keys(KIND_LABELS);
-  const rank = (kind: string) => (order.indexOf(kind) + 1 || 99);
+  const rank = (kind: string) => KIND_ORDER.get(kind) ?? 99;
   return [...counts].sort((a, b) => rank(a[0]) - rank(b[0]));
 }
 
@@ -181,15 +182,17 @@ export type ModelSort =
 const nameCollator = new Intl.Collator(undefined, { sensitivity: "base" });
 
 export function sortModels(entries: ModelEntry[], sort: ModelSort): ModelEntry[] {
-  return entries.slice().sort((a, b) => {
-    const byName = () => nameCollator.compare(modelTitle(a), modelTitle(b));
+  const decorated = entries.map((entry) => ({ entry, title: modelTitle(entry) }));
+  decorated.sort((a, b) => {
+    const byName = () => nameCollator.compare(a.title, b.title);
     if (sort === "name-asc") return byName();
     if (sort === "name-desc") return -byName();
-    if (sort === "size-desc") return b.size - a.size || byName();
-    if (sort === "size-asc") return a.size - b.size || byName();
-    if (sort === "modified-desc") return b.modified - a.modified || byName();
-    return a.modified - b.modified || byName();
+    if (sort === "size-desc") return b.entry.size - a.entry.size || byName();
+    if (sort === "size-asc") return a.entry.size - b.entry.size || byName();
+    if (sort === "modified-desc") return b.entry.modified - a.entry.modified || byName();
+    return a.entry.modified - b.entry.modified || byName();
   });
+  return decorated.map((d) => d.entry);
 }
 
 const thumbnails = new Map<string, Promise<string | null>>();
@@ -237,31 +240,60 @@ function evictThumbnail(path: string) {
   }
 }
 
+const progressListeners = new Set<() => void>();
+let progressSnapshot: ModelProgress | null = null;
+
+function setModelsProgress(next: ModelProgress | null) {
+  progressSnapshot = next;
+  for (const l of progressListeners) l();
+}
+
+function subscribeModelsProgress(listener: () => void) {
+  progressListeners.add(listener);
+  return () => {
+    progressListeners.delete(listener);
+  };
+}
+
+function getModelsProgressSnapshot() {
+  return progressSnapshot;
+}
+
+/** Subscribes to model hashing/Civitai progress without re-rendering the root App component */
+export function useModelsProgress(): ModelProgress | null {
+  return useSyncExternalStore(subscribeModelsProgress, getModelsProgressSnapshot);
+}
+
 /** The model list and the actions on it. `available` is false outside the Tauri app. */
 export function useModels() {
   const available = isTauri();
   const [list, setList] = useState<ModelList | null>(null);
   const [loading, setLoading] = useState(false);
-  const [progress, setProgress] = useState<ModelProgress | null>(null);
   const [busy, setBusy] = useState(false);
+  const refreshGenRef = useRef(0);
+  const inFlightRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!available) return;
+    const gen = ++refreshGenRef.current;
+    inFlightRef.current += 1;
     setLoading(true);
     try {
       const next = await invoke<ModelList>("models_list");
+      if (refreshGenRef.current !== gen) return;
       setList({
         ...next,
         entries: next.entries.map((e) => ({ ...e, searchText: buildModelSearchText(e) })),
       });
     } finally {
-      setLoading(false);
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (inFlightRef.current === 0) setLoading(false);
     }
   }, [available]);
 
   useEffect(() => {
     if (!available) return;
-    const unlisten = listen<ModelProgress>("models-progress", (e) => setProgress(e.payload));
+    const unlisten = listen<ModelProgress>("models-progress", (e) => setModelsProgress(e.payload));
     return () => void unlisten.then((f) => f());
   }, [available]);
 
@@ -272,7 +304,7 @@ export function useModels() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unlisten = listen("models-changed", () => {
       clearTimeout(timer);
-      timer = setTimeout(() => void refresh(), 500);
+      timer = setTimeout(() => void refresh().catch(() => undefined), 500);
     });
     return () => {
       clearTimeout(timer);
@@ -283,13 +315,13 @@ export function useModels() {
   const runJob = useCallback(
     async (command: "models_hash" | "models_fetch_civitai", args: Record<string, unknown>) => {
       setBusy(true);
-      setProgress(null);
+      setModelsProgress(null);
       try {
         return await invoke<JobSummary>(command, args);
       } finally {
         setBusy(false);
-        setProgress(null);
-        await refresh();
+        setModelsProgress(null);
+        await refresh().catch(() => undefined);
       }
     },
     [refresh],
@@ -299,7 +331,6 @@ export function useModels() {
     available,
     list,
     loading,
-    progress,
     busy,
     refresh,
     hash: (paths: string[]) => runJob("models_hash", { paths }),

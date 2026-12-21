@@ -104,6 +104,13 @@ export function applyStyle(template: string, prompt: string): string {
   return prompt.trim() ? `${prompt.trimEnd()}, ${t}` : t;
 }
 
+function stripCommentLines(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(#|\/\/)/.test(line))
+    .join("\n");
+}
+
 /**
  * Styles, then the prompt syntax (LoRA tags, comments). Throws a WorkflowError for syntax errors;
  * returns the warnings. Also used for simulated generation, which has no graph.
@@ -113,22 +120,24 @@ export function preparePrompts(
   random?: { seed: number; wildcards: WildcardFiles | null },
 ) {
   const styled = applyStyles(params.styles ?? [], params.prompt, params.negativePrompt);
+  const activePrompt = stripCommentLines(styled.prompt);
+  const activeNegative = stripCommentLines(styled.negativePrompt);
   // Wildcards and {a|b} choices, from the seed
   let expanded: { prompt: string; negativePrompt: string } | null = null;
-  if (hasRandomParts(styled.prompt) || hasRandomParts(styled.negativePrompt)) {
+  if (hasRandomParts(activePrompt) || hasRandomParts(activeNegative)) {
     const rng = seededRandom(random?.seed ?? 0);
     try {
       expanded = {
-        prompt: expandRandom(styled.prompt, rng, random?.wildcards ?? null),
-        negativePrompt: expandRandom(styled.negativePrompt, rng, random?.wildcards ?? null),
+        prompt: expandRandom(activePrompt, rng, random?.wildcards ?? null),
+        negativePrompt: expandRandom(activeNegative, rng, random?.wildcards ?? null),
       };
     } catch (e) {
       if (e instanceof WildcardError) throw new WorkflowError(e.message);
       throw e;
     }
   }
-  const positive = parsePrompt(expanded?.prompt ?? styled.prompt);
-  const negative = parsePrompt(expanded?.negativePrompt ?? styled.negativePrompt);
+  const positive = parsePrompt(expanded?.prompt ?? activePrompt);
+  const negative = parsePrompt(expanded?.negativePrompt ?? activeNegative);
   const issues = [...positive.issues, ...negative.issues];
   const errors = issues.filter((i) => i.severity === "error");
   if (errors.length > 0) throw new WorkflowError(errors.map((e) => e.message).join("\n"));
@@ -660,7 +669,9 @@ export function buildWorkflow(request: WorkflowRequest): BuiltWorkflow {
         break;
       }
       case "saveIntermediate": {
-        g.add("SaveImage", { images: toImage(), filename_prefix: `${request.filenamePrefix ?? "LatentStudio"}-intermediate` });
+        const images =
+          state.type === "image" ? state.link : out(g.add("VAEDecode", { samples: state.link, vae }));
+        g.add("SaveImage", { images, filename_prefix: `${request.filenamePrefix ?? "LatentStudio"}-intermediate` });
         break;
       }
       default:

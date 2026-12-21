@@ -64,11 +64,11 @@ function mimeOf(path: string): string {
   return ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : "image/png";
 }
 
-/** Wildcard files, read when the prompt or a style uses `__name__`; null outside the desktop app */
+/** Wildcard files, read when the prompt or a style uses `__name__` or `<wildcard:name>`; null outside the desktop app */
 export async function loadWildcards(params: GenerationParams): Promise<WildcardFiles | null> {
   if (!isTauri()) return null;
   const texts = [params.prompt, params.negativePrompt, ...params.styles.flatMap((s) => [s.prompt, s.negativePrompt])];
-  if (!texts.some((t) => t.includes("__"))) return {};
+  if (!texts.some((t) => t.includes("__") || /<wildcard:/i.test(t))) return {};
   return (await invoke<{ files: WildcardFiles }>("wildcards_list")).files;
 }
 
@@ -112,6 +112,7 @@ export async function generateWithComfy(
   let storeFailed = false;
 
   const produced: GeneratedImage[] = [];
+  const createdBlobUrls: string[] = [];
   let previewUrl: string | null = null;
   try {
     for (let batch = 0; batch < params.batches; batch++) {
@@ -156,28 +157,32 @@ export async function generateWithComfy(
 
       for (const [index, ref] of refs.entries()) {
         const { data, contentType } = await client.viewImage(ref);
-        let galleryPath: string | undefined;
+        let storedItem: GalleryItem | null = null;
         if (callbacks.store && !storeFailed) {
           try {
             const prepared = workflow.expanded ?? applyStyles(params.styles, params.prompt, params.negativePrompt);
-            galleryPath =
-              (
-                await callbacks.store(ref, data, {
-                  seed,
-                  params: { ...params, seed },
-                  prompts: prepared,
-                  width: workflow.width,
-                  height: workflow.height,
-                })
-              )?.path ?? undefined;
+            storedItem = await callbacks.store(ref, data, {
+              seed,
+              params: { ...params, seed },
+              prompts: prepared,
+              width: workflow.width,
+              height: workflow.height,
+            });
           } catch (e) {
             storeFailed = true;
             callbacks.onWarning(`Could not add the image to the gallery: ${e instanceof Error ? e.message : String(e)}`);
           }
         }
+        let url: string;
+        if (storedItem?.url) {
+          url = storedItem.url;
+        } else {
+          url = URL.createObjectURL(new Blob([data as BlobPart], { type: contentType }));
+          createdBlobUrls.push(url);
+        }
         produced.push({
           id: newId("image"),
-          url: URL.createObjectURL(new Blob([data as BlobPart], { type: contentType })),
+          url,
           width: workflow.width,
           height: workflow.height,
           seed,
@@ -186,11 +191,14 @@ export async function generateWithComfy(
           createdAt: Date.now(),
           params: { ...params, seed },
           source: { filename: ref.filename, subfolder: ref.subfolder },
-          galleryPath,
+          galleryPath: storedItem?.path ?? undefined,
           expanded: workflow.expanded,
         });
       }
     }
+  } catch (e) {
+    for (const url of createdBlobUrls) URL.revokeObjectURL(url);
+    throw e;
   } finally {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
   }

@@ -110,8 +110,10 @@ export function useComfy() {
     connection: null,
   }));
   const connectionRef = useRef<ComfyConnection | null>(null);
+  const attemptRef = useRef(0);
 
   const disconnect = useCallback(() => {
+    attemptRef.current += 1;
     const connection = connectionRef.current;
     connectionRef.current = null;
     if (connection) connection.onClose = null;
@@ -120,16 +122,29 @@ export function useComfy() {
   }, []);
 
   const connect = useCallback(async (url: string, { quiet = false } = {}) => {
-    connectionRef.current?.close();
+    const attempt = ++attemptRef.current;
+    const prev = connectionRef.current;
     connectionRef.current = null;
-    localStorage.setItem(URL_STORAGE_KEY, url);
+    if (prev) prev.onClose = null;
+    prev?.close();
+    try {
+      localStorage.setItem(URL_STORAGE_KEY, url);
+    } catch {
+      // ignore storage errors
+    }
     setState((s) => ({ ...s, url, status: "connecting", message: "" }));
     try {
       const client = new ComfyClient(url, defaultTransport());
       const stats = await client.systemStats();
+      if (attemptRef.current !== attempt) return;
       const options = await loadOptions(client);
+      if (attemptRef.current !== attempt) return;
       const connection = new ComfyConnection(client);
       await connection.connect();
+      if (attemptRef.current !== attempt) {
+        connection.close();
+        return;
+      }
       connection.onClose = (reason) => {
         if (connectionRef.current !== connection) return;
         connectionRef.current = null;
@@ -145,6 +160,7 @@ export function useComfy() {
         connection,
       });
     } catch (e) {
+      if (attemptRef.current !== attempt) return;
       setState((s) => ({
         ...s,
         status: quiet ? "disconnected" : "error",
@@ -159,13 +175,20 @@ export function useComfy() {
     const connection = connectionRef.current;
     if (!connection) return;
     const options = await loadOptions(connection.client);
+    if (connectionRef.current !== connection) return;
     setState((s) => ({ ...s, options }));
   }, []);
 
   useEffect(() => {
     // Try the saved address on startup without showing an error when nothing is running
     void connect(state.url, { quiet: true });
-    return () => connectionRef.current?.close();
+    return () => {
+      attemptRef.current += 1;
+      const connection = connectionRef.current;
+      connectionRef.current = null;
+      if (connection) connection.onClose = null;
+      connection?.close();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

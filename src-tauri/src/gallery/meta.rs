@@ -277,17 +277,35 @@ pub fn graph_params(graph: &serde_json::Value) -> Option<serde_json::Value> {
 fn exif_block(bytes: &[u8]) -> Option<&[u8]> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         let mut pos = 2;
-        while pos + 4 <= bytes.len() && bytes[pos] == 0xFF {
-            let marker = bytes[pos + 1];
+        while pos + 2 <= bytes.len() && bytes[pos] == 0xFF {
+            // Skip any 0xFF fill bytes before the marker
+            pos += 1;
+            while pos < bytes.len() && bytes[pos] == 0xFF {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                break;
+            }
+            let marker = bytes[pos];
+            pos += 1;
             if marker == 0xDA || marker == 0xD9 {
                 break;
             }
-            let len = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]) as usize;
-            let body = bytes.get(pos + 4..pos + 2 + len)?;
+            if marker == 0x00 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                continue;
+            }
+            if pos + 2 > bytes.len() {
+                break;
+            }
+            let len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+            if len < 2 {
+                break;
+            }
+            let body = bytes.get(pos + 2..pos + len)?;
             if marker == 0xE1 && body.starts_with(b"Exif\0\0") {
                 return Some(&body[6..]);
             }
-            pos += 2 + len;
+            pos += len;
         }
         return None;
     }
@@ -357,13 +375,23 @@ fn exif_tags(tiff: &[u8]) -> HashMap<u16, Vec<u8>> {
 }
 
 /// EXIF UserComment: an 8-byte encoding prefix, then the text (A1111 uses UNICODE = UTF-16BE)
-fn user_comment(raw: &[u8]) -> Option<String> {
+fn user_comment(raw: &[u8], tiff_little: bool) -> Option<String> {
     if raw.len() < 8 {
         return None;
     }
     let (prefix, body) = raw.split_at(8);
     let text = if prefix.starts_with(b"UNICODE") {
-        let big_endian = !(body.len() >= 2 && body[1] == 0 && body[0] != 0);
+        let (big_endian, body) = if let Some(rest) = body.strip_prefix(&[0xFE, 0xFF]) {
+            (true, rest)
+        } else if let Some(rest) = body.strip_prefix(&[0xFF, 0xFE]) {
+            (false, rest)
+        } else {
+            let pairs = body.as_chunks::<2>().0;
+            let be_zeros = pairs.iter().filter(|p| p[0] == 0 && p[1] != 0).count();
+            let le_zeros = pairs.iter().filter(|p| p[1] == 0 && p[0] != 0).count();
+            let be = if be_zeros != le_zeros { be_zeros > le_zeros } else { !tiff_little };
+            (be, body)
+        };
         let units: Vec<u16> = body
             .as_chunks::<2>()
             .0
@@ -374,7 +402,7 @@ fn user_comment(raw: &[u8]) -> Option<String> {
     } else {
         String::from_utf8_lossy(body).into_owned()
     };
-    let text = text.trim_end_matches('\0').trim().to_string();
+    let text = text.trim_start_matches('\u{feff}').trim_end_matches('\0').trim().to_string();
     (!text.is_empty()).then_some(text)
 }
 
@@ -384,24 +412,7 @@ fn ascii_tag(raw: &[u8]) -> String {
 
 /// Parameters from the EXIF of a JPEG or WebP file
 fn exif_meta(bytes: &[u8]) -> ImageMeta {
-    let Some(tiff) = exif_block(bytes) else { return ImageMeta::default() };
-    let tags = exif_tags(tiff);
-    let mut meta = ImageMeta {
-        parameters: tags.get(&0x9286).and_then(|raw| user_comment(raw)),
-        ..Default::default()
-    };
-    // ComfyUI's WebP nodes: "prompt:{...}" in Make (0x010F), "workflow:{...}" in Model (0x0110)
-    for tag in [0x010F_u16, 0x0110] {
-        let Some(text) = tags.get(&tag).map(|raw| ascii_tag(raw)) else { continue };
-        if let Some(json) = text.strip_prefix("prompt:") {
-            if let Ok(graph) = serde_json::from_str::<serde_json::Value>(json) {
-                meta.comfy_graph = true;
-                meta.comfy_texts = graph_texts(&graph);
-                meta.comfy_params = graph_params(&graph);
-            }
-        }
-    }
-    meta
+    exif_block(bytes).map(exif_meta_from_tiff).unwrap_or_default()
 }
 
 /// Adds (or replaces) a text chunk in a PNG, before the image data so readers that stop there
@@ -462,12 +473,114 @@ pub fn with_text_chunk(png: &[u8], keyword: &str, text: &str) -> Result<Vec<u8>,
     Ok(out)
 }
 
+/// Streams the EXIF TIFF block from a JPEG or WebP file without reading pixel data into memory.
+fn read_exif_from_file(path: &Path) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut r = BufReader::new(file);
+    let mut head = [0u8; 12];
+    let n = r.read(&mut head).ok()?;
+    if n >= 2 && head[0] == 0xFF && head[1] == 0xD8 {
+        r.seek(SeekFrom::Start(2)).ok()?;
+        let mut buf = [0u8; 2];
+        loop {
+            let mut b = [0u8; 1];
+            if r.read_exact(&mut b).is_err() || b[0] != 0xFF {
+                break;
+            }
+            // Skip any 0xFF fill bytes before the marker
+            let mut marker = [0u8; 1];
+            loop {
+                if r.read_exact(&mut marker).is_err() {
+                    return None;
+                }
+                if marker[0] != 0xFF {
+                    break;
+                }
+            }
+            let m = marker[0];
+            if m == 0xDA || m == 0xD9 {
+                break;
+            }
+            if m == 0x00 || m == 0x01 || (0xD0..=0xD7).contains(&m) {
+                continue;
+            }
+            r.read_exact(&mut buf).ok()?;
+            let len = u16::from_be_bytes(buf) as usize;
+            if len < 2 {
+                break;
+            }
+            let body_len = len - 2;
+            if m == 0xE1 && body_len >= 6 {
+                let mut prefix = [0u8; 6];
+                r.read_exact(&mut prefix).ok()?;
+                if &prefix == b"Exif\0\0" {
+                    let mut tiff = vec![0u8; body_len - 6];
+                    r.read_exact(&mut tiff).ok()?;
+                    return Some(tiff);
+                }
+                r.seek(SeekFrom::Current((body_len - 6) as i64)).ok()?;
+            } else {
+                r.seek(SeekFrom::Current(body_len as i64)).ok()?;
+            }
+        }
+        return None;
+    }
+    if n == 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        let mut chunk_header = [0u8; 8];
+        while r.read_exact(&mut chunk_header).is_ok() {
+            let len = u32::from_le_bytes(chunk_header[4..8].try_into().ok()?) as usize;
+            if &chunk_header[0..4] == b"EXIF" {
+                // Guard against absurd/corrupted chunk sizes (max 16 MB for EXIF)
+                if len > 16 << 20 {
+                    return None;
+                }
+                let mut body = vec![0u8; len];
+                r.read_exact(&mut body).ok()?;
+                if body.starts_with(b"Exif\0\0") {
+                    body.drain(..6);
+                }
+                return Some(body);
+            }
+            let skip = (len as i64) + ((len & 1) as i64);
+            if r.seek(SeekFrom::Current(skip)).is_err() {
+                break;
+            }
+        }
+    }
+    None
+}
+
+fn exif_meta_from_tiff(tiff: &[u8]) -> ImageMeta {
+    let tiff_little = matches!(tiff.get(0..2), Some(b"II"));
+    let tags = exif_tags(tiff);
+    let mut meta = ImageMeta {
+        parameters: tags.get(&0x9286).and_then(|raw| user_comment(raw, tiff_little)),
+        ..Default::default()
+    };
+    // ComfyUI's WebP nodes: "prompt:{...}" in Make (0x010F), "workflow:{...}" in Model (0x0110)
+    for tag in [0x010F_u16, 0x0110] {
+        let Some(text) = tags.get(&tag).map(|raw| ascii_tag(raw)) else { continue };
+        if let Some(json) = text.strip_prefix("prompt:") {
+            if let Ok(graph) = serde_json::from_str::<serde_json::Value>(json) {
+                meta.comfy_graph = true;
+                meta.comfy_texts = graph_texts(&graph);
+                meta.comfy_params = graph_params(&graph);
+            }
+        }
+    }
+    meta
+}
+
 pub fn read(path: &Path) -> Result<ImageMeta, String> {
     let is_png = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png"));
     if !is_png {
         let (width, height) = image::image_dimensions(path).map_err(|e| e.to_string())?;
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        return Ok(ImageMeta { width, height, ..exif_meta(&bytes) });
+        let exif = read_exif_from_file(path)
+            .map(|tiff| exif_meta_from_tiff(&tiff))
+            .unwrap_or_default();
+        return Ok(ImageMeta { width, height, ..exif });
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     png_meta(png_text(BufReader::new(file))?)
@@ -808,5 +921,32 @@ pub mod tests {
         image::RgbImage::new(3, 5).save(&jpg).unwrap();
         assert_eq!((read(&jpg).unwrap().width, read(&jpg).unwrap().height), (3, 5));
         assert!(read(&dir.path().join("missing.png")).is_err());
+    }
+
+    #[test]
+    fn decodes_utf16le_user_comment_and_jpeg_fill_bytes() {
+        // UTF-16LE with BOM
+        let mut le_bom = b"UNICODE\0".to_vec();
+        le_bom.extend([0xFF, 0xFE]);
+        for unit in "日本語テスト".encode_utf16() {
+            le_bom.extend(unit.to_le_bytes());
+        }
+        assert_eq!(user_comment(&le_bom, false).as_deref(), Some("日本語テスト"));
+
+        // UTF-16LE without BOM on non-ASCII text falls back to TIFF endianness (II = little)
+        let mut le_jp = b"UNICODE\0".to_vec();
+        for unit in "猫犬".encode_utf16() {
+            le_jp.extend(unit.to_le_bytes());
+        }
+        assert_eq!(user_comment(&le_jp, true).as_deref(), Some("猫犬"));
+
+        // JPEG with consecutive 0xFF fill bytes before APP1 Exif
+        let exif = tiff(&[], &le_bom);
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xFF, 0xE1];
+        jpeg.extend(((exif.len() + 8) as u16).to_be_bytes());
+        jpeg.extend(b"Exif\0\0");
+        jpeg.extend(&exif);
+        jpeg.extend([0xFF, 0xD9]);
+        assert_eq!(exif_meta(&jpeg).parameters.as_deref(), Some("日本語テスト"));
     }
 }

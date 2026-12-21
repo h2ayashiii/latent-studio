@@ -644,4 +644,43 @@ describe("anima workflow", () => {
       type: "moss_image",
     });
   });
+
+  it("keeps latent state after saveIntermediate so following steps do not re-encode", () => {
+    const saveMid = { ...createStepModule("saveIntermediate"), enabled: true };
+    const hires = { ...createStepModule("hiresFix"), enabled: true };
+    const { prompt } = buildWorkflow({
+      kind: "textToImage",
+      params: params({ modules: [saveMid, hires] }),
+      seed: 7,
+    });
+    expectLinksValid(prompt);
+    // Latent upscale after saveIntermediate should stay in latent space (no extra VAEEncode)
+    expect(byClass(prompt, "VAEEncode")).toHaveLength(0);
+    expect(byClass(prompt, "SaveImage")).toHaveLength(2);
+    expect(byClass(prompt, "LatentUpscale")).toHaveLength(1);
+  });
+
+  it("strips comment lines before expanding choices and wildcards", () => {
+    const withComment = buildWorkflow({
+      kind: "textToImage",
+      params: params({
+        prompt: "# {red|blue} __missing__\n{cat|dog}",
+        modules: [],
+      }),
+      seed: 12345,
+      wildcards: { color: ["green"] },
+    });
+    const withoutComment = buildWorkflow({
+      kind: "textToImage",
+      params: params({
+        prompt: "{cat|dog}",
+        modules: [],
+      }),
+      seed: 12345,
+      wildcards: { color: ["green"] },
+    });
+    expect(withComment.expanded?.prompt).toBe(withoutComment.expanded?.prompt);
+    expect(withComment.expanded?.prompt).toMatch(/^(cat|dog)$/);
+    expect(withComment.warnings).toEqual([]);
+  });
 });

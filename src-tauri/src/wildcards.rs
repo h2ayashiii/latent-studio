@@ -45,6 +45,9 @@ fn walk(root: &Path, dir: &Path, depth: usize, visit: &mut dyn FnMut(&Path, Stri
             }
             continue;
         }
+        if !meta.is_file() {
+            continue;
+        }
         let is_txt = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
         if !is_txt || meta.len() > MAX_FILE_BYTES {
             continue;
@@ -95,10 +98,14 @@ pub async fn wildcards_names(app: AppHandle) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-pub fn wildcards_open_folder(app: AppHandle) -> Result<(), String> {
+pub async fn wildcards_open_folder(app: AppHandle) -> Result<(), String> {
     let dir = dir(&app)?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    crate::open_in_file_manager(&dir)
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        crate::open_in_file_manager(&dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -123,5 +130,20 @@ mod tests {
     #[test]
     fn missing_folder_is_empty() {
         assert!(list(Path::new("/does/not/exist")).files.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignores_symlinks_and_non_files() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "secret\n").unwrap();
+        std::fs::write(root.path().join("ok.txt"), "one\n").unwrap();
+        std::os::unix::fs::symlink(&secret, root.path().join("link.txt")).unwrap();
+        let found = list(root.path());
+        assert_eq!(found.files.len(), 1);
+        assert!(found.files.contains_key("ok"));
+        assert!(!found.files.contains_key("link"));
     }
 }

@@ -30,13 +30,16 @@ export function ZoomImage({
   const drag = useRef<{ x: number; y: number; view: View } | null>(null);
 
   // A new image starts fitted
-  useLayoutEffect(() => setView(FIT), [src]);
+  useLayoutEffect(() => {
+    drag.current = null;
+    setView(FIT);
+  }, [src]);
 
   /** Keeps the image covering the view where it is larger than the view, and centered where it is not */
   const clamp = useCallback((v: View): View => {
     const box = boxRef.current;
     const img = imgRef.current;
-    if (!box || !img || !img.naturalWidth || v.scale <= 1) return FIT;
+    if (!box || !img || !img.naturalWidth || !img.naturalHeight || v.scale <= 1) return FIT;
     const ratio = Math.min(box.clientWidth / img.naturalWidth, box.clientHeight / img.naturalHeight);
     const maxX = Math.max(0, (img.naturalWidth * ratio * v.scale - box.clientWidth) / 2);
     const maxY = Math.max(0, (img.naturalHeight * ratio * v.scale - box.clientHeight) / 2);
@@ -85,6 +88,7 @@ export function ZoomImage({
       }}
       onPointerUp={() => (drag.current = null)}
       onPointerCancel={() => (drag.current = null)}
+      onLostPointerCapture={() => (drag.current = null)}
       onDoubleClick={() => setView(FIT)}
     >
       <img
@@ -100,6 +104,7 @@ export function ZoomImage({
           type="button"
           className="zoom-label"
           title="Fit to the view (double click)"
+          onPointerDown={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setView(FIT)}
         >

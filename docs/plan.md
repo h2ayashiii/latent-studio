@@ -112,6 +112,9 @@ Latent Studio（Tauri）
 | [26-generation-queue.md](history/26-generation-queue.md) | プロジェクトごとの生成キュー実装（通常生成・全ステップ実行のプロジェクト別キュー投入、順次実行、Queue ダイアログ・プロジェクトタブ・GenerateBar の状態表示と取り消し） |
 | [27-ux-spec-fixes.md](history/27-ux-spec-fixes.md) | 仕様修正（Sampler/Scheduler 昇順化、All-in-One/Split 表記統一、起動時ウィンドウちらつき防止、未接続時ダミー一覧の削除） |
 | [28-local-data-and-wildcards.md](history/28-local-data-and-wildcards.md) | 設定・`config` の `%LOCALAPPDATA%` への統一と、`Wildcards` のドキュメントへの移動 |
+| [29-high-severity-audit-fixes.md](history/29-high-severity-audit-fixes.md) | コード監査における重要度「高」16項目（セキュリティ・バグ・パフォーマンス）の修正 |
+| [30-medium-severity-audit-fixes.md](history/30-medium-severity-audit-fixes.md) | コード監査における重要度「中」18項目（セキュリティ・バグ・パフォーマンス・保守性）の修正 |
+| [31-low-severity-perf-fixes.md](history/31-low-severity-perf-fixes.md) | コード監査における重要度「低」パフォーマンス項目の修正 |
 
 ## 7. 動作確認の分担
 

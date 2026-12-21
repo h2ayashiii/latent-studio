@@ -99,6 +99,15 @@ struct RunHandle {
     exited: watch::Receiver<bool>,
 }
 
+/// Setup work ready to be committed and cleaned up once cancellation is no longer possible
+struct SetupCommit {
+    wslc: Wslc,
+    tag: String,
+    setup: SetupState,
+    replaced: Option<(String, String)>,
+    old_default: Option<SetupState>,
+}
+
 struct Shared {
     status: BackendStatus,
     logs: VecDeque<String>,
@@ -126,10 +135,14 @@ pub struct Backend {
     session: Option<Arc<Session>>,
     sink: EventSink,
     shared: Arc<Mutex<Shared>>,
+    /// Serializes read-modify-write updates to `backend.json`
+    settings_lock: Mutex<()>,
     /// One of setup, start, stop and remove at a time
     operation: AsyncMutex<()>,
     /// The user chose to quit and leave ComfyUI running
     keep_on_exit: AtomicBool,
+    /// Prevents double shutdown when `app_quit` calls `shutdown()` right before `RunEvent::Exit`
+    shutdown_done: AtomicBool,
 }
 
 impl Backend {
@@ -163,7 +176,9 @@ impl Backend {
                 stopping: false,
                 adopted: false,
             })),
+            settings_lock: Mutex::new(()),
             keep_on_exit: AtomicBool::new(false),
+            shutdown_done: AtomicBool::new(false),
             operation: AsyncMutex::new(()),
         };
         let status = backend.idle_status(String::new());
@@ -192,10 +207,14 @@ impl Backend {
     pub fn set_models_dir(&self, dir: Option<String>) -> Result<(), String> {
         let dir = dir.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
         let dir = dir.filter(|d| Path::new(d) != self.default_models);
-        let mut saved = self.saved();
-        saved.settings.models_dir = dir;
-        saved.settings.validate()?;
-        saved.save(&self.data_dir)?;
+        {
+            let _guard = self.settings_lock.lock().unwrap();
+            let mut saved = self.saved();
+            saved.settings.models_dir = dir;
+            saved.settings.normalize();
+            saved.settings.validate()?;
+            saved.save(&self.data_dir)?;
+        }
         self.ensure_default_models_dir()
     }
 
@@ -208,17 +227,20 @@ impl Backend {
     }
 
     pub fn info(&self) -> BackendInfo {
+        let saved = self.saved();
+        let models_dir = saved.settings.models_dir_or(&self.default_models);
+        let output_dir = self.output_dir();
         let shared = self.shared.lock().unwrap();
         BackendInfo {
             status: shared.status.clone(),
-            settings: self.saved().settings,
+            settings: saved.settings,
             wslc: self.wslc.as_ref().map(|p| p.to_string_lossy().into_owned()),
             data_dir: self.data_dir.to_string_lossy().into_owned(),
             session: self.session.as_ref().map(|_| SESSION_NAME.to_string()),
-            has_setup: self.saved().setup.is_some(),
-            output_dir: self.output_dir().to_string_lossy().into_owned(),
+            has_setup: saved.setup.is_some(),
+            output_dir: output_dir.to_string_lossy().into_owned(),
             mounted_output_dir: shared.mounted_output.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            models_dir: self.models_dir().to_string_lossy().into_owned(),
+            models_dir: models_dir.to_string_lossy().into_owned(),
             default_models_dir: self.default_models.to_string_lossy().into_owned(),
             mounted_models_dir: shared.mounted_models.as_ref().map(|p| p.to_string_lossy().into_owned()),
             logs: shared.logs.iter().cloned().collect(),
@@ -328,11 +350,15 @@ impl Backend {
         !matches!(self.status().phase, Phase::Unsupported | Phase::NeedsSetup | Phase::Stopped)
     }
 
-    pub fn save_settings(&self, settings: BackendSettings) -> Result<(), String> {
+    pub fn save_settings(&self, mut settings: BackendSettings) -> Result<(), String> {
+        settings.normalize();
         settings.validate()?;
-        let mut saved = self.saved();
-        saved.settings = settings;
-        saved.save(&self.data_dir)?;
+        {
+            let _guard = self.settings_lock.lock().unwrap();
+            let mut saved = self.saved();
+            saved.settings = settings;
+            saved.save(&self.data_dir)?;
+        }
         if !self.is_busy() {
             self.set_status(self.idle_status(String::new()));
         }
@@ -360,18 +386,43 @@ impl Backend {
         };
         self.shared.lock().unwrap().setup_cancel = None;
         let log = self.logger();
-        match &result {
-            Ok(()) => log("Setup finished".into()),
-            Err(error) => {
-                log(format!("Setup failed: {error}"));
-                // A cancelled run leaves the container behind; the download cache and a new venv go too,
-                // so a setup that is not run again does not keep several GB in WSL
-                log("Removing temporary files".into());
-                let wslc = self.cli_existing().expect("wslc was found");
-                for args in plan::cleanup_after_failed_setup(&new_venv, installed_venv.as_deref()) {
-                    if !process::run_quiet(&wslc, &args).await {
-                        log(format!("(not removed: {})", process::describe(&args)));
+        let result = match result {
+            Ok(commit) => {
+                let save_res = {
+                    let _guard = self.settings_lock.lock().unwrap();
+                    let mut latest = self.saved();
+                    latest.setup = Some(commit.setup);
+                    latest.save(&self.data_dir)
+                };
+                match save_res {
+                    Ok(()) => {
+                        self.set_phase(Phase::SettingUp, "Removing temporary files");
+                        let replaced_ref = commit.replaced.as_ref().map(|(tag, venv)| (tag.as_str(), venv.as_str()));
+                        for args in plan::cleanup_after_setup(&commit.tag, replaced_ref, self.session.is_some()) {
+                            if !process::run_quiet(&commit.wslc, &args).await {
+                                log(format!("(not removed: {})", process::describe(&args)));
+                            }
+                        }
+                        if let Some(old) = commit.old_default {
+                            self.remove_from_default_session(&old).await;
+                        }
+                        log("Setup finished".into());
+                        Ok(())
                     }
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &result {
+            log(format!("Setup failed: {error}"));
+            // A cancelled run leaves the container behind; the download cache and a new venv go too,
+            // so a setup that is not run again does not keep several GB in WSL
+            log("Removing temporary files".into());
+            let wslc = self.cli_existing().expect("wslc was found");
+            for args in plan::cleanup_after_failed_setup(&new_venv, installed_venv.as_deref()) {
+                if !process::run_quiet(&wslc, &args).await {
+                    log(format!("(not removed: {})", process::describe(&args)));
                 }
             }
         }
@@ -385,21 +436,27 @@ impl Backend {
         }
     }
 
-    async fn run_setup(&self, mut saved: SavedBackend) -> Result<(), String> {
+    async fn run_setup(&self, saved: SavedBackend) -> Result<SetupCommit, String> {
         let log = self.logger();
-        let wslc = &self.cli().await?;
+        let wslc = self.cli().await?;
         let tag = plan::image_tag();
         let image = plan::image_ref(&tag);
 
-        if process::run_quiet(wslc, &["image".into(), "inspect".into(), image.clone()]).await {
+        if process::run_quiet(&wslc, &["image".into(), "inspect".into(), image.clone()]).await {
             log(format!("Image {image} is already built"));
         } else {
             // The build files only matter during the build: the app's cache folder, removed after
             let context = self.cache_dir.join("wslc-build");
-            std::fs::create_dir_all(&context).map_err(|e| e.to_string())?;
-            std::fs::write(context.join("Dockerfile"), plan::dockerfile()).map_err(|e| e.to_string())?;
-            let status = process::run_logged(wslc, &plan::build_args(&tag, &context), log.clone()).await;
-            let _ = std::fs::remove_dir_all(&context);
+            let ctx_write = context.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                std::fs::create_dir_all(&ctx_write).map_err(|e| e.to_string())?;
+                std::fs::write(ctx_write.join("Dockerfile"), plan::dockerfile()).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            let status = process::run_logged(&wslc, &plan::build_args(&tag, &context), log.clone()).await;
+            let ctx_clean = context.clone();
+            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&ctx_clean)).await;
             let status = status?;
             if !status.success() {
                 return Err(format!("Building the container image failed ({status})"));
@@ -407,8 +464,8 @@ impl Backend {
         }
 
         self.set_phase(Phase::SettingUp, "Installing ComfyUI and PyTorch");
-        process::run_quiet(wslc, &["rm".into(), "-f".into(), plan::SETUP_CONTAINER.into()]).await;
-        let status = process::run_logged(wslc, &plan::setup_args(&saved.settings, &tag), log.clone()).await?;
+        process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::SETUP_CONTAINER.into()]).await;
+        let status = process::run_logged(&wslc, &plan::setup_args(&saved.settings, &tag), log.clone()).await?;
         if !status.success() {
             return Err(format!("Installing ComfyUI failed ({status})"));
         }
@@ -420,27 +477,15 @@ impl Backend {
             .map(|old| (old.image_tag.clone(), old.venv_volume.clone()));
         // A setup from before the app had its own session: in wslc's default session
         let old_default = saved.setup.clone().filter(|old| old.session != self.session_name());
-        saved.setup = Some(SetupState {
+        let setup = SetupState {
             image_tag: tag.clone(),
             venv_volume: venv,
-            comfyui_version: saved.settings.comfyui_version.clone(),
+            comfyui_version: saved.settings.comfyui_version.trim().to_string(),
             torch: saved.settings.torch,
             custom_nodes: plan::custom_nodes_fingerprint(),
             session: self.session_name().to_string(),
-        });
-        saved.save(&self.data_dir)?;
-
-        self.set_phase(Phase::SettingUp, "Removing temporary files");
-        let replaced_ref = replaced.as_ref().map(|(tag, venv)| (tag.as_str(), venv.as_str()));
-        for args in plan::cleanup_after_setup(&tag, replaced_ref, self.session.is_some()) {
-            if !process::run_quiet(wslc, &args).await {
-                log(format!("(not removed: {})", process::describe(&args)));
-            }
-        }
-        if let Some(old) = old_default {
-            self.remove_from_default_session(&old).await;
-        }
-        Ok(())
+        };
+        Ok(SetupCommit { wslc, tag, setup, replaced, old_default })
     }
 
     /// Removes a backend installed in wslc's default session (by an earlier version of the app):
@@ -479,7 +524,29 @@ impl Backend {
             return Err(error);
         }
 
-        let prepared = self.prepare_host_folders(&settings);
+        let config_dir = self.config_dir();
+        let output_dir = self.output_dir();
+        let default_models = self.default_models.clone();
+        let models_dir = settings.models_dir_or(&default_models);
+        let prepared = tokio::task::spawn_blocking({
+            let config_dir = config_dir.clone();
+            let output_dir = output_dir.clone();
+            let models_dir = models_dir.clone();
+            move || -> Result<(), String> {
+                std::fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;
+                if models_dir == default_models {
+                    plan::create_model_folders(&models_dir)?;
+                } else if !models_dir.is_dir() {
+                    return Err(format!("Models folder not found: {}", models_dir.display()));
+                }
+                std::fs::write(config_dir.join("extra_model_paths.yaml"), plan::extra_model_paths())
+                    .map_err(|e| format!("Could not write the model folder settings: {e}"))
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
         if let Err(error) = prepared {
             self.set_status(self.idle_status(error.clone()));
             return Err(error);
@@ -495,9 +562,6 @@ impl Backend {
         };
         let log = self.logger();
         process::run_quiet(&wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]).await;
-        let config_dir = self.config_dir();
-        let output_dir = self.output_dir();
-        let models_dir = settings.models_dir_or(&self.default_models);
         let args = plan::run_args(
             &settings,
             &tag,
@@ -545,9 +609,29 @@ impl Backend {
         };
         match result {
             Ok(()) => {
-                log(format!("ComfyUI is ready at {url}"));
-                self.set_status(BackendStatus { phase: Phase::Running, message: String::new(), url: Some(url.clone()) });
-                Ok(url)
+                let transitioned = {
+                    let mut shared = self.shared.lock().unwrap();
+                    if shared.run.is_some() {
+                        shared.status = BackendStatus {
+                            phase: Phase::Running,
+                            message: String::new(),
+                            url: Some(url.clone()),
+                        };
+                        Some(shared.status.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(status) = transitioned {
+                    log(format!("ComfyUI is ready at {url}"));
+                    (self.sink)(BackendEvent::Status(status));
+                    Ok(url)
+                } else {
+                    let error = "ComfyUI exited while starting. See the log.".to_string();
+                    self.stop_inner(&wslc).await;
+                    self.set_status(self.idle_status(error.clone()));
+                    Err(error)
+                }
             }
             Err(error) => {
                 self.stop_inner(&wslc).await;
@@ -555,21 +639,6 @@ impl Backend {
                 Err(error)
             }
         }
-    }
-
-    /// extra_model_paths.yaml, the output folder and the models folder
-    fn prepare_host_folders(&self, settings: &BackendSettings) -> Result<(), String> {
-        let config_dir = self.config_dir();
-        std::fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(self.output_dir()).map_err(|e| e.to_string())?;
-        let models_dir = settings.models_dir_or(&self.default_models);
-        if models_dir == self.default_models {
-            plan::create_model_folders(&models_dir)?;
-        } else if !models_dir.is_dir() {
-            return Err(format!("Models folder not found: {}", models_dir.display()));
-        }
-        std::fs::write(config_dir.join("extra_model_paths.yaml"), plan::extra_model_paths())
-            .map_err(|e| format!("Could not write the model folder settings: {e}"))
     }
 
     /// Waits for the container process; reports an exit that stop did not ask for
@@ -634,9 +703,15 @@ impl Backend {
         if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return;
         }
-        let inspect: Vec<String> = vec!["container".into(), "inspect".into(), plan::RUN_CONTAINER.into()];
-        let known = tokio::time::timeout(Duration::from_secs(10), process::run_quiet(&wslc, &inspect)).await;
-        if !matches!(known, Ok(true)) {
+        let inspect: Vec<String> = vec![
+            "container".into(),
+            "inspect".into(),
+            "--format".into(),
+            "{{.State.Running}}".into(),
+            plan::RUN_CONTAINER.into(),
+        ];
+        let running = tokio::time::timeout(Duration::from_secs(10), process::run_output(&wslc, &inspect)).await;
+        if !matches!(running, Ok(Ok(ref out)) if out.trim() == "true") {
             return;
         }
         let url = format!("http://127.0.0.1:{port}");
@@ -693,7 +768,11 @@ impl Backend {
             kill.notify_one();
             let _ = tokio::time::timeout(STOP_TIMEOUT, exited.wait_for(|e| *e)).await;
         }
-        process::run_quiet(wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]).await;
+        let _ = tokio::time::timeout(
+            STOP_TIMEOUT,
+            process::run_quiet(wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]),
+        )
+        .await;
     }
 
     /// Stops a container without a wslc process of this app
@@ -702,7 +781,11 @@ impl Backend {
         let stop_args: Vec<String> = vec!["stop".into(), plan::RUN_CONTAINER.into()];
         log(format!("> {}", process::describe(&stop_args)));
         let _ = tokio::time::timeout(STOP_TIMEOUT * 2, process::run_quiet(wslc, &stop_args)).await;
-        process::run_quiet(wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]).await;
+        let _ = tokio::time::timeout(
+            STOP_TIMEOUT,
+            process::run_quiet(wslc, &["rm".into(), "-f".into(), plan::RUN_CONTAINER.into()]),
+        )
+        .await;
         self.shared.lock().unwrap().adopted = false;
     }
 
@@ -715,9 +798,9 @@ impl Backend {
             return Err("Stop ComfyUI first".into());
         }
         self.wslc()?;
-        let mut saved = self.saved();
+        let saved = self.saved();
         let log = self.logger();
-        let setup = saved.setup.take();
+        let setup = saved.setup;
         let current = setup.clone().filter(|s| s.session == self.session_name());
         let commands = plan::remove_all(
             current.as_ref().map(|s| s.image_tag.as_str()),
@@ -726,7 +809,11 @@ impl Backend {
         match &self.session {
             Some(session) => {
                 session.terminate().await;
-                match session.remove_storage() {
+                let session_clone = session.clone();
+                let removed = tokio::task::spawn_blocking(move || session_clone.remove_storage())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                match removed {
                     Ok(()) => log(format!("Ended the wslc session {SESSION_NAME} and removed its storage")),
                     Err(error) => {
                         // Open in another process: remove what is in it instead
@@ -750,7 +837,12 @@ impl Backend {
         if let Some(old) = setup.filter(|s| s.session != self.session_name()) {
             self.remove_from_default_session(&old).await;
         }
-        saved.save(&self.data_dir)?;
+        {
+            let _guard = self.settings_lock.lock().unwrap();
+            let mut latest = self.saved();
+            latest.setup = None;
+            latest.save(&self.data_dir)?;
+        }
         log("Removed the backend data".into());
         self.set_status(self.idle_status(String::new()));
         Ok(())
@@ -787,9 +879,13 @@ impl Backend {
             })
             .collect();
         let disk = self.session.as_ref().map(|s| s.storage_dir().to_path_buf());
+        let disk_bytes = match disk.clone() {
+            Some(path) => tokio::task::spawn_blocking(move || dir_size(&path)).await.ok(),
+            None => None,
+        };
         Ok(StorageUsage {
             folders,
-            disk_bytes: disk.as_deref().map(dir_size),
+            disk_bytes,
             disk_path: disk.map(|d| d.to_string_lossy().into_owned()),
         })
     }
@@ -816,6 +912,9 @@ impl Backend {
 
     /// For app exit: stop without waiting for other operations, unless the user chose to leave ComfyUI running
     pub async fn shutdown(&self) {
+        if self.shutdown_done.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let Some(wslc) = self.cli_existing() else { return };
         self.cancel_setup();
         if self.keep_on_exit.load(Ordering::SeqCst) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -91,26 +91,78 @@ export function isBusy(phase: BackendPhase) {
   return phase === "settingUp" || phase === "starting" || phase === "stopping";
 }
 
-/** The backend state, its log, and the actions. `available` is false outside the Tauri app. */
+const logListeners = new Set<() => void>();
+let logSnapshot: string[] = [];
+let logBuffer: string[] = [];
+let logRaf = 0;
+
+function emitLogs() {
+  logRaf = 0;
+  logSnapshot = logBuffer.slice();
+  for (const l of logListeners) l();
+}
+
+function scheduleLogEmit() {
+  if (logRaf) return;
+  if (typeof requestAnimationFrame === "function") {
+    logRaf = requestAnimationFrame(emitLogs);
+  } else {
+    emitLogs();
+  }
+}
+
+function pushBackendLog(line: string) {
+  if (logBuffer.length >= MAX_LOG_LINES) {
+    logBuffer = logBuffer.slice(-MAX_LOG_LINES + 1);
+  }
+  logBuffer.push(line);
+  scheduleLogEmit();
+}
+
+function setBackendLogs(lines: string[]) {
+  logBuffer = lines.length > MAX_LOG_LINES ? lines.slice(-MAX_LOG_LINES) : [...lines];
+  if (logRaf && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(logRaf);
+    logRaf = 0;
+  }
+  emitLogs();
+}
+
+function subscribeBackendLogs(listener: () => void) {
+  logListeners.add(listener);
+  return () => {
+    logListeners.delete(listener);
+  };
+}
+
+function getBackendLogsSnapshot() {
+  return logSnapshot;
+}
+
+/** Subscribes to the backend log lines without re-rendering the root App component */
+export function useBackendLogs(): string[] {
+  return useSyncExternalStore(subscribeBackendLogs, getBackendLogsSnapshot);
+}
+
+/** The backend state and its actions. `available` is false outside the Tauri app. */
 export function useBackend() {
   const available = isTauri();
   const [info, setInfo] = useState<BackendInfo | null>(null);
-  const [logs, setLogs] = useState<string[]>([]);
 
   useEffect(() => {
     if (!available) return;
     let cancelled = false;
     const unlisten = [
       listen<BackendStatus>("backend-status", (e) => setInfo((i) => (i ? { ...i, status: e.payload } : i))),
-      listen<string>("backend-log", (e) =>
-        setLogs((l) => (l.length >= MAX_LOG_LINES ? [...l.slice(-MAX_LOG_LINES + 1), e.payload] : [...l, e.payload])),
-      ),
+      listen<string>("backend-log", (e) => pushBackendLog(e.payload)),
     ];
-    void invoke<BackendInfo>("backend_info").then((i) => {
-      if (cancelled) return;
-      setInfo(i);
-      setLogs(i.logs);
-    });
+    void invoke<BackendInfo>("backend_info")
+      .then((i) => {
+        if (cancelled) return;
+        setInfo(i);
+        setBackendLogs(i.logs);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
       for (const u of unlisten) void u.then((f) => f());
@@ -147,12 +199,12 @@ export function useBackend() {
       storageUsage: () => invoke<StorageUsage>("backend_storage_usage"),
       cleanStorage: (ids: string[]) => invoke<StorageUsage>("backend_clean_storage", { ids }),
       openOutput: () => invoke<void>("backend_open_output"),
-      clearLogs: () => setLogs([]),
+      clearLogs: () => setBackendLogs([]),
     }),
     [],
   );
 
-  return { available, info, logs, saveSettings, setModelsDir, reload, ...actions };
+  return { available, info, saveSettings, setModelsDir, reload, ...actions };
 }
 
 export type Backend = ReturnType<typeof useBackend>;

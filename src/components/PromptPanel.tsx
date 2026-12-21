@@ -165,69 +165,100 @@ function StylesSection({ params, onChange }: Pick<Props, "params" | "onChange">)
   );
 }
 
+const MIRROR_PROPS = [
+  "font",
+  "lineHeight",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
+  "whiteSpace",
+  "wordBreak",
+  "overflowWrap",
+  "letterSpacing",
+  "tabSize",
+] as const;
+
+let caretMirror: {
+  div: HTMLDivElement;
+  text: Text;
+  marker: HTMLSpanElement;
+  source: WeakRef<HTMLTextAreaElement> | null;
+  width: number;
+} | null = null;
+
 /**
- * Pixel position of a character in a wrapping textarea, measured with a hidden copy
+ * Pixel position of a character in a wrapping textarea, measured with a reusable hidden copy
  * of the text that uses the same styles.
  */
 function caretPosition(el: HTMLTextAreaElement, index: number): { x: number; y: number } {
-  const mirror = document.createElement("div");
-  const style = getComputedStyle(el);
-  for (const prop of [
-    "font",
-    "lineHeight",
-    "paddingTop",
-    "paddingRight",
-    "paddingBottom",
-    "paddingLeft",
-    "whiteSpace",
-    "wordBreak",
-    "overflowWrap",
-    "letterSpacing",
-    "tabSize",
-  ] as const) {
-    mirror.style[prop] = style[prop];
+  if (!caretMirror) {
+    const div = document.createElement("div");
+    Object.assign(div.style, {
+      position: "fixed",
+      visibility: "hidden",
+      pointerEvents: "none",
+      top: "0",
+      left: "-9999px",
+      boxSizing: "border-box",
+    });
+    const text = document.createTextNode("");
+    const marker = document.createElement("span");
+    marker.textContent = "\u200b";
+    div.append(text, marker);
+    document.body.appendChild(div);
+    caretMirror = { div, text, marker, source: null, width: -1 };
   }
-  Object.assign(mirror.style, {
-    position: "absolute",
-    visibility: "hidden",
-    top: "0",
-    left: "0",
-    width: `${el.clientWidth}px`,
-    boxSizing: "border-box",
-  });
-  mirror.textContent = el.value.slice(0, index);
-  const marker = document.createElement("span");
-  marker.textContent = "\u200b";
-  mirror.appendChild(marker);
-  document.body.appendChild(mirror);
-  const position = {
-    x: marker.offsetLeft - el.scrollLeft,
-    y: marker.offsetTop + marker.offsetHeight - el.scrollTop,
+  if (!caretMirror.div.isConnected) {
+    document.body.appendChild(caretMirror.div);
+  }
+  const clientWidth = el.clientWidth;
+  if (caretMirror.source?.deref() !== el) {
+    const style = getComputedStyle(el);
+    for (const prop of MIRROR_PROPS) {
+      caretMirror.div.style[prop] = style[prop];
+    }
+    caretMirror.source = new WeakRef(el);
+    caretMirror.width = -1;
+  }
+  if (caretMirror.width !== clientWidth) {
+    caretMirror.div.style.width = `${clientWidth}px`;
+    caretMirror.width = clientWidth;
+  }
+  caretMirror.text.data = el.value.slice(0, index);
+  return {
+    x: caretMirror.marker.offsetLeft - el.scrollLeft,
+    y: caretMirror.marker.offsetTop + caretMirror.marker.offsetHeight - el.scrollTop,
   };
-  mirror.remove();
-  return position;
 }
 
 /** Height of each logical line once wrapped, so the line numbers line up */
-function useLineHeights(value: string, textarea: React.RefObject<HTMLTextAreaElement | null>) {
+function useLineHeights(value: string, textarea: React.RefObject<HTMLTextAreaElement | null>, active: boolean) {
   const mirror = useRef<HTMLDivElement>(null);
   const [heights, setHeights] = useState<number[]>([]);
   const [width, setWidth] = useState(0);
 
   useLayoutEffect(() => {
+    if (!active) return;
     const el = textarea.current;
     if (!el) return;
+    setWidth(el.clientWidth);
     const observer = new ResizeObserver(() => setWidth(el.clientWidth));
     observer.observe(el);
     return () => observer.disconnect();
-  }, [textarea]);
+  }, [textarea, active]);
 
   useLayoutEffect(() => {
+    if (!active) return;
     const el = mirror.current;
     if (!el) return;
-    setHeights(Array.from(el.children, (child) => (child as HTMLElement).offsetHeight));
-  }, [value, width]);
+    const next = Array.from(el.children, (child) => (child as HTMLElement).offsetHeight);
+    setHeights((prev) => (prev.length === next.length && prev.every((h, i) => h === next[i]) ? prev : next));
+  }, [value, width, active]);
 
+  if (!active) {
+    return { heights, mirrorElement: null, lineCount: 0 };
+  }
   const lines = value.split("\n");
   const mirrorElement = (
     <div className="code-mirror" ref={mirror} style={{ width }} aria-hidden="true">
@@ -274,11 +305,21 @@ function PromptEditor({
   const highlight = useRef<HTMLDivElement>(null);
   const tokens = useMemo(() => highlightPrompt(value), [value]);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const { heights, mirrorElement, lineCount } = useLineHeights(value, textarea);
+  const { heights, mirrorElement, lineCount } = useLineHeights(value, textarea, !collapsed);
   const list = useRef<HTMLDivElement>(null);
   const blurTimer = useRef<number | null>(null);
   const searchTimer = useRef<number | null>(null);
   const searchGen = useRef(0);
+
+  useEffect(() => {
+    if (!collapsed) return;
+    setSuggestion(null);
+    if (searchTimer.current !== null) {
+      clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    }
+    searchGen.current += 1;
+  }, [collapsed]);
 
   useEffect(() => () => {
     if (blurTimer.current !== null) clearTimeout(blurTimer.current);
@@ -403,7 +444,7 @@ function PromptEditor({
                     ...(tagsSummary ? [{ label: tagsSummary, onSelect: () => undefined, disabled: true }] : []),
                   ]
                 : []),
-              { label: "Copy", onSelect: () => void navigator.clipboard?.writeText(value) },
+              { label: "Copy", onSelect: () => void navigator.clipboard?.writeText(value).catch(() => undefined) },
               { label: "Clear", onSelect: () => onChange("") },
             ]}
           />

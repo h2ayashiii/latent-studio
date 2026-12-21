@@ -18,6 +18,7 @@ import {
   modelTitle,
   peekThumbnail,
   sortModels,
+  useModelsProgress,
   triggerWords,
   type InfoFilter,
   type JobSummary,
@@ -26,6 +27,7 @@ import {
   type ModelSettings,
   type ModelSort,
 } from "../lib/models";
+import { observeOnceVisible } from "../lib/observeVisible";
 import { useVirtualGrid } from "../lib/useVirtualGrid";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu";
@@ -96,15 +98,12 @@ function Thumbnail({ entry, large }: { entry: ModelEntry; large?: boolean }) {
     const el = ref.current;
     if (!el) return;
     let cancelled = false;
-    const observer = new IntersectionObserver((items) => {
-      if (!items.some((i) => i.isIntersecting)) return;
-      observer.disconnect();
+    const stop = observeOnceVisible(el, () => {
       void loadThumbnail(entry.path, revision).then((url) => !cancelled && setSrc(url));
     });
-    observer.observe(el);
     return () => {
       cancelled = true;
-      observer.disconnect();
+      stop();
     };
   }, [entry.path, entry.hasThumbnail, revision]);
 
@@ -120,16 +119,29 @@ function SettingsPanel({
   modelsDir,
   onChangeFolder,
   onClose,
+  notify,
 }: {
   models: Models;
   modelsDir: string | null;
   /** Opens the app settings, where the models folder is changed (ComfyUI may need a restart) */
   onChangeFolder: () => void;
   onClose: () => void;
+  notify: Props["notify"];
 }) {
   const [settings, setSettings] = useState<ModelSettings | null>(null);
   useEffect(() => {
-    void models.settings().then(setSettings);
+    let cancelled = false;
+    void models
+      .settings()
+      .then((s) => {
+        if (!cancelled) setSettings(s);
+      })
+      .catch((e) => {
+        if (!cancelled) notify("error", String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   if (!settings) return null;
@@ -163,7 +175,7 @@ function SettingsPanel({
         <button
           type="button"
           className="primary-button"
-          onClick={() => void models.saveSettings(settings).then(onClose)}
+          onClick={() => void models.saveSettings(settings).then(onClose).catch((e) => notify("error", String(e)))}
         >
           Save
         </button>
@@ -307,7 +319,11 @@ function Details({
         {entry.sha256 && (
           <div>
             <dt>SHA256</dt>
-            <dd className="hash" title="Click to copy" onClick={() => void navigator.clipboard.writeText(entry.sha256!)}>
+            <dd
+              className="hash"
+              title="Click to copy"
+              onClick={() => void navigator.clipboard?.writeText(entry.sha256!).catch((e) => notify("error", String(e)))}
+            >
               {entry.sha256}
             </dd>
           </div>
@@ -319,7 +335,12 @@ function Details({
             Trigger words (click to copy){entry.user?.trainedWords ? " · yours" : ""}
           </div>
           {words.map((word) => (
-            <button key={word} type="button" className="word-chip" onClick={() => void navigator.clipboard.writeText(word)}>
+            <button
+              key={word}
+              type="button"
+              className="word-chip"
+              onClick={() => void navigator.clipboard?.writeText(word).catch((e) => notify("error", String(e)))}
+            >
               {word}
             </button>
           ))}
@@ -512,6 +533,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
     return sortModels(filtered, sort);
   }, [entries, kind, deferredQuery, filter, sort]);
 
+  const progress = useModelsProgress();
   const virtual = useVirtualGrid({
     scrollRef,
     gridRef: virtualGridRef,
@@ -521,10 +543,13 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
     cardHeightForWidth: modelCardHeight,
   });
   const effectiveKind = filter.startsWith("kind:") ? filter.slice("kind:".length) : kind;
-  const selected = entries.find((e) => e.path === selectedPath) ?? null;
+  const selected = useMemo(() => entries.find((e) => e.path === selectedPath) ?? null, [entries, selectedPath]);
   // Not looked up yet, and missing information or a preview: models with both (from a .cm-info.json and an image
   // next to the file, for example) are not looked up again
-  const missing = shown.filter((e) => e.civitai === null && (!e.info || !e.hasThumbnail));
+  const missing = useMemo(
+    () => shown.filter((e) => e.civitai === null && (!e.info || !e.hasThumbnail)),
+    [shown],
+  );
 
   const run = (job: () => Promise<JobSummary>) => {
     job()
@@ -566,8 +591,8 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
       .rename(entry.path, newName)
       .then((nextPath) => {
         notify("info", `Renamed to ${nextPath.split(/[\\/]/).pop() ?? newName}`);
-        if (selectedPath === entry.path) setSelectedPath(nextPath);
-        if (editingPath === entry.path) setEditingPath(nextPath);
+        setSelectedPath((cur) => (cur === entry.path ? nextPath : cur));
+        setEditingPath((cur) => (cur === entry.path ? nextPath : cur));
       })
       .catch((e) => notify("error", String(e)));
   };
@@ -578,8 +603,8 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
       .remove(entry.path)
       .then(() => {
         notify("info", `Moved ${entry.fileName} to the recycle bin`);
-        if (selectedPath === entry.path) setSelectedPath(null);
-        if (editingPath === entry.path) setEditingPath(null);
+        setSelectedPath((cur) => (cur === entry.path ? null : cur));
+        setEditingPath((cur) => (cur === entry.path ? null : cur));
       })
       .catch((e) => notify("error", String(e)));
   };
@@ -603,7 +628,6 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
     );
   }
 
-  const progress = models.progress;
   const renamingParts = renaming ? splitFileName(renaming.fileName) : null;
   return (
     <div className="models-view">
@@ -708,6 +732,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
             modelsDir={list?.modelsDir ?? null}
             onChangeFolder={onOpenSettings}
             onClose={() => setShowSettings(false)}
+            notify={notify}
           />
         )}
 
@@ -722,7 +747,11 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
               <div
                 className="progress-fill"
                 style={{
-                  width: `${progress ? ((progress.current + progress.fraction) / progress.total) * 100 : 0}%`,
+                  width: `${
+                    progress && progress.total > 0
+                      ? Math.min(100, Math.max(0, ((progress.current + progress.fraction) / progress.total) * 100))
+                      : 0
+                  }%`,
                 }}
               />
             </div>

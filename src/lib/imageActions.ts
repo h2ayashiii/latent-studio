@@ -1,5 +1,4 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
 import type { GalleryItem } from "./gallery";
 
 const EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
@@ -34,17 +33,12 @@ export async function saveImageAs(item: GalleryItem): Promise<string | null> {
   }
   const blob = item.path ? null : await fetchImage(item.url);
   const name = saveName(item, blob?.type);
-  const ext = name.includes(".") ? name.split(".").pop()! : "png";
-  const dest = await save({ defaultPath: name, filters: [{ name: "Image", extensions: [ext] }] });
-  if (!dest) return null;
   if (item.path) {
-    await invoke("gallery_export", { path: item.path, dest });
-  } else {
-    await invoke("gallery_export_bytes", new Uint8Array(await blob!.arrayBuffer()), {
-      headers: { "x-dest": encodeURIComponent(dest) },
-    });
+    return invoke<string | null>("gallery_export", { path: item.path, defaultName: name });
   }
-  return dest;
+  return invoke<string | null>("gallery_export_bytes", new Uint8Array(await blob!.arrayBuffer()), {
+    headers: { "x-name": encodeURIComponent(name) },
+  });
 }
 
 /** Copies the full image to the clipboard (as PNG, which is what the clipboard takes) */

@@ -47,8 +47,21 @@ export function metadataFor(
   };
 }
 
+function isSafeRelativeOutputPath(path: unknown): path is string {
+  if (typeof path !== "string") return false;
+  const trimmed = path.trim();
+  if (!trimmed || trimmed.startsWith("/") || trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed)) {
+    return false;
+  }
+  return trimmed.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
+}
+
 function savedImage(value: unknown): InputImage | null {
-  return isRecord(value) && typeof value.name === "string" ? ({ ...value, url: "" } as InputImage) : null;
+  if (!isRecord(value) || typeof value.name !== "string") return null;
+  const width = typeof value.width === "number" && Number.isFinite(value.width) ? value.width : 0;
+  const height = typeof value.height === "number" && Number.isFinite(value.height) ? value.height : 0;
+  const outputPath = isSafeRelativeOutputPath(value.outputPath) ? value.outputPath : undefined;
+  return { name: value.name, url: "", width, height, ...(outputPath ? { outputPath } : {}) };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -85,7 +98,11 @@ export function paramsFromMetadata(
     .filter((m): m is StepModule => isRecord(m) && stepTypes.includes(m.type as string))
     .map(normalizeStepModule);
   params.styles = (params.styles as unknown[]).filter(
-    (st): st is PromptStyle => isRecord(st) && typeof st.prompt === "string" && typeof st.negativePrompt === "string",
+    (st): st is PromptStyle =>
+      isRecord(st) &&
+      typeof st.name === "string" &&
+      typeof st.prompt === "string" &&
+      typeof st.negativePrompt === "string",
   );
   return { kind, params: params as unknown as GenerationParams };
 }
@@ -151,8 +168,10 @@ export function parseParametersText(text: string): Partial<GenerationParams> {
   if (settingsIndex < 0) return result;
   const s = parseSettingsLine(lines[settingsIndex]);
   const num = (key: string) => {
-    const n = Number(s[key]);
-    return s[key] !== undefined && Number.isFinite(n) ? n : undefined;
+    const raw = s[key];
+    if (raw === undefined || raw.trim() === "") return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : undefined;
   };
   const steps = num("steps");
   if (steps !== undefined) result.steps = steps;

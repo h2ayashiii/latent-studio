@@ -237,6 +237,40 @@ fn renames_and_deletes_models_with_sidecars() {
     assert_eq!(manager.list().entries.len(), 1);
 }
 
+#[test]
+fn parses_null_array_fields_in_civitai_and_sm_json() {
+    let civitai_json = r#"{"id":1,"modelId":2,"trainedWords":null,"images":null,"model":{"name":"Test","tags":null}}"#;
+    let (mut info, images) = info::from_civitai(civitai_json, "civitai").unwrap();
+    assert_eq!(info.model_name.as_deref(), Some("Test"));
+    assert!(info.trained_words.is_empty());
+    assert!(info.tags.is_empty());
+    assert!(images.is_empty());
+
+    let model_json = r#"{"tags":null,"creator":{"username":"alice"}}"#;
+    info::merge_civitai_model(&mut info, model_json);
+    assert_eq!(info.author.as_deref(), Some("alice"));
+
+    let sm_json = r#"{"ModelName":"SM","Tags":null,"TrainedWords":null}"#;
+    let (sm_info, _) = info::from_stability_matrix(sm_json).unwrap();
+    assert_eq!(sm_info.model_name.as_deref(), Some("SM"));
+    assert!(sm_info.tags.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn inspect_model_file_allows_symlinked_model_subfolder() {
+    let models = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let model_file = external.path().join("shared.safetensors");
+    touch(&model_file, b"weights");
+    std::os::unix::fs::symlink(external.path(), models.path().join("checkpoints")).unwrap();
+
+    let linked_target = models.path().join("checkpoints/shared.safetensors");
+    let inspected = scan::inspect_model_file(models.path(), &linked_target).unwrap();
+    assert_eq!(inspected.kind, "checkpoints");
+    assert_eq!(inspected.comfy_name, "shared.safetensors");
+}
+
 /// Against the real Civitai API: `LATENT_STUDIO_REAL_CIVITAI=1 cargo test --lib real_civitai -- --ignored --nocapture`
 #[tokio::test]
 #[ignore = "calls civitai.com"]

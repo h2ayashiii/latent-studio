@@ -35,8 +35,8 @@ export function RenameDialog({ title, initialValue, suffix, detail, onConfirm, o
   };
 
   return (
-    <div className="dialog-backdrop" onClick={onCancel}>
-      <div className="dialog close-dialog" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="dialog close-dialog" role="dialog" aria-label={title}>
         <div className="dialog-header">
           <span>{title}</span>
         </div>
@@ -48,7 +48,7 @@ export function RenameDialog({ title, initialValue, suffix, detail, onConfirm, o
             spellCheck={false}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 submit();
               }

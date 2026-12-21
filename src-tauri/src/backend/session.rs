@@ -71,6 +71,9 @@ impl Session {
     pub async fn terminate(&self) {
         #[cfg(windows)]
         {
+            if self.worker.lock().unwrap().is_none() {
+                return;
+            }
             let (reply, answer) = tokio::sync::oneshot::channel();
             if self.send(sdk::Request::Terminate(reply)).is_ok() {
                 let _ = answer.await;
@@ -330,8 +333,14 @@ mod sdk {
                 if result != 0 {
                     return Err(describe_error(result, None));
                 }
-                (api.set_cpu)(&mut settings, limits::cpu_count());
-                (api.set_memory)(&mut settings, limits::memory_mb(total_memory()));
+                let result = (api.set_cpu)(&mut settings, limits::cpu_count());
+                if result != 0 {
+                    return Err(describe_error(result, None));
+                }
+                let result = (api.set_memory)(&mut settings, limits::memory_mb(total_memory()));
+                if result != 0 {
+                    return Err(describe_error(result, None));
+                }
                 let vhd = VhdRequirements {
                     name: std::ptr::null(),
                     size_bytes: limits::MAX_STORAGE_BYTES,
@@ -340,8 +349,14 @@ mod sdk {
                     uid: 0,
                     gid: 0,
                 };
-                (api.set_vhd)(&mut settings, &vhd);
-                (api.set_features)(&mut settings, FEATURE_ENABLE_GPU);
+                let result = (api.set_vhd)(&mut settings, &vhd);
+                if result != 0 {
+                    return Err(describe_error(result, None));
+                }
+                let result = (api.set_features)(&mut settings, FEATURE_ENABLE_GPU);
+                if result != 0 {
+                    return Err(describe_error(result, None));
+                }
 
                 let mut handle: SessionHandle = std::ptr::null_mut();
                 let mut message: *mut u16 = std::ptr::null_mut();

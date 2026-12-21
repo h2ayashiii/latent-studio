@@ -34,9 +34,9 @@ pub struct TagDictionary {
     pub files: Vec<TagFile>,
     pub skipped: Vec<SkippedFile>,
     /// First 2 chars of any `_`-separated word in `tags[i]` -> indices in `count` order
-    tag_buckets: HashMap<String, Vec<u32>>,
+    tag_buckets: HashMap<(char, char), Vec<u32>>,
     /// First 2 chars of any `_`-separated word in `aliases[j].1` -> positions in `aliases` in `count` order
-    alias_buckets: HashMap<String, Vec<u32>>,
+    alias_buckets: HashMap<(char, char), Vec<u32>>,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -80,7 +80,22 @@ pub fn dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// Lowercase, words joined with `_`
 fn normalize(raw: &str) -> String {
-    raw.split_whitespace().collect::<Vec<_>>().join("_").to_lowercase()
+    let mut out = String::with_capacity(raw.len());
+    for (i, word) in raw.split_whitespace().enumerate() {
+        if i > 0 {
+            out.push('_');
+        }
+        for c in word.chars() {
+            if c.is_ascii() {
+                out.push(c.to_ascii_lowercase());
+            } else {
+                for lc in c.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Calls `each` with the fields of every record. Handles quotes (`""` inside a quoted field is a quote),
@@ -253,24 +268,23 @@ pub fn load(dir: &Path) -> TagDictionary {
     dictionary
 }
 
-fn prefix2(s: &str) -> Option<String> {
+fn prefix2(s: &str) -> Option<(char, char)> {
     let mut chars = s.chars();
     let a = chars.next()?;
     let b = chars.next()?;
-    let mut out = String::with_capacity(a.len_utf8() + b.len_utf8());
-    out.push(a);
-    out.push(b);
-    Some(out)
+    Some((a, b))
 }
 
-/// Registers the first 2 characters of each `_`-separated word so both `startsWith` and
-/// word-start (`_query`) searches only scan the matching bucket.
-fn add_word_prefixes(name: &str, value: u32, buckets: &mut HashMap<String, Vec<u32>>) {
-    let mut seen: Vec<String> = Vec::new();
-    for part in name.split('_') {
-        if let Some(key) = prefix2(part) {
+/// Registers the first 2 characters starting at index 0 and right after each `_` so both `startsWith`
+/// and word-start (`_query`) searches (including 1-character leading words like `t_shirt` or `1_girl`)
+/// only scan the matching bucket.
+fn add_word_prefixes(name: &str, value: u32, buckets: &mut HashMap<(char, char), Vec<u32>>) {
+    let mut seen: Vec<(char, char)> = Vec::new();
+    let starts = std::iter::once(0).chain(name.match_indices('_').map(|(i, _)| i + 1));
+    for start in starts {
+        if let Some(key) = prefix2(&name[start..]) {
             if !seen.contains(&key) {
-                buckets.entry(key.clone()).or_default().push(value);
+                buckets.entry(key).or_default().push(value);
                 seen.push(key);
             }
         }
@@ -365,16 +379,24 @@ pub async fn tags_load(app: AppHandle) -> Result<TagLoadSummary, String> {
 }
 
 #[tauri::command]
-pub fn tags_search(query: String, limit: Option<usize>) -> Result<Vec<TagMatch>, String> {
-    let dict = store().read().map_err(|e| e.to_string())?;
-    Ok(search(&dict, &query, limit.unwrap_or(DEFAULT_SEARCH_LIMIT).min(100)))
+pub async fn tags_search(query: String, limit: Option<usize>) -> Result<Vec<TagMatch>, String> {
+    tokio::task::spawn_blocking(move || {
+        let dict = store().read().map_err(|e| e.to_string())?;
+        Ok(search(&dict, &query, limit.unwrap_or(DEFAULT_SEARCH_LIMIT).min(100)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn tags_open_folder(app: AppHandle) -> Result<(), String> {
+pub async fn tags_open_folder(app: AppHandle) -> Result<(), String> {
     let dir = dir(&app)?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    crate::open_in_file_manager(&dir)
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        crate::open_in_file_manager(&dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -459,6 +481,26 @@ mod tests {
         let alias = search(&d, "初音ミ", 30);
         assert_eq!(alias, vec![TagMatch { tag: "hatsune_miku_(vocaloid)".into(), count: 1500, alias: Some("初音ミク".into()) }]);
         assert!(search(&d, "bl", 30).is_empty());
+    }
+
+    #[test]
+    fn searches_single_char_leading_word_tags() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("a.csv"),
+            "tag,count,aliases\nt_shirt,4000,\"v_neck\"\nwhite_t_shirt,2000,\n1girl,5000,\"1_girl\"\n",
+        )
+        .unwrap();
+        let d = load(root.path());
+        let shirts: Vec<String> = search(&d, "t_sh", 10).into_iter().map(|m| m.tag).collect();
+        assert_eq!(shirts, vec!["t_shirt", "white_t_shirt"]);
+        let vneck = search(&d, "v_ne", 10);
+        assert_eq!(vneck.len(), 1);
+        assert_eq!(vneck[0].tag, "t_shirt");
+        assert_eq!(vneck[0].alias.as_deref(), Some("v_neck"));
+        let girl = search(&d, "1_g", 10);
+        assert_eq!(girl.len(), 1);
+        assert_eq!(girl[0].tag, "1girl");
     }
 
     #[test]

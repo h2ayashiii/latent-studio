@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ComfyClient, QueueEntry } from "../lib/comfy/client";
 import { METADATA_KEY } from "../lib/gallery";
 import type { QueuedGeneration } from "../lib/generationQueue";
 import { IconButton } from "./Controls";
+import { Dialog } from "./Dialog";
 
 interface Props {
   /** null while not connected */
@@ -69,22 +70,44 @@ export function QueueDialog({
 }: Props) {
   const [comfyQueue, setComfyQueue] = useState<{ running: QueueEntry[]; pending: QueueEntry[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const reqGenRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!client) return;
+    const gen = ++reqGenRef.current;
     try {
-      setComfyQueue(await client.queue());
+      const next = await client.queue();
+      if (reqGenRef.current !== gen) return;
+      setComfyQueue(next);
       setError(null);
     } catch (e) {
+      if (reqGenRef.current !== gen) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [client]);
 
   useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [refresh]);
+    if (!client) {
+      reqGenRef.current += 1;
+      setComfyQueue(null);
+      setError(null);
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async () => {
+      await refresh();
+      if (!cancelled) {
+        timer = setTimeout(() => void poll(), REFRESH_MS);
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      reqGenRef.current += 1;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [client, refresh]);
 
   const act = (action: () => Promise<void>, done: string) =>
     action()
@@ -146,57 +169,51 @@ export function QueueDialog({
   const hasComfyEntries = !!comfyQueue && comfyQueue.running.length + comfyQueue.pending.length > 0;
 
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog queue-dialog" role="dialog" aria-label="Queue">
-        <div className="dialog-header">
-          <span>Queue</span>
-          <IconButton icon="close" title="Close" onClick={onClose} />
+    <Dialog title="Queue" className="queue-dialog" onClose={onClose}>
+      {hasAppQueue ? (
+        <div className="queue-list">
+          {runningJob && jobRow(runningJob, true, 0)}
+          {queuedJobs.map((job, idx) => jobRow(job, false, idx))}
         </div>
-        {hasAppQueue ? (
-          <div className="queue-list">
-            {runningJob && jobRow(runningJob, true, 0)}
-            {queuedJobs.map((job, idx) => jobRow(job, false, idx))}
-          </div>
-        ) : (
-          <p className="dialog-note">The queue is empty.</p>
-        )}
-        {queuedJobs.length > 0 && (
-          <div className="dialog-row queue-actions">
-            <button type="button" className="secondary-button" onClick={onClearQueued}>
-              Clear waiting ({queuedJobs.length})
-            </button>
-          </div>
-        )}
-        {client ? (
-          error ? (
-            <p className="dialog-note error-text">{error}</p>
-          ) : hasComfyEntries ? (
-            <>
-              <div className="queue-section-title">ComfyUI Queue</div>
-              <div className="queue-list">
-                {comfyQueue!.running.map((e) => comfyRow(e, true))}
-                {comfyQueue!.pending.map((e) => comfyRow(e, false))}
+      ) : (
+        <p className="dialog-note">The queue is empty.</p>
+      )}
+      {queuedJobs.length > 0 && (
+        <div className="dialog-row queue-actions">
+          <button type="button" className="secondary-button" onClick={onClearQueued}>
+            Clear waiting ({queuedJobs.length})
+          </button>
+        </div>
+      )}
+      {client ? (
+        error ? (
+          <p className="dialog-note error-text">{error}</p>
+        ) : hasComfyEntries ? (
+          <>
+            <div className="queue-section-title">ComfyUI Queue</div>
+            <div className="queue-list">
+              {comfyQueue!.running.map((e) => comfyRow(e, true))}
+              {comfyQueue!.pending.map((e) => comfyRow(e, false))}
+            </div>
+            {comfyQueue!.pending.length > 0 && (
+              <div className="dialog-row queue-actions">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => void act(() => client.clearQueue(), "Cleared the ComfyUI waiting prompts")}
+                >
+                  Clear ComfyUI waiting ({comfyQueue!.pending.length})
+                </button>
               </div>
-              {comfyQueue!.pending.length > 0 && (
-                <div className="dialog-row queue-actions">
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    onClick={() => void act(() => client.clearQueue(), "Cleared the ComfyUI waiting prompts")}
-                  >
-                    Clear ComfyUI waiting ({comfyQueue!.pending.length})
-                  </button>
-                </div>
-              )}
-            </>
-          ) : null
-        ) : (
-          <p className="dialog-note">Not connected to ComfyUI. Queued jobs run as placeholder generation.</p>
-        )}
-        <p className="dialog-note">
-          Projects are queued one job at a time. Multiple images within a project use Batch Size and Batches.
-        </p>
-      </div>
-    </div>
+            )}
+          </>
+        ) : null
+      ) : (
+        <p className="dialog-note">Not connected to ComfyUI. Queued jobs run as placeholder generation.</p>
+      )}
+      <p className="dialog-note">
+        Projects are queued one job at a time. Multiple images within a project use Batch Size and Batches.
+      </p>
+    </Dialog>
   );
 }
