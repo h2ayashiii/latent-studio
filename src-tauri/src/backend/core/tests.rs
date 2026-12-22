@@ -67,7 +67,14 @@ fn recording_wslc(dir: &Path) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let calls = dir.join("calls.txt");
     let fake = dir.join("fake-wslc");
-    std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display())).unwrap();
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *\"container inspect\"*) echo true ;; esac\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     (fake, calls)
 }
@@ -160,7 +167,7 @@ async fn adopts_a_container_left_running() {
     assert_eq!(backend.status().phase, Phase::Stopped);
     assert!(!backend.has_container());
     let log = std::fs::read_to_string(&calls).unwrap();
-    assert!(log.contains("container inspect latent-studio-comfyui"), "{log}");
+    assert!(log.contains("container inspect --format {{.State.Running}} latent-studio-comfyui"), "{log}");
     assert!(log.contains("stop latent-studio-comfyui"), "{log}");
 }
 

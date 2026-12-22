@@ -545,7 +545,7 @@ impl Backend {
         })
         .await
         .map_err(|e| e.to_string())
-        .and_then(|r| r);
+        .and_then(std::convert::identity);
         if let Err(error) = prepared {
             self.set_status(self.idle_status(error.clone()));
             return Err(error);

@@ -475,7 +475,7 @@ pub fn with_text_chunk(png: &[u8], keyword: &str, text: &str) -> Result<Vec<u8>,
 
 /// Streams the EXIF TIFF block from a JPEG or WebP file without reading pixel data into memory.
 fn read_exif_from_file(path: &Path) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Read, SeekFrom};
 
     let file = std::fs::File::open(path).ok()?;
     let mut r = BufReader::new(file);
@@ -578,7 +578,8 @@ pub fn read(path: &Path) -> Result<ImageMeta, String> {
     if !is_png {
         let (width, height) = image::image_dimensions(path).map_err(|e| e.to_string())?;
         let exif = read_exif_from_file(path)
-            .map(|tiff| exif_meta_from_tiff(&tiff))
+            .as_deref()
+            .map(exif_meta_from_tiff)
             .unwrap_or_default();
         return Ok(ImageMeta { width, height, ..exif });
     }

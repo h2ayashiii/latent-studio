@@ -46,12 +46,10 @@ pub async fn gallery_set_output(
     };
     if dir != gallery.output() {
         app.asset_protocol_scope().allow_directory(&dir, true).map_err(|e| e.to_string())?;
-        let app_clone = app.clone();
-        let dir_clone = dir.clone();
         tokio::task::spawn_blocking(move || {
-            gallery.set_output(dir_clone.clone());
+            gallery.set_output(dir.clone());
             *gallery.watcher.lock().unwrap() =
-                crate::watch::watch(&app_clone, &dir_clone, CHANGED_EVENT, gallery.suppress.clone());
+                crate::watch::watch(&app, &dir, CHANGED_EVENT, gallery.suppress.clone());
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -251,7 +249,7 @@ pub async fn gallery_export_bytes(
 
 #[tauri::command]
 pub async fn gallery_settings(gallery: State<'_, GalleryHandle>) -> Result<GallerySettings, String> {
-    blocking(&gallery, |g| g.settings()).await
+    blocking(&gallery, Gallery::settings).await
 }
 
 #[tauri::command]

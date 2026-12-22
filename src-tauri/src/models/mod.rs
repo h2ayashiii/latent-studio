@@ -631,7 +631,6 @@ impl ModelManager {
                     info: model_info,
                 };
                 let suppress = self.suppress.clone();
-                let target_clone = target.clone();
                 let store = self.store.clone();
                 let index_arc = self.index.clone();
                 let sha_save = sha.clone();
@@ -639,14 +638,14 @@ impl ModelManager {
                 tokio::task::spawn_blocking(move || -> Result<(), String> {
                     let png = match downloaded {
                         Some(bytes) => store::make_png_thumbnail(&bytes, THUMBNAIL_SIZE).ok(),
-                        None if target_clone.is_file() => std::fs::read(&target_clone).ok(),
+                        None if target.is_file() => std::fs::read(&target).ok(),
                         None => None,
                     };
                     let wrote_embedded = match png {
                         Some(png) => match info::embed_in_png(&png, &embedded) {
                             Ok(with_meta) => {
-                                suppress.suppress(&target_clone);
-                                write_preview_atomic(&target_clone, &with_meta)?;
+                                suppress.suppress(&target);
+                                write_preview_atomic(&target, &with_meta)?;
                                 true
                             }
                             Err(_) => false,
@@ -658,7 +657,7 @@ impl ModelManager {
                         // Invalidate cached sidecar entry so the next list picks up the updated metadata immediately
                         let mut guard = index_arc.lock().unwrap();
                         if let Some(index) = guard.as_mut() {
-                            index.sidecars.remove(&key(&target_clone));
+                            index.sidecars.remove(&key(&target));
                         }
                     } else {
                         let response = serde_json::from_str(&body).map_err(|e| e.to_string())?;
