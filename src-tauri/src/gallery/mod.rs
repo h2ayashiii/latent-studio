@@ -165,11 +165,12 @@ fn relative_name(path: &Path) -> String {
 
 const MAX_WALK_DEPTH: usize = 32;
 
-/// Files under `dir`, skipping hidden entries and symlink/junction cycles; the folders go to `folders`
+/// Files under `dir`, skipping hidden entries and symlink cycles; the folders go to `folders`
 fn walk(
     dir: &Path,
     base: &Path,
     depth: usize,
+    check_canon: bool,
     visited: &mut HashSet<PathBuf>,
     out: &mut Vec<(String, PathBuf, std::fs::Metadata)>,
     folders: &mut Vec<String>,
@@ -177,9 +178,11 @@ fn walk(
     if depth > MAX_WALK_DEPTH {
         return;
     }
-    if let Ok(canon) = std::fs::canonicalize(dir) {
-        if !visited.insert(canon) {
-            return;
+    if check_canon {
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            if !visited.insert(canon) {
+                return;
+            }
         }
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -193,7 +196,8 @@ fn walk(
             if let Ok(rel) = path.strip_prefix(base) {
                 folders.push(relative_name(rel));
             }
-            walk(&path, base, depth + 1, visited, out, folders);
+            let is_link = entry.file_type().is_ok_and(|ft| ft.is_symlink());
+            walk(&path, base, depth + 1, is_link, visited, out, folders);
         } else if metadata.is_file() && is_image(&path) {
             if let Ok(rel) = path.strip_prefix(base) {
                 out.push((relative_name(rel), path.clone(), metadata));
@@ -303,6 +307,9 @@ fn same_path_entry(a: &Path, b: &Path) -> bool {
     }
     if cfg!(windows) && a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) {
         return true;
+    }
+    if !a.exists() || !b.exists() {
+        return false;
     }
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,
@@ -778,7 +785,7 @@ impl Gallery {
         let mut folders = Vec::new();
         let output = self.output();
         let mut visited = HashSet::new();
-        walk(&output, &output, 0, &mut visited, &mut files, &mut folders);
+        walk(&output, &output, 0, true, &mut visited, &mut files, &mut folders);
         folders.sort();
         let favorites = self.with_favorites(|f| f.clone());
         let (cached_hits, missing) = self.with_index(|index| {

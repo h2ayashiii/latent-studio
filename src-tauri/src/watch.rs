@@ -69,15 +69,18 @@ impl WatchSuppress {
     }
 }
 
-/// Whether a change to this path matters: hidden files and temporary files do not
-pub fn relevant(root: &Path, path: &Path) -> bool {
-    let norm_root = normalize_path(root);
+fn relevant_normalized(norm_root: &Path, path: &Path) -> bool {
     let norm_path = normalize_path(path);
-    let Ok(rel) = norm_path.strip_prefix(&norm_root) else { return false };
+    let Ok(rel) = norm_path.strip_prefix(norm_root) else { return false };
     !rel.components().any(|c| {
         let name = c.as_os_str().to_string_lossy();
         name.starts_with('.') || name.ends_with(".tmp") || name.ends_with(".part")
     })
+}
+
+/// Whether a change to this path matters: hidden files and temporary files do not
+pub fn relevant(root: &Path, path: &Path) -> bool {
+    relevant_normalized(&normalize_path(root), path)
 }
 
 /// Watches `dir` (recursively) and emits `event` after changes settle. Keep the returned watcher:
@@ -89,14 +92,14 @@ pub fn watch(
     suppress: Arc<WatchSuppress>,
 ) -> Option<notify::RecommendedWatcher> {
     let (tx, rx) = mpsc::channel::<PathBuf>();
-    let root = dir.to_path_buf();
+    let norm_root = normalize_path(dir);
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(e) = result {
             if matches!(e.kind, notify::EventKind::Access(_)) {
                 return;
             }
             for path in e.paths {
-                if relevant(&root, &path) && !suppress.is_suppressed(&path) {
+                if relevant_normalized(&norm_root, &path) && !suppress.is_suppressed(&path) {
                     let _ = tx.send(path);
                 }
             }

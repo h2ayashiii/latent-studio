@@ -719,13 +719,22 @@ impl Backend {
         if !answer.is_ok_and(|r| r.status().is_success()) {
             return;
         }
-        self.shared.lock().unwrap().adopted = true;
+        let status = {
+            let mut shared = self.shared.lock().unwrap();
+            if shared.status.phase != Phase::Stopped || shared.run.is_some() || shared.stopping || shared.adopted {
+                return;
+            }
+            shared.adopted = true;
+            let status = BackendStatus {
+                phase: Phase::Running,
+                message: "Left running when the app quit".into(),
+                url: Some(url.clone()),
+            };
+            shared.status = status.clone();
+            status
+        };
         self.logger()(format!("ComfyUI was left running by an earlier run of the app ({url}); using it"));
-        self.set_status(BackendStatus {
-            phase: Phase::Running,
-            message: "Left running when the app quit".into(),
-            url: Some(url),
-        });
+        (self.sink)(BackendEvent::Status(status));
     }
 
     pub async fn stop(&self) -> Result<(), String> {

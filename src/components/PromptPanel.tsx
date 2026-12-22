@@ -185,6 +185,7 @@ let caretMirror: {
   marker: HTMLSpanElement;
   source: WeakRef<HTMLTextAreaElement> | null;
   width: number;
+  dpr: number;
 } | null = null;
 
 /**
@@ -207,18 +208,20 @@ function caretPosition(el: HTMLTextAreaElement, index: number): { x: number; y: 
     marker.textContent = "\u200b";
     div.append(text, marker);
     document.body.appendChild(div);
-    caretMirror = { div, text, marker, source: null, width: -1 };
+    caretMirror = { div, text, marker, source: null, width: -1, dpr: -1 };
   }
   if (!caretMirror.div.isConnected) {
     document.body.appendChild(caretMirror.div);
   }
   const clientWidth = el.clientWidth;
-  if (caretMirror.source?.deref() !== el) {
+  const dpr = typeof window !== "undefined" ? window.devicePixelRatio : 1;
+  if (caretMirror.source?.deref() !== el || caretMirror.dpr !== dpr) {
     const style = getComputedStyle(el);
     for (const prop of MIRROR_PROPS) {
       caretMirror.div.style[prop] = style[prop];
     }
     caretMirror.source = new WeakRef(el);
+    caretMirror.dpr = dpr;
     caretMirror.width = -1;
   }
   if (caretMirror.width !== clientWidth) {

@@ -323,16 +323,19 @@ impl ModelManager {
         let dir = self.folder();
         let scanned = self.scan();
         let users = self.with_users(|u| u.clone());
-        let mut keep_local_thumbs = HashSet::new();
+        let dir_prefix = dir.as_deref().map(|d| {
+            let mut p = key(d);
+            if !p.ends_with('/') {
+                p.push('/');
+            }
+            if cfg!(windows) {
+                p.make_ascii_lowercase();
+            }
+            p
+        });
         let mut present_models = HashSet::with_capacity(scanned.len());
         for f in &scanned {
             present_models.insert(key(&f.path));
-            if let Some(ref preview) = f.preview {
-                keep_local_thumbs.insert(format!(
-                    "local-{}.jpg",
-                    thumb_key(&key(&preview.path), preview.size, preview.modified)
-                ));
-            }
         }
         let prepared = self.with_index(|index| {
             let mut seen_sidecars = HashSet::new();
@@ -346,24 +349,21 @@ impl ModelManager {
             let sidecars_before = index.sidecars.len();
             index.sidecars.retain(|k, _| seen_sidecars.contains(k));
             let hashes_before = index.hashes.len();
-            if dir.is_some() {
-                index.hashes.retain(|k, _| present_models.contains(k));
+            if let Some(ref prefix) = dir_prefix {
+                index.hashes.retain(|k, _| {
+                    let in_current = if cfg!(windows) {
+                        k.to_ascii_lowercase().starts_with(prefix)
+                    } else {
+                        k.starts_with(prefix)
+                    };
+                    !in_current || present_models.contains(k)
+                });
             }
             if changed || index.sidecars.len() != sidecars_before || index.hashes.len() != hashes_before {
                 let _ = self.store.save_index(index);
             }
             prepared
         });
-        if dir.is_some() {
-            if let Ok(entries) = std::fs::read_dir(self.store.thumbs_dir()) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if name.starts_with("local-") && name.ends_with(".jpg") && !keep_local_thumbs.contains(&name) {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
-                }
-            }
-        }
         // Load fallback Civitai JSON records outside `self.index` so concurrent model commands aren't blocked
         let entries = prepared
             .into_iter()

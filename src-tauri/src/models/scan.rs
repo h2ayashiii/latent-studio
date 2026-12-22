@@ -141,7 +141,7 @@ pub fn scan(models_dir: &Path) -> Vec<ModelFile> {
         for folder in *folders {
             let root = models_dir.join(folder);
             let mut visited = std::collections::HashSet::new();
-            walk(&root, &root, kind, 0, &mut visited, &mut files);
+            walk(&root, &root, kind, 0, true, &mut visited, &mut files);
         }
     }
     files.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.comfy_name.to_lowercase().cmp(&b.comfy_name.to_lowercase())));
@@ -155,15 +155,18 @@ fn walk(
     dir: &Path,
     kind: &str,
     depth: usize,
+    check_canon: bool,
     visited: &mut std::collections::HashSet<PathBuf>,
     files: &mut Vec<ModelFile>,
 ) {
     if depth > MAX_SCAN_DEPTH {
         return;
     }
-    if let Ok(canon) = std::fs::canonicalize(dir) {
-        if !visited.insert(canon) {
-            return;
+    if check_canon {
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            if !visited.insert(canon) {
+                return;
+            }
         }
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -179,7 +182,8 @@ fn walk(
         let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
-            subdirs.push(path);
+            let is_link = entry.file_type().is_ok_and(|ft| ft.is_symlink());
+            subdirs.push((path, is_link));
             continue;
         }
         if !meta.is_file() {
@@ -217,8 +221,8 @@ fn walk(
         });
     }
 
-    for subdir in subdirs {
-        walk(root, &subdir, kind, depth + 1, visited, files);
+    for (subdir, is_link) in subdirs {
+        walk(root, &subdir, kind, depth + 1, is_link, visited, files);
     }
 }
 
