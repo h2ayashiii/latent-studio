@@ -146,7 +146,13 @@ async fn forward_lines(mut stream: impl AsyncRead + Unpin, log: impl Fn(String))
         .unwrap_or_else(std::time::Instant::now);
     let mut pending_cr: Option<String> = None;
 
-    let emit = |raw: &[u8], is_cr: bool, last_cr: &mut std::time::Instant, pending: &mut Option<String>| {
+    fn emit_line(
+        raw: &[u8],
+        is_cr: bool,
+        last_cr: &mut std::time::Instant,
+        pending: &mut Option<String>,
+        log: &impl Fn(String),
+    ) {
         let text = String::from_utf8_lossy(raw);
         let line = strip_ansi(text.trim_end_matches(['\n', '\r']));
         if line.trim().is_empty() {
@@ -165,7 +171,7 @@ async fn forward_lines(mut stream: impl AsyncRead + Unpin, log: impl Fn(String))
             *pending = None;
             log(line);
         }
-    };
+    }
 
     loop {
         match stream.read(&mut chunk).await {
@@ -174,13 +180,13 @@ async fn forward_lines(mut stream: impl AsyncRead + Unpin, log: impl Fn(String))
                 for &b in &chunk[..n] {
                     if b == b'\n' || b == b'\r' {
                         if !buffer.is_empty() {
-                            emit(&buffer, b == b'\r', &mut last_cr_emit, &mut pending_cr);
+                            emit_line(&buffer, b == b'\r', &mut last_cr_emit, &mut pending_cr, &log);
                             buffer.clear();
                         }
                     } else {
                         buffer.push(b);
                         if buffer.len() >= MAX_LINE_BYTES {
-                            emit(&buffer, false, &mut last_cr_emit, &mut pending_cr);
+                            emit_line(&buffer, false, &mut last_cr_emit, &mut pending_cr, &log);
                             buffer.clear();
                         }
                     }
@@ -189,7 +195,7 @@ async fn forward_lines(mut stream: impl AsyncRead + Unpin, log: impl Fn(String))
         }
     }
     if !buffer.is_empty() {
-        emit(&buffer, false, &mut last_cr_emit, &mut pending_cr);
+        emit_line(&buffer, false, &mut last_cr_emit, &mut pending_cr, &log);
     } else if let Some(line) = pending_cr {
         log(line);
     }
