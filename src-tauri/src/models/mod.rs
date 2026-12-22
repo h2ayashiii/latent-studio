@@ -88,7 +88,7 @@ pub struct ModelManager {
     data_dir: PathBuf,
     default_models: PathBuf,
     store: Store,
-    index: Mutex<Option<store::Index>>,
+    index: Arc<Mutex<Option<store::Index>>>,
     users: Mutex<Option<HashMap<String, store::UserInfo>>>,
     settings: Mutex<Option<ModelSettings>>,
     job: Mutex<Option<Arc<AtomicBool>>>,
@@ -166,7 +166,7 @@ impl ModelManager {
             store: Store::new(&data_dir, cache_dir),
             data_dir,
             default_models,
-            index: Mutex::new(None),
+            index: Arc::new(Mutex::new(None)),
             users: Mutex::new(None),
             settings: Mutex::new(None),
             job: Mutex::new(None),
@@ -205,7 +205,7 @@ impl ModelManager {
     }
 
     /// The hash recorded for a file, if it has not changed since
-    fn known_hash(&self, file: &ModelFile, index: &store::Index) -> Option<String> {
+    fn known_hash(file: &ModelFile, index: &store::Index) -> Option<String> {
         index
             .hashes
             .get(&key(&file.path))
@@ -213,14 +213,14 @@ impl ModelManager {
             .map(|r| r.sha256.clone())
     }
 
-    fn entry_with(
-        &self,
-        file: ModelFile,
+    /// Reads sidecar metadata (with index caching) and known hash for `file`.
+    /// Does not read Civitai cache files from disk, so it stays fast under `self.index`.
+    fn index_sidecars(
+        file: &ModelFile,
         index: &mut store::Index,
-        users: &HashMap<String, store::UserInfo>,
         mut seen_sidecars: Option<&mut HashSet<String>>,
-    ) -> (ModelEntry, bool) {
-        let mut sha256 = self.known_hash(&file, index);
+    ) -> (Option<String>, Option<ModelInfo>, bool, bool) {
+        let mut sha256 = Self::known_hash(file, index);
         let mut info = None;
         let mut changed = false;
 
@@ -271,16 +271,26 @@ impl ModelManager {
                 }
             }
         }
+        (sha256, info, has_embedded, changed)
+    }
 
+    fn build_entry(
+        &self,
+        file: ModelFile,
+        sha256: Option<String>,
+        mut info: Option<ModelInfo>,
+        has_embedded: bool,
+        users: &HashMap<String, store::UserInfo>,
+    ) -> ModelEntry {
         let record = if has_embedded {
             None
         } else {
             sha256.as_deref().and_then(|sha| self.store.civitai(sha))
         };
         if let Some(response) = record.as_ref().and_then(|r| r.response.as_ref()) {
-            if let Ok((mut civitai_info, _)) = info::from_civitai(&response.to_string(), "civitai") {
+            if let Ok((mut civitai_info, _)) = info::from_civitai_value(response, "civitai") {
                 if let Some(model) = record.as_ref().and_then(|r| r.model.as_ref()) {
-                    info::merge_civitai_model(&mut civitai_info, &model.to_string());
+                    info::merge_civitai_model_value(&mut civitai_info, model);
                 }
                 info = Some(civitai_info);
             }
@@ -292,7 +302,7 @@ impl ModelManager {
         };
         let has_thumbnail = file.preview.is_some() || record.as_ref().is_some_and(|r| r.thumbnail.is_some());
         let preview_modified = file.preview.as_ref().map(|p| p.modified);
-        let entry = ModelEntry {
+        ModelEntry {
             kind: file.kind,
             comfy_name: file.comfy_name,
             file_name: file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -306,57 +316,100 @@ impl ModelManager {
             civitai,
             has_thumbnail,
             preview_modified,
-        };
-        (entry, changed)
+        }
     }
 
     pub fn list(&self) -> ModelList {
         let dir = self.folder();
         let scanned = self.scan();
         let users = self.with_users(|u| u.clone());
-        let entries = self.with_index(|index| {
+        let dir_prefix = dir.as_deref().map(|d| {
+            let mut p = key(d);
+            if !p.ends_with('/') {
+                p.push('/');
+            }
+            if cfg!(windows) {
+                p.make_ascii_lowercase();
+            }
+            p
+        });
+        let mut present_models = HashSet::with_capacity(scanned.len());
+        for f in &scanned {
+            present_models.insert(key(&f.path));
+        }
+        let prepared = self.with_index(|index| {
             let mut seen_sidecars = HashSet::new();
             let mut changed = false;
-            let mut entries = Vec::with_capacity(scanned.len());
+            let mut prepared = Vec::with_capacity(scanned.len());
             for f in scanned {
-                let (entry, c) = self.entry_with(f, index, &users, Some(&mut seen_sidecars));
+                let (sha256, info, has_embedded, c) = Self::index_sidecars(&f, index, Some(&mut seen_sidecars));
                 changed |= c;
-                entries.push(entry);
+                prepared.push((f, sha256, info, has_embedded));
             }
-            let before = index.sidecars.len();
+            let sidecars_before = index.sidecars.len();
             index.sidecars.retain(|k, _| seen_sidecars.contains(k));
-            if changed || index.sidecars.len() != before {
+            let hashes_before = index.hashes.len();
+            if let Some(ref prefix) = dir_prefix {
+                index.hashes.retain(|k, _| {
+                    let in_current = if cfg!(windows) {
+                        k.to_ascii_lowercase().starts_with(prefix)
+                    } else {
+                        k.starts_with(prefix)
+                    };
+                    !in_current || present_models.contains(k)
+                });
+            }
+            if changed || index.sidecars.len() != sidecars_before || index.hashes.len() != hashes_before {
                 let _ = self.store.save_index(index);
             }
-            entries
+            prepared
         });
+        // Load fallback Civitai JSON records outside `self.index` so concurrent model commands aren't blocked
+        let entries = prepared
+            .into_iter()
+            .map(|(f, sha256, info, has_embedded)| self.build_entry(f, sha256, info, has_embedded, &users))
+            .collect();
         ModelList { models_dir: dir.map(|d| key(&d)), entries }
     }
 
     /// Model files among the current folder; small requests inspect paths directly, larger batches scan once.
-    fn files_for(&self, paths: &[String]) -> Result<Vec<ModelFile>, String> {
-        if paths.len() <= 8 {
-            return paths.iter().map(|p| self.resolve_one(p)).collect();
-        }
-        let files = self.scan();
-        paths
-            .iter()
-            .map(|p| files.iter().find(|f| key(&f.path) == *p).cloned().ok_or_else(|| format!("Not a model file: {p}")))
-            .collect()
+    async fn files_for_async(&self, paths: Vec<String>) -> Result<Vec<ModelFile>, String> {
+        let data_dir = self.data_dir.clone();
+        let default_models = self.default_models.clone();
+        tokio::task::spawn_blocking(move || {
+            let dir = SavedBackend::load(&data_dir).settings.models_dir_or(&default_models);
+            let dir = dir.is_dir().then_some(dir);
+            if paths.len() <= 8 {
+                let Some(dir) = dir else {
+                    return Err(format!("Not a model file: {}", paths.first().map(String::as_str).unwrap_or("")));
+                };
+                return paths
+                    .iter()
+                    .map(|p| {
+                        scan::inspect_model_file(&dir, Path::new(p))
+                            .ok_or_else(|| format!("Not a model file: {p}"))
+                    })
+                    .collect();
+            }
+            let files = dir.map(|d| scan::scan(&d)).unwrap_or_default();
+            let mut by_path: HashMap<String, ModelFile> = files.into_iter().map(|f| (key(&f.path), f)).collect();
+            paths
+                .iter()
+                .map(|p| by_path.remove(p).ok_or_else(|| format!("Not a model file: {p}")))
+                .collect()
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
-    fn begin_job(&self) -> Result<Arc<AtomicBool>, String> {
+    fn begin_job(&self) -> Result<(Arc<AtomicBool>, JobGuard<'_>), String> {
         let mut job = self.job.lock().unwrap();
         if job.is_some() {
             return Err("Another model task is running".into());
         }
         let cancel = Arc::new(AtomicBool::new(false));
         *job = Some(cancel.clone());
-        Ok(cancel)
-    }
-
-    fn end_job(&self) {
-        *self.job.lock().unwrap() = None;
+        Ok((cancel, JobGuard(self)))
     }
 
     pub fn cancel(&self) {
@@ -374,13 +427,20 @@ impl ModelManager {
         total: usize,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(String, bool), String> {
-        let existing = self.with_index(|index| {
-            let (entry, changed) = self.entry_with(file.clone(), index, &HashMap::new(), None);
+        let index_arc = self.index.clone();
+        let store = self.store.clone();
+        let file_clone = file.clone();
+        let existing = tokio::task::spawn_blocking(move || {
+            let mut guard = index_arc.lock().unwrap();
+            let index = guard.get_or_insert_with(|| store.index());
+            let (sha256, _, _, changed) = Self::index_sidecars(&file_clone, index, None);
             if changed {
-                let _ = self.store.save_index(index);
+                let _ = store.save_index(index);
             }
-            entry.sha256
-        });
+            sha256
+        })
+        .await
+        .map_err(|e| e.to_string())?;
         if let Some(sha) = existing {
             return Ok((sha, false));
         }
@@ -408,19 +468,29 @@ impl ModelManager {
         })
         .await
         .map_err(|e| e.to_string())??;
-        self.with_index(|index| {
+        let index_arc = self.index.clone();
+        let store = self.store.clone();
+        let file_key = key(&file.path);
+        let file_size = file.size;
+        let file_modified = file.modified;
+        let sha_clone = sha.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = index_arc.lock().unwrap();
+            let index = guard.get_or_insert_with(|| store.index());
             index.hashes.insert(
-                key(&file.path),
-                HashRecord { size: file.size, modified: file.modified, sha256: sha.clone() },
+                file_key,
+                HashRecord { size: file_size, modified: file_modified, sha256: sha_clone },
             );
-            self.store.save_index(index)
-        })?;
+            store.save_index(index)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         Ok((sha, true))
     }
 
     pub async fn hash(&self, paths: Vec<String>) -> Result<JobSummary, String> {
-        let files = self.files_for(&paths)?;
-        let cancel = self.begin_job()?;
+        let files = self.files_for_async(paths).await?;
+        let (cancel, _guard) = self.begin_job()?;
         let mut summary = JobSummary::default();
         for (i, file) in files.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
@@ -437,17 +507,16 @@ impl ModelManager {
                 Err(e) => summary.failed.push(format!("{}: {e}", file.comfy_name)),
             }
         }
-        self.end_job();
         Ok(summary)
     }
 
     /// Looks the files up on Civitai (hashing them first if needed). Files already looked up
     /// are skipped unless `refresh`.
     pub async fn fetch_civitai(&self, paths: Vec<String>, refresh: bool) -> Result<JobSummary, String> {
-        let files = self.files_for(&paths)?;
+        let files = self.files_for_async(paths).await?;
         let settings = self.settings();
         let client = Civitai::new(settings.civitai_api_key.clone())?;
-        let cancel = self.begin_job()?;
+        let (cancel, _guard) = self.begin_job()?;
         let mut summary = JobSummary::default();
         for (i, file) in files.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
@@ -477,7 +546,6 @@ impl ModelManager {
                 }
             }
         }
-        self.end_job();
         Ok(summary)
     }
 
@@ -494,13 +562,22 @@ impl ModelManager {
         cancel: &Arc<AtomicBool>,
     ) -> Result<(Option<bool>, bool), String> {
         let (sha, hashed) = self.ensure_hash(file, "civitai", current, total, cancel).await?;
-        let already_embedded = file
-            .preview
-            .as_ref()
-            .and_then(|p| info::read_embedded(&p.path))
-            .is_some();
-        if !refresh && (already_embedded || self.store.civitai(&sha).is_some()) {
-            return Ok((None, hashed));
+        if !refresh {
+            let preview_path = file.preview.as_ref().map(|p| p.path.clone());
+            let store = self.store.clone();
+            let sha_check = sha.clone();
+            let already_known = tokio::task::spawn_blocking(move || {
+                let already_embedded = preview_path
+                    .as_deref()
+                    .and_then(info::read_embedded)
+                    .is_some();
+                already_embedded || store.civitai(&sha_check).is_some()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            if already_known {
+                return Ok((None, hashed));
+            }
         }
         (self.progress)(Progress {
             task: "civitai".into(),
@@ -511,10 +588,16 @@ impl ModelManager {
         });
         let found = match client.by_hash(&sha).await? {
             Lookup::NotFound => {
-                self.store.save_civitai(
-                    &sha,
-                    &CivitaiRecord { fetched_at: now(), response: None, model: None, thumbnail: None },
-                )?;
+                let store = self.store.clone();
+                let sha_save = sha.clone();
+                tokio::task::spawn_blocking(move || {
+                    store.save_civitai(
+                        &sha_save,
+                        &CivitaiRecord { fetched_at: now(), response: None, model: None, thumbnail: None },
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())??;
                 false
             }
             Lookup::Found(body) => {
@@ -548,39 +631,46 @@ impl ModelManager {
                     info: model_info,
                 };
                 let suppress = self.suppress.clone();
-                let target_clone = target.clone();
-                // Encode thumbnail and write PNG metadata on a blocking thread to keep the async runtime responsive
-                let wrote_embedded = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+                let store = self.store.clone();
+                let index_arc = self.index.clone();
+                let sha_save = sha.clone();
+                // Encode thumbnail, write PNG metadata, and update fallback cache on a blocking thread
+                tokio::task::spawn_blocking(move || -> Result<(), String> {
                     let png = match downloaded {
                         Some(bytes) => store::make_png_thumbnail(&bytes, THUMBNAIL_SIZE).ok(),
-                        None if target_clone.is_file() => std::fs::read(&target_clone).ok(),
+                        None if target.is_file() => std::fs::read(&target).ok(),
                         None => None,
                     };
-                    let Some(png) = png else { return Ok(false) };
-                    let with_meta = match info::embed_in_png(&png, &embedded) {
-                        Ok(bytes) => bytes,
-                        Err(_) => return Ok(false),
+                    let wrote_embedded = match png {
+                        Some(png) => match info::embed_in_png(&png, &embedded) {
+                            Ok(with_meta) => {
+                                suppress.suppress(&target);
+                                write_preview_atomic(&target, &with_meta)?;
+                                true
+                            }
+                            Err(_) => false,
+                        },
+                        None => false,
                     };
-                    suppress.suppress(&target_clone);
-                    write_preview_atomic(&target_clone, &with_meta)?;
-                    Ok(true)
+                    if wrote_embedded {
+                        store.remove_civitai(&sha_save);
+                        // Invalidate cached sidecar entry so the next list picks up the updated metadata immediately
+                        let mut guard = index_arc.lock().unwrap();
+                        if let Some(index) = guard.as_mut() {
+                            index.sidecars.remove(&key(&target));
+                        }
+                    } else {
+                        let response = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+                        let model = model_text.and_then(|t| serde_json::from_str(&t).ok());
+                        store.save_civitai(
+                            &sha_save,
+                            &CivitaiRecord { fetched_at: now(), response: Some(response), model, thumbnail: None },
+                        )?;
+                    }
+                    Ok(())
                 })
                 .await
                 .map_err(|e| e.to_string())??;
-                if wrote_embedded {
-                    self.store.remove_civitai(&sha);
-                    // Invalidate cached sidecar entry so the next list picks up the updated metadata immediately
-                    self.with_index(|index| {
-                        index.sidecars.remove(&key(&target));
-                    });
-                } else {
-                    let response = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-                    let model = model_text.and_then(|t| serde_json::from_str(&t).ok());
-                    self.store.save_civitai(
-                        &sha,
-                        &CivitaiRecord { fetched_at: now(), response: Some(response), model, thumbnail: None },
-                    )?;
-                }
                 true
             }
         };
@@ -612,12 +702,11 @@ impl ModelManager {
             if !cached.is_file() {
                 let bytes = std::fs::read(&preview.path).map_err(|e| e.to_string())?;
                 let thumb = store::make_thumbnail(&bytes, THUMBNAIL_SIZE)?;
-                let _ = std::fs::create_dir_all(&thumbs);
-                let _ = std::fs::write(&cached, &thumb);
+                store::write_atomic_bytes(&cached, &thumb)?;
             }
             return Ok(Some(key(&cached)));
         }
-        let sha = self.with_index(|index| self.entry_with(file, index, &HashMap::new(), None).0.sha256);
+        let sha = self.with_index(|index| Self::index_sidecars(&file, index, None).0);
         let thumb_path = sha
             .and_then(|sha| self.store.civitai(&sha))
             .and_then(|r| r.thumbnail)
@@ -634,16 +723,26 @@ impl ModelManager {
     /// Saves what the user wrote about a model in the current folder
     pub fn save_user_info(&self, path: &str, info: store::UserInfo) -> Result<(), String> {
         self.resolve_one(path)?;
-        self.store.save_user_info(path, info.clone())?;
         self.with_users(|users| {
             let cleaned = info.cleaned();
-            if cleaned.is_empty() {
-                users.remove(path);
+            let prev = if cleaned.is_empty() {
+                users.remove(path)
             } else {
-                users.insert(path.to_string(), cleaned);
+                users.insert(path.to_string(), cleaned)
+            };
+            if let Err(e) = self.store.save_user_infos(users) {
+                match prev {
+                    Some(old) => {
+                        users.insert(path.to_string(), old);
+                    }
+                    None => {
+                        users.remove(path);
+                    }
+                }
+                return Err(e);
             }
-        });
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn save_settings(&self, settings: ModelSettings) -> Result<(), String> {
@@ -672,7 +771,8 @@ impl ModelManager {
             return Ok(key(&new_path));
         }
         let old_name = file.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        if new_path.exists() && !old_name.eq_ignore_ascii_case(&new_name) {
+        let same_case_only = cfg!(windows) && old_name.eq_ignore_ascii_case(&new_name);
+        if new_path.exists() && !same_case_only {
             return Err(format!("{new_name} already exists"));
         }
         self.suppress.suppress(&file.path);
@@ -691,7 +791,8 @@ impl ModelManager {
                 if let Some(suffix) = suffix {
                     let target_name = format!("{clean}.{suffix}");
                     let target = parent.join(&target_name);
-                    if !target.exists() || sidecar_name.eq_ignore_ascii_case(&target_name) {
+                    let sidecar_same_case = cfg!(windows) && sidecar_name.eq_ignore_ascii_case(&target_name);
+                    if !target.exists() || sidecar_same_case {
                         self.suppress.suppress(&sidecar.path);
                         self.suppress.suppress(&target);
                         if std::fs::rename(&sidecar.path, &target).is_ok() {
@@ -720,15 +821,12 @@ impl ModelManager {
                 let _ = self.store.save_index(index);
             }
         });
-        let moved_user = self.with_users(|users| {
-            users.remove(&old_key).inspect(|info| {
-                users.insert(new_key.clone(), info.clone());
-            })
+        self.with_users(|users| {
+            if let Some(info) = users.remove(&old_key) {
+                users.insert(new_key.clone(), info);
+                let _ = self.store.save_user_infos(users);
+            }
         });
-        if let Some(user_info) = moved_user {
-            let _ = self.store.save_user_info(&old_key, store::UserInfo::default());
-            let _ = self.store.save_user_info(&new_key, user_info);
-        }
         Ok(new_key)
     }
 
@@ -761,11 +859,20 @@ impl ModelManager {
                 let _ = self.store.save_index(index);
             }
         });
-        let had_user = self.with_users(|users| users.remove(&old_key).is_some());
-        if had_user {
-            let _ = self.store.save_user_info(&old_key, store::UserInfo::default());
-        }
+        self.with_users(|users| {
+            if users.remove(&old_key).is_some() {
+                let _ = self.store.save_user_infos(users);
+            }
+        });
         Ok(())
+    }
+}
+
+struct JobGuard<'a>(&'a ModelManager);
+
+impl Drop for JobGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.job.lock().unwrap() = None;
     }
 }
 
@@ -847,8 +954,15 @@ pub async fn models_thumbnail(models: State<'_, ModelHandle>, path: String) -> R
 }
 
 #[tauri::command]
-pub fn models_save_user_info(models: State<'_, ModelHandle>, path: String, info: store::UserInfo) -> Result<(), String> {
-    models.0.save_user_info(&path, info)
+pub async fn models_save_user_info(
+    models: State<'_, ModelHandle>,
+    path: String,
+    info: store::UserInfo,
+) -> Result<(), String> {
+    let models = models.0.clone();
+    tokio::task::spawn_blocking(move || models.save_user_info(&path, info))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -864,13 +978,17 @@ pub async fn models_delete(models: State<'_, ModelHandle>, path: String) -> Resu
 }
 
 #[tauri::command]
-pub fn models_settings(models: State<'_, ModelHandle>) -> ModelSettings {
-    models.0.settings()
+pub async fn models_settings(models: State<'_, ModelHandle>) -> Result<ModelSettings, String> {
+    let models = models.0.clone();
+    tokio::task::spawn_blocking(move || models.settings()).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn models_save_settings(models: State<'_, ModelHandle>, settings: ModelSettings) -> Result<(), String> {
-    models.0.save_settings(settings)
+pub async fn models_save_settings(models: State<'_, ModelHandle>, settings: ModelSettings) -> Result<(), String> {
+    let models = models.0.clone();
+    tokio::task::spawn_blocking(move || models.save_settings(settings))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

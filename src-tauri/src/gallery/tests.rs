@@ -413,3 +413,33 @@ fn comfy_output() {
     assert_eq!(stored.image.meta.latent_studio, ours_meta.latent_studio);
     assert!(image::load_from_memory(&gallery.read(&stored.image.path).unwrap()).is_ok());
 }
+
+#[test]
+fn rename_batch_commits_completed_renames_on_partial_failure() {
+    let (dir, gallery) = setup();
+    let out = dir.path().join("output");
+    std::fs::write(out.join("a.png"), png_with_text(2, 2, &[])).unwrap();
+    gallery.set_favorite(&["a.png".into()], true).unwrap();
+    let res = gallery.rename_batch(&[
+        ("a.png".into(), "renamed_a".into()),
+        ("missing.png".into(), "renamed_missing".into()),
+    ]);
+    assert!(res.is_err());
+    assert!(out.join("renamed_a.png").exists());
+    let listed = gallery.list();
+    let renamed = listed.images.iter().find(|i| i.path == "renamed_a.png").expect("renamed file listed");
+    assert!(renamed.favorite);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlink_escaping_output_folder() {
+    let (dir, gallery) = setup();
+    let out = dir.path().join("output");
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.png");
+    std::fs::write(&secret, png_with_text(2, 2, &[])).unwrap();
+    std::os::unix::fs::symlink(&secret, out.join("escape.png")).unwrap();
+    assert!(gallery.item_meta("escape.png").is_err());
+    assert!(gallery.read("escape.png").is_err());
+}

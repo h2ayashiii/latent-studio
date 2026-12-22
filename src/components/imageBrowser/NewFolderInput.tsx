@@ -44,7 +44,7 @@ export function NewFolderInput({
         if (!committed.current) onCancel();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
           e.preventDefault();
           commit();
         }

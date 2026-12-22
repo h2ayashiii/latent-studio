@@ -90,15 +90,48 @@ export function App() {
   const comfy = useComfy();
   const lists = useMemo(() => getOptionLists(comfy.state.options), [comfy.state.options]);
   const active = projects.find((p) => p.id === activeId) ?? projects[0];
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const activeIdRef = useRef(active.id);
+  activeIdRef.current = active.id;
+  const comfyStateRef = useRef(comfy.state);
+  comfyStateRef.current = comfy.state;
+  const toastTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  /** First 10 characters of the model's SHA256; cached by `kind:comfyName` */
+  const modelHashes = useRef(new Map<string, string>());
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimers.current.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      toastTimers.current.delete(id);
+    }
+    setToasts((t) => t.filter((x) => x.id !== id));
+  }, []);
 
   const notify = useCallback((kind: Toast["kind"], message: string) => {
     const id = newId("toast");
     setToasts((t) => [...t, { id, kind, message }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), TOAST_DURATION_MS);
+    const timer = setTimeout(() => {
+      toastTimers.current.delete(id);
+      setToasts((t) => t.filter((x) => x.id !== id));
+    }, TOAST_DURATION_MS);
+    toastTimers.current.set(id, timer);
+  }, []);
+
+  useEffect(() => {
+    const timers = toastTimers.current;
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      clearTimeout(fileOverTimer.current);
+    };
   }, []);
 
   const backend = useBackend();
   const gallery = useGallery();
+  const galleryRef = useRef(gallery);
+  galleryRef.current = gallery;
   const { connect: connectComfy, disconnect: disconnectComfy } = comfy;
   const startBackend = useCallback(() => {
     backend
@@ -124,22 +157,27 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend.start, backend.stop, connectComfy, disconnectComfy, notify]);
 
-  // Models added or removed: ComfyUI lists them again (it checks its folders on each request)
+  // Models added or removed: invalidate cached hashes and let ComfyUI list them again
   const refreshOptionsRef = useRef(comfy.refreshOptions);
   refreshOptionsRef.current = comfy.refreshOptions;
-  const comfyConnected = comfy.state.status === "connected";
   useEffect(() => {
-    if (!isTauri() || !comfyConnected) return;
+    if (!isTauri()) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unlisten = listen("models-changed", () => {
+      modelHashes.current.clear();
+      if (comfyStateRef.current.status !== "connected") return;
       clearTimeout(timer);
-      timer = setTimeout(() => void refreshOptionsRef.current().catch(() => undefined), 1500);
+      timer = setTimeout(() => {
+        if (comfyStateRef.current.status === "connected") {
+          void refreshOptionsRef.current().catch(() => undefined);
+        }
+      }, 1500);
     });
     return () => {
       clearTimeout(timer);
       void unlisten.then((f) => f());
     };
-  }, [comfyConnected]);
+  }, []);
 
   // Show the window after the first render so restored size/position and dark theme are ready
   useEffect(() => {
@@ -303,7 +341,7 @@ export function App() {
   const addProject = (kind: ProjectKind, params?: GenerationParams) => {
     projectCounter.current += 1;
     const project = createProject(kind, projectCounter.current);
-    const opts = comfy.state.options;
+    const opts = comfyStateRef.current.options;
     if (params) project.params = params;
     else if (opts?.checkpoints[0]) project.params.model = opts.checkpoints[0];
     else if (opts?.diffusionModels[0]) {
@@ -311,8 +349,38 @@ export function App() {
       project.params.model = opts.diffusionModels[0];
       project.params.clipType = inferClipType(opts.diffusionModels[0]);
     }
+    projectsRef.current = [...projectsRef.current, project];
     setProjects((list) => [...list, project]);
+    activeIdRef.current = project.id;
     setActiveId(project.id);
+  };
+
+  const collectReferencedBlobUrls = (list: Project[], galleryItems: GalleryItem[]) => {
+    const used = new Set<string>();
+    const add = (url: string | undefined | null) => {
+      if (url?.startsWith("blob:")) used.add(url);
+    };
+    for (const p of list) {
+      for (const out of p.outputs) add(out.url);
+      add(p.params.inputImage?.url);
+      for (const addon of p.params.addons) {
+        add(addon.controlNet.image?.url);
+        add(addon.ipAdapter.image?.url);
+      }
+    }
+    for (const item of galleryItems) {
+      if (!item.path) add(item.url);
+    }
+    return used;
+  };
+
+  const revokeUnusedBlobUrls = (candidates: string[], nextProjects: Project[]) => {
+    const blobs = candidates.filter((u) => u.startsWith("blob:"));
+    if (blobs.length === 0) return;
+    const stillUsed = collectReferencedBlobUrls(nextProjects, galleryRef.current.items);
+    for (const url of new Set(blobs)) {
+      if (!stillUsed.has(url)) URL.revokeObjectURL(url);
+    }
   };
 
   const closeProject = (id: string) => {
@@ -322,7 +390,14 @@ export function App() {
     setGenerationQueue((q) => removeQueuedProject(q, id));
     setProjects((list) => {
       const index = list.findIndex((p) => p.id === id);
+      const removed = index >= 0 ? list[index] : null;
       const next = list.filter((p) => p.id !== id);
+      if (removed) {
+        revokeUnusedBlobUrls(
+          removed.outputs.map((o) => o.url),
+          next,
+        );
+      }
       if (id === activeId && next.length > 0) setActiveId(next[Math.max(0, index - 1)].id);
       return next;
     });
@@ -351,7 +426,6 @@ export function App() {
     comfy.state.url.replace(/\/+$/, "") === backendStatus.url.replace(/\/+$/, "");
 
   /** First 10 characters of the model's SHA256; with `compute`, hashing the file the first time */
-  const modelHashes = useRef(new Map<string, string>());
   const modelHash = async (model: string, workflow: string, compute = true): Promise<string | null> => {
     const kind = isAnimaWorkflow(workflow) ? "diffusion_models" : "checkpoints";
     const cacheKey = `${kind}:${model}`;
@@ -371,10 +445,6 @@ export function App() {
     return hash;
   };
 
-  const comfyStateRef = useRef(comfy.state);
-  comfyStateRef.current = comfy.state;
-  const galleryRef = useRef(gallery);
-  galleryRef.current = gallery;
   const ownComfyRef = useRef(ownComfy);
   ownComfyRef.current = ownComfy;
 
@@ -438,8 +508,24 @@ export function App() {
         : await generateSimulated(kind, params, callbacks);
       setPreviewUrl(null);
       if (!controller.signal.aborted && produced.length > 0) {
-        updateProject(projectId, (p) => ({ ...p, outputs: produced, selectedOutputId: produced[0].id }));
+        setProjects((list) => {
+          const prevProject = list.find((p) => p.id === projectId);
+          const next = list.map((p) =>
+            p.id === projectId ? { ...p, outputs: produced, selectedOutputId: produced[0].id } : p,
+          );
+          if (prevProject) {
+            revokeUnusedBlobUrls(
+              prevProject.outputs.map((o) => o.url),
+              next,
+            );
+          }
+          return next;
+        });
         galleryRef.current.addSession(produced.filter((image) => !image.galleryPath));
+      } else if (produced.length > 0) {
+        for (const image of produced) {
+          if (image.url.startsWith("blob:")) URL.revokeObjectURL(image.url);
+        }
       }
     } catch (e) {
       if (!(e instanceof GenerationCancelledError)) notify("error", e instanceof Error ? e.message : String(e));
@@ -492,99 +578,105 @@ export function App() {
     }
   };
 
+  const loadItemDetails = async (item: GalleryItem): Promise<GalleryItem> =>
+    item.path && !item.detailsLoaded && item.hasParams ? galleryRef.current.loadDetails(item) : item;
+
+  const applyItemParams = (base: GenerationParams, full: GalleryItem, targetKind: ProjectKind): GenerationParams => {
+    const isI2I = targetKind === "imageToImage";
+    if (full.params) {
+      // Image to image tabs keep their own input image unless the image says which one it used
+      const inputImage = isI2I ? (full.params.inputImage?.url ? full.params.inputImage : base.inputImage) : null;
+      return {
+        ...full.params,
+        inputImage,
+        denoise: isI2I ? (full.kind === "imageToImage" ? full.params.denoise : base.denoise) : 1,
+        randomizeSeed: false,
+      };
+    }
+    const { denoise, ...recalled } = full.recalled!;
+    const merged = mergeRecalledParams(base, recalled, comfyStateRef.current.options?.diffusionModels);
+    return {
+      ...merged,
+      ...(isI2I ? (denoise !== undefined ? { denoise } : {}) : { inputImage: null, denoise: 1 }),
+      randomizeSeed: false,
+    };
+  };
+
   const useParameters = (item: GalleryItem) => {
     void (async () => {
-      const full = item.path && !item.detailsLoaded && item.hasParams ? await gallery.loadDetails(item) : item;
-      if (!full.params && !full.recalled) {
-        notify("warning", "This image has no parameters that the app can read");
-        return;
-      }
-      updateProject(active.id, (p) => {
-        const isI2I = p.kind === "imageToImage";
-        if (full.params) {
-          // Image to image tabs keep their own input image unless the image says which one it used
-          const inputImage = isI2I ? (full.params.inputImage?.url ? full.params.inputImage : p.params.inputImage) : null;
-          return {
-            ...p,
-            params: {
-              ...full.params,
-              inputImage,
-              denoise: isI2I ? (full.kind === "imageToImage" ? full.params.denoise : p.params.denoise) : 1,
-              randomizeSeed: false,
-            },
-          };
+      try {
+        const full = await loadItemDetails(item);
+        if (!full.params && !full.recalled) {
+          notify("warning", "This image has no parameters that the app can read");
+          return;
         }
-        const { denoise, ...recalled } = full.recalled!;
-        const merged = mergeRecalledParams(p.params, recalled, comfy.state.options?.diffusionModels);
-        return {
-          ...p,
-          params: { ...merged, ...(isI2I && denoise !== undefined ? { denoise } : {}), randomizeSeed: false },
-        };
-      });
-      setView("generate");
-      if (full.recalled) notify("info", "Applied the parameters the image states. Other settings were kept.");
+        updateProject(activeIdRef.current, (p) => ({ ...p, params: applyItemParams(p.params, full, p.kind) }));
+        setView("generate");
+        if (full.recalled) notify("info", "Applied the parameters the image states. Other settings were kept.");
+      } catch (e) {
+        notify("error", String(e));
+      }
     })();
   };
 
   const sendToTextToImage = (item: GalleryItem) => {
     void (async () => {
-      const full = item.path && !item.detailsLoaded && item.hasParams ? await gallery.loadDetails(item) : item;
-      if (!full.params && !full.recalled) {
-        notify("warning", "This image has no parameters that the app can read");
-        return;
+      try {
+        const full = await loadItemDetails(item);
+        if (!full.params && !full.recalled) {
+          notify("warning", "This image has no parameters that the app can read");
+          return;
+        }
+        const currentProjects = projectsRef.current;
+        const currentActive = currentProjects.find((p) => p.id === activeIdRef.current) ?? currentProjects[0];
+        const target =
+          currentActive.kind === "textToImage"
+            ? currentActive
+            : currentProjects.find((p) => p.kind === "textToImage");
+        if (target) {
+          updateProject(target.id, (p) => ({ ...p, params: applyItemParams(p.params, full, "textToImage") }));
+          setActiveId(target.id);
+        } else {
+          addProject("textToImage", applyItemParams(currentActive.params, full, "textToImage"));
+        }
+        setView("generate");
+        if (full.recalled) notify("info", "Applied the parameters the image states. Other settings were kept.");
+      } catch (e) {
+        notify("error", String(e));
       }
-      const target = active.kind === "textToImage" ? active : projects.find((p) => p.kind === "textToImage");
-      if (target) {
-        updateProject(target.id, (p) => {
-          if (full.params) {
-            return {
-              ...p,
-              params: { ...full.params, inputImage: null, denoise: 1, randomizeSeed: false },
-            };
-          }
-          const { denoise: _, ...recalled } = full.recalled!;
-          return {
-            ...p,
-            params: {
-              ...mergeRecalledParams(p.params, recalled, comfy.state.options?.diffusionModels),
-              randomizeSeed: false,
-            },
-          };
-        });
-        setActiveId(target.id);
-      } else {
-        const nextParams = full.params
-          ? { ...full.params, inputImage: null, denoise: 1, randomizeSeed: false }
-          : {
-              ...mergeRecalledParams(active.params, full.recalled!, comfy.state.options?.diffusionModels),
-              inputImage: null,
-              denoise: 1,
-              randomizeSeed: false,
-            };
-        addProject("textToImage", nextParams);
-      }
-      setView("generate");
-      if (full.recalled) notify("info", "Applied the parameters the image states. Other settings were kept.");
     })();
   };
 
   const sendToImageToImage = (item: GalleryItem) => {
     void (async () => {
-      const target = projects.find((p) => p.kind === "imageToImage");
-      const inputImage = inputImageFromItem(item);
-      if (target) {
-        updateProject(target.id, (p) => ({ ...p, params: { ...p.params, inputImage } }));
-        setActiveId(target.id);
-      } else {
-        const full = item.path && !item.detailsLoaded && item.hasParams ? await gallery.loadDetails(item) : item;
-        const baseParams = full.params
-          ? full.params
-          : full.recalled
-            ? mergeRecalledParams(active.params, full.recalled, comfy.state.options?.diffusionModels)
-            : active.params;
-        addProject("imageToImage", { ...baseParams, inputImage, denoise: 0.7 });
+      try {
+        const inputImage = inputImageFromItem(item);
+        const existing = projectsRef.current.find((p) => p.kind === "imageToImage");
+        if (existing) {
+          updateProject(existing.id, (p) => ({ ...p, params: { ...p.params, inputImage } }));
+          setActiveId(existing.id);
+          setView("generate");
+          return;
+        }
+        const full = await loadItemDetails(item);
+        const currentProjects = projectsRef.current;
+        const target = currentProjects.find((p) => p.kind === "imageToImage");
+        if (target) {
+          updateProject(target.id, (p) => ({ ...p, params: { ...p.params, inputImage } }));
+          setActiveId(target.id);
+        } else {
+          const currentActive = currentProjects.find((p) => p.id === activeIdRef.current) ?? currentProjects[0];
+          const baseParams = full.params
+            ? full.params
+            : full.recalled
+              ? mergeRecalledParams(currentActive.params, full.recalled, comfyStateRef.current.options?.diffusionModels)
+              : currentActive.params;
+          addProject("imageToImage", { ...baseParams, inputImage, denoise: 0.7 });
+        }
+        setView("generate");
+      } catch (e) {
+        notify("error", String(e));
       }
-      setView("generate");
     })();
   };
 
@@ -608,8 +700,6 @@ export function App() {
   generateRef.current = generate;
   const cancelProjectGenerationRef = useRef(cancelProjectGeneration);
   cancelProjectGenerationRef.current = cancelProjectGeneration;
-  const activeIdRef = useRef(active.id);
-  activeIdRef.current = active.id;
   const onGenerateView = view === "generate";
   useEffect(() => {
     if (!onGenerateView) return;
@@ -635,27 +725,43 @@ export function App() {
     const known = items.filter((i) => i.path && (i.hasParams || i.params || i.recalled));
     const skipped = items.filter((i) => i.path).length - known.length;
     try {
-      const renames = [];
-      for (const item of known) {
-        const hash =
-          format.includes("{model_hash}") && item.model
-            ? await modelHash(item.model, item.params?.workflow ?? item.recalled?.workflow ?? "auto", false).catch(
-                () => null,
-              )
-            : null;
-        renames.push({
-          item,
-          name: formatFileName(format, {
-            seed: item.seed ?? 0,
-            modelHash: hash,
-            date: new Date(item.createdAt),
-            prompt: item.prompt,
-            model: item.model,
-            width: item.width,
-            height: item.height,
-          }),
-        });
+      const needsHash = format.includes("{model_hash}") && known.some((i) => i.model);
+      const hashByKindAndName = new Map<string, string>();
+      if (needsHash && isTauri()) {
+        const modelList = await invoke<ModelList>("models_list").catch(() => null);
+        if (modelList) {
+          for (const entry of modelList.entries) {
+            if ((entry.kind === "checkpoints" || entry.kind === "diffusion_models") && entry.sha256) {
+              const short = entry.sha256.slice(0, 10);
+              hashByKindAndName.set(`${entry.kind}:${entry.comfyName}`, short);
+              modelHashes.current.set(`${entry.kind}:${entry.comfyName}`, short);
+            }
+          }
+        }
       }
+      const lookupHash = (item: GalleryItem): string | null => {
+        if (!needsHash || !item.model) return null;
+        const wf = item.params?.workflow ?? item.recalled?.workflow;
+        const kinds =
+          wf && isAnimaWorkflow(wf) ? ["diffusion_models", "checkpoints"] : ["checkpoints", "diffusion_models"];
+        for (const kind of kinds) {
+          const hit = hashByKindAndName.get(`${kind}:${item.model}`);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const renames = known.map((item) => ({
+        item,
+        name: formatFileName(format, {
+          seed: item.seed ?? 0,
+          modelHash: lookupHash(item),
+          date: new Date(item.createdAt),
+          prompt: item.prompt,
+          model: item.model,
+          width: item.width,
+          height: item.height,
+        }),
+      }));
       const count = await gallery.rename(renames);
       notify(
         "info",
@@ -906,7 +1012,10 @@ export function App() {
         <SettingsDialog
           backend={backend}
           onRestartBackend={restartBackend}
-          onModelsDirChanged={() => void models.refresh()}
+          onModelsDirChanged={() => {
+            modelHashes.current.clear();
+            void models.refresh().catch((e) => notify("error", String(e)));
+          }}
           onClose={() => setShowSettings(false)}
           notify={notify}
         />
@@ -949,7 +1058,7 @@ export function App() {
         />
       )}
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
-      <Toasts toasts={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
+      <Toasts toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

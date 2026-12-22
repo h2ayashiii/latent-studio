@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { KIND_LABELS } from "../defaults";
 import { filterItems, loadGalleryThumbnail, peekGalleryThumbnail, type GalleryItem } from "../lib/gallery";
+import { observeOnceVisible } from "../lib/observeVisible";
 import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
+
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" });
 
 /** A thumbnail that loads when it scrolls into view */
 export function GalleryThumb({ item, className }: { item: GalleryItem; className?: string }) {
@@ -25,15 +29,12 @@ export function GalleryThumb({ item, className }: { item: GalleryItem; className
     const el = ref.current;
     if (!el) return;
     let cancelled = false;
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      observer.disconnect();
+    const stop = observeOnceVisible(el, () => {
       void loadGalleryThumbnail({ path, url, size, createdAt }).then((next) => !cancelled && setSrc(next));
     });
-    observer.observe(el);
     return () => {
       cancelled = true;
-      observer.disconnect();
+      stop();
     };
   }, [path, url, size, createdAt]);
 
@@ -49,7 +50,7 @@ export function GalleryThumb({ item, className }: { item: GalleryItem; className
 }
 
 export function revealImage(item: GalleryItem) {
-  if (item.file) void revealItemInDir(item.file);
+  if (item.file && isTauri()) void revealItemInDir(item.file).catch(() => undefined);
 }
 
 interface Props {
@@ -112,7 +113,11 @@ export function Gallery({ items, onOpen, onFocusMove, onUseParameters, onSendToI
           } else if (e.key === "ArrowDown" || e.key === "ArrowRight") {
             e.preventDefault();
             moveFocus(1);
-          } else if (e.key === "Enter" && focusedId) {
+          } else if (
+            e.key === "Enter" &&
+            focusedId &&
+            !(e.target instanceof Element && e.target.closest("button"))
+          ) {
             const target = visible.find((i) => i.id === focusedId);
             if (target) {
               e.preventDefault();
@@ -157,7 +162,7 @@ export function Gallery({ items, onOpen, onFocusMove, onUseParameters, onSendToI
             </div>
             <div className="gallery-item-meta">
               <span>{item.kind ? KIND_LABELS[item.kind] : item.path ? "Image" : ""}</span>
-              <span>{new Date(item.createdAt).toLocaleString()}</span>
+              <span>{DATE_TIME_FORMAT.format(item.createdAt)}</span>
             </div>
             <div className="gallery-item-actions">
               <IconButton

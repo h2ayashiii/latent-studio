@@ -38,6 +38,13 @@ pub fn check(path: &Path) -> Result<(), String> {
     if !path.is_absolute() {
         return Err("Choose a full path for the output folder".into());
     }
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err("The output folder path cannot contain '..'".into());
+    }
+    let path_str = path.to_string_lossy();
+    if path_str.contains(':') && !crate::backend::settings::is_windows_drive_path(&path_str) {
+        return Err("The output folder path cannot contain ':'".into());
+    }
     // The gallery reads and watches the whole folder: not a whole drive
     if path.parent().is_none() {
         return Err("The output folder cannot be the root of a drive".into());
@@ -134,6 +141,10 @@ mod tests {
         assert!(output.set(Some(file.to_str().unwrap())).is_err());
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         assert!(output.set(Some(root)).is_err());
+        let traversal = data.path().join("sub").join("..").join("out");
+        assert!(output.set(Some(traversal.to_str().unwrap())).is_err());
+        let colon = data.path().join("a:b");
+        assert!(output.set(Some(colon.to_str().unwrap())).is_err());
         assert_eq!(output.get(), data.path().join("output"));
     }
 

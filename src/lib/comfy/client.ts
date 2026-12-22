@@ -198,7 +198,8 @@ export class ComfyClient {
 
   /** Interrupts the given prompt, or whatever is running when no id is given */
   async interrupt(promptId?: string): Promise<void> {
-    await this.postJson("/interrupt", promptId ? { prompt_id: promptId } : {});
+    const { status, text } = await this.postJson("/interrupt", promptId ? { prompt_id: promptId } : {});
+    if (status !== 200) throw new ComfyHttpError(status, "/interrupt", text);
   }
 
   /** Running and waiting prompts. Each entry: [number, prompt_id, prompt, extra_data, outputs, ...] */
@@ -220,12 +221,14 @@ export class ComfyClient {
 
   /** Removes every waiting prompt (not the running one) */
   async clearQueue(): Promise<void> {
-    await this.postJson("/queue", { clear: true });
+    const { status, text } = await this.postJson("/queue", { clear: true });
+    if (status !== 200) throw new ComfyHttpError(status, "/queue", text);
   }
 
   /** Removes a prompt that is still waiting in the queue */
   async deleteFromQueue(promptId: string): Promise<void> {
-    await this.postJson("/queue", { delete: [promptId] });
+    const { status, text } = await this.postJson("/queue", { delete: [promptId] });
+    if (status !== 200) throw new ComfyHttpError(status, "/queue", text);
   }
 
   /** Uploads to ComfyUI's input folder. Returns the name to pass to LoadImage ("subfolder/name"). */

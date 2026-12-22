@@ -93,6 +93,7 @@ pub struct ModelSettings {
     pub show_nsfw_previews: bool,
 }
 
+#[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
     cache: PathBuf,
@@ -102,13 +103,29 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok())
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
+    let dir = path.parent().ok_or("No parent folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let id = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!(".{name}.{}.{id}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&temp, bytes) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e.to_string());
     }
-    let temp = path.with_extension("tmp");
-    std::fs::write(&temp, serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, path).map_err(|e| e.to_string())
+    if let Err(e) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    write_atomic_bytes(path, &bytes)
 }
 
 fn is_sha256(text: &str) -> bool {
@@ -167,7 +184,12 @@ impl Store {
         read_json(&self.dir.join("user.json")).unwrap_or_default()
     }
 
-    /// Sets (or with an empty value, removes) what the user wrote about a model file
+    /// Saves the full map of user notes atomically (called while holding the in-memory `users` lock).
+    pub fn save_user_infos(&self, all: &HashMap<String, UserInfo>) -> Result<(), String> {
+        write_json(&self.dir.join("user.json"), all)
+    }
+
+    #[cfg(test)]
     pub fn save_user_info(&self, path: &str, info: UserInfo) -> Result<(), String> {
         let mut all = self.user_infos();
         let info = info.cleaned();
@@ -176,7 +198,7 @@ impl Store {
         } else {
             all.insert(path.to_string(), info);
         }
-        write_json(&self.dir.join("user.json"), &all)
+        self.save_user_infos(&all)
     }
 
     pub fn thumbs_dir(&self) -> PathBuf {

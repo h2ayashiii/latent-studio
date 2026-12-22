@@ -3,12 +3,13 @@ import {
   isBusy,
   isInstalled,
   PHASE_LABELS,
+  useBackendLogs,
   type Backend,
   type Check,
   type CheckStatus,
   type TorchVariant,
 } from "../lib/backend";
-import { IconButton } from "./Controls";
+import { Dialog } from "./Dialog";
 import { StorageSection } from "./StorageSection";
 
 interface Props {
@@ -52,11 +53,12 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
     el.scrollTop = el.scrollHeight;
     autoTopRef.current = el.scrollTop;
   };
+  const logs = useBackendLogs();
   const shown = Boolean(info && torch && version);
   useLayoutEffect(() => {
     const el = logRef.current;
     if (el && followRef.current) stick(el);
-  }, [backend.logs, shown]);
+  }, [logs, shown]);
   // The log's height changes when the lines above it change (requirements, messages): stay at the bottom
   useEffect(() => {
     const el = logRef.current;
@@ -79,15 +81,30 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
   };
 
   const { checks: readChecks, versions: readVersions } = backend;
+  const checksGenRef = useRef(0);
   const runChecks = useCallback(
     (variant: TorchVariant) => {
+      const gen = ++checksGenRef.current;
       setChecking(true);
       readChecks(variant)
-        .then(setChecks)
-        .catch((e) => notify("error", String(e)))
-        .finally(() => setChecking(false));
+        .then((result) => {
+          if (checksGenRef.current === gen) setChecks(result);
+        })
+        .catch((e) => {
+          if (checksGenRef.current === gen) notify("error", String(e));
+        })
+        .finally(() => {
+          if (checksGenRef.current === gen) setChecking(false);
+        });
     },
     [readChecks, notify],
+  );
+
+  useEffect(
+    () => () => {
+      checksGenRef.current += 1;
+    },
+    [],
   );
 
   // Check once when the dialog opens, and again when the PyTorch build changes
@@ -133,18 +150,12 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
     });
 
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog backend-dialog" role="dialog" aria-label="Backend">
-        <div className="dialog-header">
-          <span>Backend: ComfyUI in a WSL container</span>
-          <IconButton icon="close" title="Close" onClick={onClose} />
-        </div>
-
-        <div className={`dialog-status backend-${phase}`}>
-          <span className="dot" />
-          <span>{installed ? `Installed: ${PHASE_LABELS[phase]}` : PHASE_LABELS[phase]}</span>
-        </div>
-        {message && <p className="backend-message">{message}</p>}
+    <Dialog title="Backend: ComfyUI in a WSL container" ariaLabel="Backend" className="backend-dialog" onClose={onClose}>
+      <div className={`dialog-status backend-${phase}`}>
+        <span className="dot" />
+        <span>{installed ? `Installed: ${PHASE_LABELS[phase]}` : PHASE_LABELS[phase]}</span>
+      </div>
+      {message && <p className="backend-message">{message}</p>}
 
         {phase === "unsupported" ? (
           <p className="dialog-note">
@@ -297,9 +308,8 @@ export function BackendDialog({ backend, onClose, notify }: Props) {
           </button>
         </div>
         <pre className="backend-log" ref={logRef} onScroll={onLogScroll}>
-          {backend.logs.length ? backend.logs.join("\n") : "No output yet"}
+          {logs.length ? logs.join("\n") : "No output yet"}
         </pre>
-      </div>
-    </div>
+    </Dialog>
   );
 }

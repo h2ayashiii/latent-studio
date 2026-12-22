@@ -23,8 +23,8 @@ export function ConfirmDialog({ title, message, detail, confirmLabel, onConfirm,
   }, [onCancel]);
 
   return (
-    <div className="dialog-backdrop" onClick={onCancel}>
-      <div className="dialog close-dialog" role="alertdialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="dialog close-dialog" role="alertdialog" aria-label={title}>
         <div className="dialog-header">
           <span>{title}</span>
         </div>

@@ -147,7 +147,8 @@ export function NumberBox({
   }, [value, decimals]);
 
   const commit = (raw: string) => {
-    const parsed = Number(raw);
+    const trimmed = raw.trim();
+    const parsed = trimmed === "" ? Number.NaN : Number(trimmed);
     if (Number.isFinite(parsed)) {
       const next = clamp(Number(parsed.toFixed(decimals)), min, max);
       onChange(next);
@@ -157,8 +158,14 @@ export function NumberBox({
     }
   };
 
-  const nudge = (direction: 1 | -1) =>
-    onChange(clamp(Number((value + direction * step).toFixed(decimals)), min, max));
+  const nudge = (direction: 1 | -1) => {
+    const trimmed = text.trim();
+    const parsed = trimmed === "" ? Number.NaN : Number(trimmed);
+    const base = focused.current && Number.isFinite(parsed) ? parsed : value;
+    const next = clamp(Number((base + direction * step).toFixed(decimals)), min, max);
+    onChange(next);
+    setText(next.toFixed(decimals));
+  };
 
   return (
     <div className={`number-box ${compact ? "compact" : ""}`}>

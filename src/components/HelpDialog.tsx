@@ -1,4 +1,4 @@
-import { IconButton } from "./Controls";
+import { Dialog } from "./Dialog";
 
 interface Props {
   onClose: () => void;
@@ -38,30 +38,24 @@ const SECTIONS: { title: string; rows: [string, string][] }[] = [
 
 export function HelpDialog({ onClose }: Props) {
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog help-dialog" role="dialog" aria-label="Help">
-        <div className="dialog-header">
-          <span>Help</span>
-          <IconButton icon="close" title="Close" onClick={onClose} />
+    <Dialog title="Help" className="help-dialog" onClose={onClose}>
+      {SECTIONS.map((section) => (
+        <div key={section.title} className="help-section">
+          <div className="dialog-label">{section.title}</div>
+          <table className="help-table">
+            <tbody>
+              {section.rows.map(([key, text]) => (
+                <tr key={key}>
+                  <td>
+                    <code>{key}</code>
+                  </td>
+                  <td>{text}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-        {SECTIONS.map((section) => (
-          <div key={section.title} className="help-section">
-            <div className="dialog-label">{section.title}</div>
-            <table className="help-table">
-              <tbody>
-                {section.rows.map(([key, text]) => (
-                  <tr key={key}>
-                    <td>
-                      <code>{key}</code>
-                    </td>
-                    <td>{text}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ))}
-      </div>
-    </div>
+      ))}
+    </Dialog>
   );
 }

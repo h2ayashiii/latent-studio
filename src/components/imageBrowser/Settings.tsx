@@ -50,14 +50,27 @@ export function OutputSettings({
     }
   };
   const choose = async () => {
-    const dir = await open({ directory: true, defaultPath: output?.path });
-    if (typeof dir === "string") await change(dir);
+    setBusy(true);
+    try {
+      const dir = await open({ directory: true, defaultPath: output?.path });
+      if (typeof dir === "string") {
+        const info = await gallery.setOutput(dir);
+        notify("info", `New images are saved to ${info.path}`);
+        await checkMounted(info.path);
+      }
+    } catch (e) {
+      notify("error", String(e));
+    } finally {
+      setBusy(false);
+    }
   };
   const restart = async () => {
     setBusy(true);
     try {
       await onRestartBackend();
       if (output) await checkMounted(output.path);
+    } catch (e) {
+      notify("error", String(e));
     } finally {
       setBusy(false);
     }
@@ -161,7 +174,7 @@ export function NameSettings({
             caret.current = e.target.selectionStart;
           }}
           onSelect={remember}
-          onKeyDown={(e) => e.key === "Enter" && !problem && save()}
+          onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && !problem && save()}
         />
         <span className="muted small">.png</span>
       </div>
@@ -195,7 +208,7 @@ export function NameSettings({
           value={folder}
           spellCheck={false}
           onChange={(e) => setFolder(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && !problem && save()}
+          onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && !problem && save()}
         />
       </div>
       <div className="muted small">

@@ -35,10 +35,16 @@ export function ImageDrop({
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const accept = async (file: File | undefined) => {
     if (!file || !file.type.startsWith("image/")) return;
-    onChange(await loadImage(file));
+    setLoadError(null);
+    try {
+      onChange(await loadImage(file));
+    } catch {
+      setLoadError("Could not read this image file.");
+    }
   };
 
   return (
@@ -85,6 +91,7 @@ export function ImageDrop({
           e.target.value = "";
         }}
       />
+      {loadError && <div className="name-hint small error-text">{loadError}</div>}
     </>
   );
 }

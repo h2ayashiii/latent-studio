@@ -120,6 +120,8 @@ pub struct Gallery {
     data_dir: PathBuf,
     index: Mutex<Option<Index>>,
     favorites: Mutex<Option<HashSet<String>>>,
+    /// Serializes free-name selection and file writes in `store`
+    store_lock: Mutex<()>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     pub(crate) suppress: Arc<crate::watch::WatchSuppress>,
 }
@@ -161,8 +163,28 @@ fn relative_name(path: &Path) -> String {
     path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
-/// Files under `dir`, skipping hidden entries; the folders go to `folders`
-fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf, std::fs::Metadata)>, folders: &mut Vec<String>) {
+const MAX_WALK_DEPTH: usize = 32;
+
+/// Files under `dir`, skipping hidden entries and symlink cycles; the folders go to `folders`
+fn walk(
+    dir: &Path,
+    base: &Path,
+    depth: usize,
+    check_canon: bool,
+    visited: &mut HashSet<PathBuf>,
+    out: &mut Vec<(String, PathBuf, std::fs::Metadata)>,
+    folders: &mut Vec<String>,
+) {
+    if depth > MAX_WALK_DEPTH {
+        return;
+    }
+    if check_canon {
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            if !visited.insert(canon) {
+                return;
+            }
+        }
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         if entry.file_name().to_string_lossy().starts_with('.') {
@@ -174,7 +196,8 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf, std::fs::Metada
             if let Ok(rel) = path.strip_prefix(base) {
                 folders.push(relative_name(rel));
             }
-            walk(&path, base, out, folders);
+            let is_link = entry.file_type().is_ok_and(|ft| ft.is_symlink());
+            walk(&path, base, depth + 1, is_link, visited, out, folders);
         } else if metadata.is_file() && is_image(&path) {
             if let Ok(rel) = path.strip_prefix(base) {
                 out.push((relative_name(rel), path.clone(), metadata));
@@ -277,13 +300,30 @@ enum Slot {
     Free(PathBuf),
 }
 
+/// Whether `a` and `b` refer to the same file on disk (handling Windows case-insensitivity).
+fn same_path_entry(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if cfg!(windows) && a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) {
+        return true;
+    }
+    if !a.exists() || !b.exists() {
+        return false;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
 /// `stem.ext`, or `stem-1.ext`, `stem-2.ext`, ... for the first name that is free or already holds
 /// these bytes. `skip` is the file being renamed.
 fn free_name(dir: &Path, stem: &str, ext: &str, bytes: &[u8], skip: Option<&Path>) -> Slot {
     for n in 0.. {
         let name = if n == 0 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") };
         let path = dir.join(name);
-        if skip.is_some_and(|s| s == path) {
+        if skip.is_some_and(|s| same_path_entry(s, &path)) {
             return Slot::Free(path);
         }
         if !path.exists() {
@@ -302,7 +342,7 @@ fn free_name_lazy(dir: &Path, stem: &str, ext: &str, source: &Path) -> Result<Sl
     for n in 0.. {
         let name = if n == 0 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") };
         let path = dir.join(name);
-        if path == source {
+        if same_path_entry(&path, source) {
             return Ok(Slot::Free(path));
         }
         if !path.exists() {
@@ -605,12 +645,49 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Writes through a hidden temporary file, so a half-written image never shows up
+/// Writes through a unique hidden temporary file, cleaning it up on failure so half-written files never appear
 fn write_atomic(dir: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
     std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{}.tmp", target.file_name().unwrap_or_default().to_string_lossy()));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("Cannot save {}: {e}", target.display()))?;
-    std::fs::rename(&tmp, target).map_err(|e| e.to_string())
+    let id = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".{}.{}.{id}.tmp",
+        target.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+    ));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Cannot save {}: {e}", target.display()));
+    }
+    if let Err(e) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+/// Ensures `target` (or its deepest existing ancestor when creating new entries) resolves inside `output`.
+fn ensure_inside_output(output: &Path, target: &Path) -> Result<(), String> {
+    let Ok(output_canon) = std::fs::canonicalize(output) else {
+        return Err("Output folder not found".into());
+    };
+    let mut cur = target;
+    let check_path = loop {
+        if cur.exists() {
+            break cur;
+        }
+        match cur.parent() {
+            Some(p) => cur = p,
+            None => return Err("Path is outside the output folder".into()),
+        }
+    };
+    let target_canon = std::fs::canonicalize(check_path).map_err(|e| e.to_string())?;
+    if !target_canon.starts_with(&output_canon) {
+        return Err("Path is outside the output folder".into());
+    }
+    Ok(())
 }
 
 fn same_content(path: &Path, bytes: &[u8]) -> bool {
@@ -626,6 +703,7 @@ impl Gallery {
             data_dir,
             index: Mutex::new(None),
             favorites: Mutex::new(None),
+            store_lock: Mutex::new(()),
             watcher: Mutex::new(None),
             suppress: Arc::new(crate::watch::WatchSuppress::default()),
         }
@@ -667,12 +745,8 @@ impl Gallery {
     }
 
     fn save_index(&self, index: &Index) {
-        let _ = std::fs::create_dir_all(&self.cache_dir);
         if let Ok(text) = serde_json::to_string(index) {
-            let tmp = self.index_file().with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, self.index_file());
-            }
+            let _ = write_atomic(&self.cache_dir, &self.index_file(), text.as_bytes());
         }
     }
 
@@ -710,39 +784,58 @@ impl Gallery {
         let mut files = Vec::new();
         let mut folders = Vec::new();
         let output = self.output();
-        walk(&output, &output, &mut files, &mut folders);
+        let mut visited = HashSet::new();
+        walk(&output, &output, 0, true, &mut visited, &mut files, &mut folders);
         folders.sort();
         let favorites = self.with_favorites(|f| f.clone());
-        let (mut images, removed) = self.with_index(|index| {
-            let mut changed = false;
-            let mut images = Vec::with_capacity(files.len());
+        let (cached_hits, missing) = self.with_index(|index| {
+            let mut hits = Vec::with_capacity(files.len());
+            let mut missing = Vec::new();
             for (rel, path, metadata) in &files {
                 let size = metadata.len();
                 let modified = modified_ms(metadata);
-                let cached = index.entries.get(rel).filter(|e| e.size == size && e.modified == modified);
-                let meta = match cached {
-                    Some(entry) => &entry.meta,
-                    None => {
-                        let meta = meta::read(path).unwrap_or_default();
-                        index.entries.insert(rel.clone(), IndexEntry { size, modified, meta });
-                        changed = true;
-                        &index.entries[rel].meta
-                    }
-                };
+                if let Some(entry) = index.entries.get(rel).filter(|e| e.size == size && e.modified == modified) {
+                    hits.push(summarize_image(
+                        rel.clone(),
+                        path.to_string_lossy().into_owned(),
+                        size,
+                        modified,
+                        favorites.contains(rel),
+                        &entry.meta,
+                    ));
+                } else {
+                    missing.push((rel.clone(), path.clone(), size, modified));
+                }
+            }
+            (hits, missing)
+        });
+        let computed: Vec<(String, PathBuf, u64, i64, meta::ImageMeta)> = missing
+            .into_iter()
+            .map(|(rel, path, size, modified)| {
+                let meta = meta::read(&path).unwrap_or_default();
+                (rel, path, size, modified, meta)
+            })
+            .collect();
+        let (mut images, removed) = self.with_index(|index| {
+            let mut changed = !computed.is_empty();
+            let mut images = cached_hits;
+            for (rel, path, size, modified, meta) in computed {
                 images.push(summarize_image(
                     rel.clone(),
                     path.to_string_lossy().into_owned(),
                     size,
                     modified,
-                    favorites.contains(rel),
-                    meta,
+                    favorites.contains(&rel),
+                    &meta,
                 ));
+                index.entries.insert(rel, IndexEntry { size, modified, meta });
             }
             let present: HashSet<&str> = files.iter().map(|(rel, ..)| rel.as_str()).collect();
             let before = index.entries.len();
             index.entries.retain(|k, _| present.contains(k.as_str()));
             let removed = index.entries.len() < before;
-            if changed || removed {
+            changed |= removed;
+            if changed {
                 self.save_index(index);
             }
             (images, removed)
@@ -758,10 +851,12 @@ impl Gallery {
     pub fn item_meta(&self, rel: &str) -> Result<ImageMeta, String> {
         let rel_buf = checked_relative(rel)?;
         let rel_str = relative_name(&rel_buf);
-        let path = self.output().join(&rel_buf);
+        let output = self.output();
+        let path = output.join(&rel_buf);
         if !is_image(&path) || !path.is_file() {
             return Err(format!("No such image: {rel}"));
         }
+        ensure_inside_output(&output, &path)?;
         let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
         let size = metadata.len();
         let modified = modified_ms(&metadata);
@@ -789,10 +884,12 @@ impl Gallery {
 
     /// An image in the output folder, by its relative path
     fn resolve(&self, rel: &str) -> Result<PathBuf, String> {
-        let path = self.output().join(checked_relative(rel)?);
+        let output = self.output();
+        let path = output.join(checked_relative(rel)?);
         if !is_image(&path) || !path.is_file() {
             return Err(format!("No such image: {rel}"));
         }
+        ensure_inside_output(&output, &path)?;
         Ok(path)
     }
 
@@ -809,22 +906,15 @@ impl Gallery {
     pub fn thumbnail(&self, rel: &str) -> Result<String, String> {
         let path = self.resolve(rel)?;
         let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-        let thumb = self
-            .thumbs_dir()
-            .join(format!("{}.jpg", thumb_key(&relative_name(&checked_relative(rel)?), metadata.len(), modified_ms(&metadata))));
+        let thumbs_dir = self.thumbs_dir();
+        let thumb = thumbs_dir.join(format!(
+            "{}.jpg",
+            thumb_key(&relative_name(&checked_relative(rel)?), metadata.len(), modified_ms(&metadata))
+        ));
         if !thumb.is_file() {
             let source = std::fs::read(&path).map_err(|e| e.to_string())?;
             let bytes = crate::models::store::make_thumbnail(&source, THUMBNAIL_SIZE)?;
-            let _ = std::fs::create_dir_all(self.thumbs_dir());
-            let tmp = thumb.with_extension("jpg.tmp");
-            if std::fs::write(&tmp, &bytes).is_ok() {
-                if std::fs::rename(&tmp, &thumb).is_err() {
-                    let _ = std::fs::write(&thumb, &bytes);
-                    let _ = std::fs::remove_file(&tmp);
-                }
-            } else {
-                std::fs::write(&thumb, &bytes).map_err(|e| e.to_string())?;
-            }
+            write_atomic(&thumbs_dir, &thumb, &bytes)?;
         }
         Ok(thumb.to_string_lossy().into_owned())
     }
@@ -862,7 +952,10 @@ impl Gallery {
         if !is_image(&rel) {
             return Err(format!("Not an image file: {filename}"));
         }
-        let source = self.output().join(&rel);
+        let output = self.output();
+        std::fs::create_dir_all(&output).map_err(|e| format!("Cannot create {}: {e}", output.display()))?;
+        let source = output.join(&rel);
+        ensure_inside_output(&output, &source)?;
         let dir = source.parent().ok_or("No folder")?.to_path_buf();
         let ext = source.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let source_stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -875,53 +968,60 @@ impl Gallery {
         };
         let final_bytes: &[u8] = with_parameters.as_deref().unwrap_or(bytes);
 
-        self.suppress.suppress(&source);
-        let (target, written) = if with_parameters.is_some() && same_content(&source, bytes) {
-            // The app's own ComfyUI wrote it: replace that file by the one with the parameters
-            match free_name(&dir, &stem, &ext, final_bytes, Some(&source)) {
-                Slot::Same(existing) => {
-                    let _ = std::fs::remove_file(&source);
-                    (existing, false)
-                }
-                Slot::Free(target) => {
-                    self.suppress.suppress(&target);
-                    write_atomic(&dir, &target, final_bytes)?;
-                    if target != source {
-                        let _ = std::fs::remove_file(&source);
-                    }
-                    (target, false)
-                }
-            }
-        } else if same_content(&source, bytes) {
-            if stem == source_stem {
-                (source, false)
-            } else {
-                match free_name(&dir, &stem, &ext, bytes, Some(&source)) {
+        let (target, written) = {
+            let _store_guard = self.store_lock.lock().unwrap();
+            self.suppress.suppress(&source);
+            if with_parameters.is_some() && same_content(&source, bytes) {
+                // The app's own ComfyUI wrote it: replace that file by the one with the parameters
+                match free_name(&dir, &stem, &ext, final_bytes, Some(&source)) {
                     Slot::Same(existing) => {
-                        // The same image is already there under the wanted name
-                        let _ = std::fs::remove_file(&source);
+                        if !same_path_entry(&source, &existing) {
+                            let _ = std::fs::remove_file(&source);
+                        }
                         (existing, false)
                     }
                     Slot::Free(target) => {
                         self.suppress.suppress(&target);
-                        std::fs::rename(&source, &target).map_err(|e| format!("Cannot rename {}: {e}", source.display()))?;
+                        write_atomic(&dir, &target, final_bytes)?;
+                        if !same_path_entry(&target, &source) {
+                            let _ = std::fs::remove_file(&source);
+                        }
                         (target, false)
                     }
                 }
-            }
-        } else if let Some(existing) = same_content_in(&dir, final_bytes) {
-            (existing, false)
-        } else {
-            match free_name(&dir, &stem, &ext, final_bytes, None) {
-                Slot::Same(existing) => (existing, false),
-                Slot::Free(target) => {
-                    self.suppress.suppress(&target);
-                    write_atomic(&dir, &target, final_bytes)?;
-                    (target, true)
+            } else if same_content(&source, bytes) {
+                if stem == source_stem {
+                    (source, false)
+                } else {
+                    match free_name(&dir, &stem, &ext, bytes, Some(&source)) {
+                        Slot::Same(existing) => {
+                            // The same image is already there under the wanted name
+                            if !same_path_entry(&source, &existing) {
+                                let _ = std::fs::remove_file(&source);
+                            }
+                            (existing, false)
+                        }
+                        Slot::Free(target) => {
+                            self.suppress.suppress(&target);
+                            std::fs::rename(&source, &target).map_err(|e| format!("Cannot rename {}: {e}", source.display()))?;
+                            (target, false)
+                        }
+                    }
+                }
+            } else if let Some(existing) = same_content_in(&dir, final_bytes) {
+                (existing, false)
+            } else {
+                match free_name(&dir, &stem, &ext, final_bytes, None) {
+                    Slot::Same(existing) => (existing, false),
+                    Slot::Free(target) => {
+                        self.suppress.suppress(&target);
+                        write_atomic(&dir, &target, final_bytes)?;
+                        (target, true)
+                    }
                 }
             }
         };
-        let rel = relative_name(target.strip_prefix(self.output()).map_err(|e| e.to_string())?);
+        let rel = relative_name(target.strip_prefix(&output).map_err(|e| e.to_string())?);
         let metadata = std::fs::metadata(&target).map_err(|e| e.to_string())?;
         let image = self.with_index(|index| {
             let (image, changed) = self.image(index, &rel, &target, &metadata);
@@ -952,9 +1052,8 @@ impl Gallery {
     fn save_favorites(&self, set: &HashSet<String>) -> Result<(), String> {
         let mut list: Vec<&String> = set.iter().collect();
         list.sort();
-        std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
-        std::fs::write(self.favorites_file(), serde_json::to_string(&list).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())
+        let text = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+        write_atomic(&self.data_dir, &self.favorites_file(), text.as_bytes())
     }
 
     /// Marks images as favorites, or clears the mark
@@ -977,7 +1076,10 @@ impl Gallery {
     /// Creates a folder below the output folder (`/` separated). Returns its relative path.
     pub fn create_folder(&self, rel: &str) -> Result<String, String> {
         let rel = checked_relative(rel.trim())?;
-        let path = self.output().join(&rel);
+        let output = self.output();
+        std::fs::create_dir_all(&output).map_err(|e| format!("Cannot create {}: {e}", output.display()))?;
+        let path = output.join(&rel);
+        ensure_inside_output(&output, &path)?;
         if path.exists() {
             return Err(format!("{} already exists", relative_name(&rel)));
         }
@@ -995,6 +1097,7 @@ impl Gallery {
         if !source.is_dir() {
             return Err(format!("No such folder: {rel}"));
         }
+        ensure_inside_output(&output, &source)?;
         let trimmed = name.trim();
         if trimmed.is_empty() || trimmed.contains(['/', '\\']) || trimmed.starts_with('.') {
             return Err("Invalid folder name".into());
@@ -1012,7 +1115,8 @@ impl Gallery {
             return Ok(new_rel);
         }
         let target = output.join(&new_buf);
-        if target.exists() && !old_rel.eq_ignore_ascii_case(&new_rel) {
+        let same_case_only = cfg!(windows) && old_rel.eq_ignore_ascii_case(&new_rel);
+        if target.exists() && !same_case_only {
             return Err(format!("{new_rel} already exists"));
         }
         self.suppress.suppress(&source);
@@ -1060,10 +1164,12 @@ impl Gallery {
     fn delete_folder_with(&self, rel: &str, remove: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
         let rel_buf = checked_relative(rel.trim())?;
         let rel_str = relative_name(&rel_buf);
-        let path = self.output().join(&rel_buf);
+        let output = self.output();
+        let path = output.join(&rel_buf);
         if !path.is_dir() {
             return Err(format!("No such folder: {rel}"));
         }
+        ensure_inside_output(&output, &path)?;
         self.suppress.suppress(&path);
         remove(&path)?;
         let prefix = format!("{rel_str}/");
@@ -1086,14 +1192,16 @@ impl Gallery {
 
     /// Opens a folder below the output folder (or the output folder itself when empty) in the file manager.
     pub fn open_folder(&self, rel: &str) -> Result<(), String> {
+        let output = self.output();
         let path = if rel.trim().is_empty() {
-            self.output()
+            output.clone()
         } else {
-            self.output().join(checked_relative(rel.trim())?)
+            output.join(checked_relative(rel.trim())?)
         };
         if !path.is_dir() {
             return Err(format!("No such folder: {rel}"));
         }
+        ensure_inside_output(&output, &path)?;
         crate::open_in_file_manager(&path)
     }
 
@@ -1105,6 +1213,7 @@ impl Gallery {
         if !dir.is_dir() {
             return Err(format!("No such folder: {folder}"));
         }
+        ensure_inside_output(&output, &dir)?;
         let mut moved = Vec::new();
         let mut errors = Vec::new();
         for rel in paths {
@@ -1220,45 +1329,62 @@ impl Gallery {
     }
 
     /// Renames multiple images in a single batch, updating `favorites.json` and `index.json` once.
+    /// If a later item fails, already-renamed items are still committed to favorites and the index.
     pub fn rename_batch(&self, renames: &[(String, String)]) -> Result<Vec<RenamedImage>, String> {
         let mut done = Vec::with_capacity(renames.len());
+        let mut first_error: Option<String> = None;
         for (rel, name) in renames {
-            done.push(self.rename_on_disk(rel, name)?);
+            match self.rename_on_disk(rel, name) {
+                Ok(entry) => done.push(entry),
+                Err(e) => {
+                    first_error = Some(e);
+                    break;
+                }
+            }
         }
-        self.with_favorites(|set| {
-            let mut fav_changed = false;
-            for (old_rel, new_rel, _) in &done {
-                if old_rel != new_rel && set.remove(old_rel) {
-                    set.insert(new_rel.clone());
-                    fav_changed = true;
-                }
-            }
-            if fav_changed {
-                let _ = self.save_favorites(set);
-            }
-        });
-        let results = self.with_index(|index| {
-            let mut out = Vec::with_capacity(done.len());
-            let mut index_changed = false;
-            for (old_rel, new_rel, target) in done {
-                let prev = if old_rel != new_rel { index.entries.remove(&old_rel) } else { None };
-                if let Ok(metadata) = std::fs::metadata(&target) {
-                    if let Some(entry) = prev {
-                        if entry.size == metadata.len() && entry.modified == modified_ms(&metadata) {
-                            index.entries.insert(new_rel.clone(), entry);
-                            index_changed = true;
-                        }
+        if !done.is_empty() {
+            self.with_favorites(|set| {
+                let mut fav_changed = false;
+                for (old_rel, new_rel, _) in &done {
+                    if old_rel != new_rel && set.remove(old_rel) {
+                        set.insert(new_rel.clone());
+                        fav_changed = true;
                     }
-                    let (image, c) = self.image(index, &new_rel, &target, &metadata);
-                    index_changed |= c || old_rel != new_rel;
-                    out.push(RenamedImage { old_path: old_rel, image });
                 }
-            }
-            if index_changed {
-                self.save_index(index);
-            }
-            out
-        });
+                if fav_changed {
+                    let _ = self.save_favorites(set);
+                }
+            });
+        }
+        let results = if done.is_empty() {
+            Vec::new()
+        } else {
+            self.with_index(|index| {
+                let mut out = Vec::with_capacity(done.len());
+                let mut index_changed = false;
+                for (old_rel, new_rel, target) in done {
+                    let prev = if old_rel != new_rel { index.entries.remove(&old_rel) } else { None };
+                    if let Ok(metadata) = std::fs::metadata(&target) {
+                        if let Some(entry) = prev {
+                            if entry.size == metadata.len() && entry.modified == modified_ms(&metadata) {
+                                index.entries.insert(new_rel.clone(), entry);
+                                index_changed = true;
+                            }
+                        }
+                        let (image, c) = self.image(index, &new_rel, &target, &metadata);
+                        index_changed |= c || old_rel != new_rel;
+                        out.push(RenamedImage { old_path: old_rel, image });
+                    }
+                }
+                if index_changed {
+                    self.save_index(index);
+                }
+                out
+            })
+        };
+        if let Some(err) = first_error {
+            return Err(err);
+        }
         Ok(results)
     }
 
@@ -1275,9 +1401,8 @@ impl Gallery {
 
     pub fn save_settings(&self, settings: &GallerySettings) -> Result<(), String> {
         settings.validate()?;
-        std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
         let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-        std::fs::write(self.settings_file(), text).map_err(|e| e.to_string())
+        write_atomic(&self.data_dir, &self.settings_file(), text.as_bytes())
     }
 
     /// Moves images to the recycle bin. Returns the paths that were removed.

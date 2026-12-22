@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -22,7 +22,7 @@ use url::{Host, Url};
 
 pub struct ComfyState {
     http: reqwest::Client,
-    sockets: Mutex<HashMap<u32, JoinHandle<()>>>,
+    sockets: Arc<Mutex<HashMap<u32, JoinHandle<()>>>>,
     next_socket_id: AtomicU32,
 }
 
@@ -30,13 +30,15 @@ impl Default for ComfyState {
     fn default() -> Self {
         Self {
             http: reqwest::Client::builder()
-                // Only loopback addresses are used; a system proxy must not get them
+                // Only loopback addresses are used; a system proxy must not get them, and
+                // redirects must not be followed to external hosts.
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(300))
                 .build()
                 .expect("failed to build the HTTP client"),
-            sockets: Mutex::new(HashMap::new()),
+            sockets: Arc::new(Mutex::new(HashMap::new())),
             next_socket_id: AtomicU32::new(1),
         }
     }
@@ -143,13 +145,19 @@ pub async fn comfy_ws_open(
     on_event: Channel<WsEvent>,
 ) -> Result<u32, String> {
     let url = parse_loopback_url(&url, &["ws"])?;
-    let (mut stream, _) = tokio_tungstenite::connect_async(url.as_str())
-        .await
-        .map_err(|e| format!("WebSocket connection failed: {e}"))?;
+    let (mut stream, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio_tungstenite::connect_async(url.as_str()),
+    )
+    .await
+    .map_err(|_| "WebSocket connection timed out".to_string())?
+    .map_err(|e| format!("WebSocket connection failed: {e}"))?;
 
     let id = state.next_socket_id.fetch_add(1, Ordering::Relaxed);
+    let sockets = state.sockets.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let mut reason = None;
+        let mut channel_open = true;
         while let Some(message) = stream.next().await {
             let event = match message {
                 Ok(Message::Text(text)) => WsEvent::Text {
@@ -169,10 +177,14 @@ pub async fn comfy_ws_open(
                 }
             };
             if on_event.send(event).is_err() {
-                return;
+                channel_open = false;
+                break;
             }
         }
-        let _ = on_event.send(WsEvent::Closed { reason });
+        if channel_open {
+            let _ = on_event.send(WsEvent::Closed { reason });
+        }
+        sockets.lock().unwrap().remove(&id);
     });
 
     state.sockets.lock().unwrap().insert(id, handle);

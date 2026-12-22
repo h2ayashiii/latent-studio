@@ -88,9 +88,9 @@ pub const SETUP_SCRIPT: &str = r#"set -eu
 echo "== ComfyUI $COMFYUI_VERSION"
 if [ -d /app/.git ]; then
   git -C /app fetch --depth 1 origin tag "$COMFYUI_VERSION"
-  git -C /app checkout -f "$COMFYUI_VERSION"
+  git -C /app checkout -f "refs/tags/$COMFYUI_VERSION"
 else
-  git clone --depth 1 --branch "$COMFYUI_VERSION" "$COMFYUI_REPOSITORY" /app
+  git clone --depth 1 --branch "$COMFYUI_VERSION" -- "$COMFYUI_REPOSITORY" /app
 fi
 mkdir -p /app/output /app/.cache
 echo "== Python venv"

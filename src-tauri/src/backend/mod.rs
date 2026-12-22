@@ -61,7 +61,6 @@ pub fn create(app: &AppHandle, home: std::path::PathBuf, output: Arc<crate::outp
     if let Err(e) = backend.ensure_default_models_dir() {
         eprintln!("{e}");
     }
-    tauri::async_runtime::block_on(backend.adopt_running());
     Ok(backend)
 }
 
@@ -86,40 +85,57 @@ pub async fn app_quit(app: AppHandle, backend: State<'_, BackendHandle>, stop_ba
 }
 
 #[tauri::command]
-pub fn backend_info(backend: State<'_, BackendHandle>) -> BackendInfo {
-    backend.0.info()
+pub async fn backend_info(backend: State<'_, BackendHandle>) -> Result<BackendInfo, String> {
+    let backend = backend.0.clone();
+    tokio::task::spawn_blocking(move || backend.info()).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn backend_save_settings(
+pub async fn backend_save_settings(
     backend: State<'_, BackendHandle>,
     settings: BackendSettings,
 ) -> Result<BackendInfo, String> {
-    backend.0.save_settings(settings)?;
-    Ok(backend.0.info())
+    let backend = backend.0.clone();
+    tokio::task::spawn_blocking(move || {
+        backend.save_settings(settings)?;
+        Ok(backend.info())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Chooses the models folder (None: the default) and watches it for the model list
 #[tauri::command]
-pub fn backend_set_models_dir(
+pub async fn backend_set_models_dir(
     app: AppHandle,
     backend: State<'_, BackendHandle>,
     models: State<'_, crate::models::ModelHandle>,
     path: Option<String>,
 ) -> Result<BackendInfo, String> {
-    backend.0.set_models_dir(path)?;
-    models.0.watch(&app);
-    Ok(backend.0.info())
+    let backend = backend.0.clone();
+    let models = models.0.clone();
+    tokio::task::spawn_blocking(move || {
+        backend.set_models_dir(path)?;
+        models.watch(&app);
+        Ok(backend.info())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Opens the models folder in the system's file manager
 #[tauri::command]
-pub fn backend_open_models(backend: State<'_, BackendHandle>) -> Result<(), String> {
-    let dir = backend.0.models_dir();
-    if !dir.is_dir() {
-        return Err(format!("Models folder not found: {}", dir.display()));
-    }
-    crate::open_in_file_manager(&dir)
+pub async fn backend_open_models(backend: State<'_, BackendHandle>) -> Result<(), String> {
+    let backend = backend.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let dir = backend.models_dir();
+        if !dir.is_dir() {
+            return Err(format!("Models folder not found: {}", dir.display()));
+        }
+        crate::open_in_file_manager(&dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -184,8 +200,13 @@ pub async fn backend_comfyui_versions() -> Result<Vec<String>, String> {
 
 /// Opens the output folder in the system's file manager
 #[tauri::command]
-pub fn backend_open_output(backend: State<'_, BackendHandle>) -> Result<(), String> {
-    let dir = backend.0.output_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    crate::open_in_file_manager(&dir)
+pub async fn backend_open_output(backend: State<'_, BackendHandle>) -> Result<(), String> {
+    let backend = backend.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let dir = backend.output_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        crate::open_in_file_manager(&dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

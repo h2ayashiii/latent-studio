@@ -28,6 +28,8 @@ import { NewFolderInput } from "./imageBrowser/NewFolderInput";
 import { NameSettings } from "./imageBrowser/Settings";
 import type { ImageBrowserProps as Props } from "./imageBrowser/types";
 
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
+
 type ImageView =
   | { kind: "generated" }
   | { kind: "favorites" }
@@ -206,7 +208,8 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   const rootName = gallery.dir?.split(/[\\/]/).filter(Boolean).pop() ?? "Image";
 
   const moveTo = async (paths: string[], target: string) => {
-    const list = items.filter((i) => i.path && paths.includes(i.path));
+    const pathSet = new Set(paths);
+    const list = items.filter((i) => i.path && pathSet.has(i.path));
     if (list.length === 0) return;
     try {
       if (target && !gallery.folders.includes(target)) {
@@ -350,11 +353,26 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
 
   // Drop selections that are no longer there
   useEffect(() => {
-    const ids = new Set(items.map((i) => i.id));
-    setSelected((s) => (Array.from(s).every((id) => ids.has(id)) ? s : new Set(Array.from(s).filter((id) => ids.has(id)))));
+    setSelected((s) => {
+      if (s.size === 0) return s;
+      const ids = new Set(items.map((i) => i.id));
+      let changed = false;
+      for (const id of s) {
+        if (!ids.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return s;
+      const next = new Set<string>();
+      for (const id of s) {
+        if (ids.has(id)) next.add(id);
+      }
+      return next;
+    });
   }, [items]);
 
-  const focus = items.find((i) => i.id === focusId) ?? null;
+  const focus = useMemo(() => items.find((i) => i.id === focusId) ?? null, [items, focusId]);
   const selectedItems = useMemo(() => shown.filter((i) => selected.has(i.id)), [shown, selected]);
 
   // Load full metadata on demand when the user selects an image in the grid
@@ -607,7 +625,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
           e.target instanceof HTMLInputElement ||
           e.target instanceof HTMLTextAreaElement ||
           e.target instanceof HTMLSelectElement;
-        if (confirm || inField) return;
+        if (confirm || menu || inField) return;
         if (e.key === "ArrowLeft") {
           e.preventDefault();
           moveFocusByKey(-1, e.shiftKey);
@@ -892,7 +910,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
                     <GalleryThumb item={item} className="fixed" />
                     <div className="model-card-sub">
                       {item.favorite && <span className="favorite-star" title="Favorite">★</span>}
-                      <span>{new Date(item.createdAt).toLocaleTimeString()}</span>
+                      <span>{TIME_FORMAT.format(item.createdAt)}</span>
                       {item.seed !== null && <span>Seed {item.seed}</span>}
                       {!item.path && <span className="muted">not saved</span>}
                     </div>

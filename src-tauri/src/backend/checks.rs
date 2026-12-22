@@ -39,9 +39,12 @@ const CU130_MIN_DRIVER: u32 = 580;
 
 /// Text of a command's output: wsl.exe writes UTF-16 (little endian)
 pub fn decode_output(bytes: &[u8]) -> String {
+    let has_le_bom = bytes.starts_with(&[0xFF, 0xFE]);
     let (pairs, _) = bytes.as_chunks::<2>();
-    // Mostly ASCII text in UTF-16: every second byte is zero
-    let utf16 = bytes.len().is_multiple_of(2) && !pairs.is_empty() && pairs.iter().filter(|p| p[1] == 0).count() * 2 >= pairs.len();
+    // UTF-16LE with BOM, or even-length output containing NUL bytes (plain UTF-8 CLI text has no NULs)
+    // such as Japanese Windows wsl.exe output where non-ASCII characters have non-zero high bytes.
+    let has_nul = pairs.iter().any(|p| p[1] == 0);
+    let utf16 = bytes.len().is_multiple_of(2) && !pairs.is_empty() && (has_le_bom || has_nul);
     if utf16 {
         let units: Vec<u16> = pairs.iter().map(|&p| u16::from_le_bytes(p)).collect();
         String::from_utf16_lossy(&units).trim_start_matches('\u{feff}').to_string()
@@ -228,7 +231,11 @@ pub async fn run_all(wslc: Option<PathBuf>, torch: TorchVariant, disk_dir: &Path
         check("gpu", "NVIDIA GPU", CheckStatus::Ok, list.join("; "))
     });
     checks.push(torch_check(torch, &found));
-    checks.push(disk_check(disk_dir));
+    let dir_owned = disk_dir.to_path_buf();
+    let disk = tokio::task::spawn_blocking(move || disk_check(&dir_owned))
+        .await
+        .unwrap_or_else(|_| check("disk", "Free disk space", CheckStatus::Info, "Could not check free space"));
+    checks.push(disk);
     checks
 }
 
@@ -251,6 +258,12 @@ mod tests {
         let text = "WSL version: 2.6.1.0\r\n";
         let bytes: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         assert_eq!(decode_output(&bytes), text);
+        let jp = "WSL バージョン: 2.5.10.0\r\n";
+        let jp_bytes: Vec<u8> = jp.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        assert_eq!(decode_output(&jp_bytes), jp);
+        let mut bom_bytes = vec![0xFF, 0xFE];
+        bom_bytes.extend("日本語のみ".encode_utf16().flat_map(|u| u.to_le_bytes()));
+        assert_eq!(decode_output(&bom_bytes), "日本語のみ");
         assert_eq!(decode_output(b"plain text"), "plain text");
     }
 

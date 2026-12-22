@@ -8,7 +8,7 @@ function absolutePath(dir: string, path: string): string {
   return `${dir.replace(/[\\/]+$/, "")}${sep}${path.split("/").join(sep)}`;
 }
 
-function buildSearchText(fields: {
+export function buildSearchText(fields: {
   prompt: string;
   negativePrompt: string;
   rawPrompt?: string | null;

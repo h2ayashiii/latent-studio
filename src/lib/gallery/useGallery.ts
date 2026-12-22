@@ -3,7 +3,7 @@ import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { GeneratedImage } from "../../types";
 import type { ImageRef } from "../comfy/client";
-import { applyItemMeta, itemFromFile, itemFromGenerated, itemFromSummary } from "./items";
+import { applyItemMeta, buildSearchText, itemFromFile, itemFromGenerated, itemFromSummary } from "./items";
 import { DEFAULT_FOLDER_FORMAT, DEFAULT_NAME_FORMAT } from "./naming";
 import type {
   GalleryFile,
@@ -58,13 +58,18 @@ export function useGallery(): Gallery {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pendingMetaRef = useRef<Map<string, Promise<GalleryItem>>>(new Map());
+  const refreshGenRef = useRef(0);
+  const inFlightRef = useRef(0);
 
   const refresh = useCallback(
     async (prune = false) => {
       if (!available) return;
+      const gen = ++refreshGenRef.current;
+      inFlightRef.current += 1;
       setLoading(true);
       try {
         const list = await invoke<GalleryList>("gallery_list", { prune });
+        if (refreshGenRef.current !== gen) return;
         setDir(list.dir);
         setFolders(list.folders ?? []);
         setFiles((prev) => {
@@ -74,19 +79,22 @@ export function useGallery(): Gallery {
               hydrated.set(`${item.path}|${item.size}|${item.createdAt}`, item);
             }
           }
-          return list.images.map((s) => {
-            const existing = hydrated.get(`${s.path}|${s.size}|${s.modified}`);
-            if (existing) {
-              return existing.favorite === !!s.favorite ? existing : { ...existing, favorite: !!s.favorite };
-            }
-            return itemFromSummary(s, list.dir);
-          });
+          return list.images
+            .map((s) => {
+              const existing = hydrated.get(`${s.path}|${s.size}|${s.modified}`);
+              if (existing) {
+                return existing.favorite === !!s.favorite ? existing : { ...existing, favorite: !!s.favorite };
+              }
+              return itemFromSummary(s, list.dir);
+            })
+            .sort((a, b) => b.createdAt - a.createdAt);
         });
         setError(null);
       } catch (e) {
-        setError(String(e));
+        if (refreshGenRef.current === gen) setError(String(e));
       } finally {
-        setLoading(false);
+        inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+        if (inFlightRef.current === 0) setLoading(false);
       }
     },
     [available],
@@ -100,11 +108,17 @@ export function useGallery(): Gallery {
       if (existing) return existing;
       const promise = invoke<GalleryImageMeta>("gallery_item_meta", { path: item.path })
         .then((meta) => {
-          const full = applyItemMeta(item, meta, dir);
+          let merged = applyItemMeta(item, meta, dir);
           setFiles((all) =>
-            all.map((i) => (i.path === item.path && i.size === item.size && i.createdAt === item.createdAt ? full : i)),
+            all.map((i) => {
+              if (i.path === item.path && i.size === item.size && i.createdAt === item.createdAt) {
+                merged = applyItemMeta(i, meta, dir);
+                return merged;
+              }
+              return i;
+            }),
           );
-          return full;
+          return merged;
         })
         .catch(() => ({ ...item, detailsLoaded: true }))
         .finally(() => {
@@ -184,7 +198,14 @@ export function useGallery(): Gallery {
         },
       });
       const item = itemFromFile(result.image, dir);
-      setFiles((list) => [item, ...list.filter((i) => i.id !== item.id)]);
+      setFiles((list) => {
+        const rest = list.filter((i) => i.id !== item.id);
+        const next = [item, ...rest];
+        if (rest.length > 0 && item.createdAt < rest[0].createdAt) {
+          next.sort((a, b) => b.createdAt - a.createdAt);
+        }
+        return next;
+      });
       return item;
     },
     [available, dir],
@@ -247,7 +268,11 @@ export function useGallery(): Gallery {
         const movedSet = new Set(paths);
         const replacements = moved.map((f) => itemFromFile(f, dir));
         const newIds = new Set(replacements.map((r) => r.id));
-        setFiles((all) => [...replacements, ...all.filter((i) => (!i.path || !movedSet.has(i.path)) && !newIds.has(i.id))]);
+        setFiles((all) =>
+          [...replacements, ...all.filter((i) => (!i.path || !movedSet.has(i.path)) && !newIds.has(i.id))].sort(
+            (a, b) => b.createdAt - a.createdAt,
+          ),
+        );
       } else {
         await refresh();
       }
@@ -284,7 +309,15 @@ export function useGallery(): Gallery {
             const nextPath = `${newPrefix}${i.path.slice(oldPrefix.length)}`;
             const nextFile = base ? `${base}${sep}${nextPath.split("/").join(sep)}` : i.file;
             const nextUrl = nextFile && isTauri() ? convertFileSrc(nextFile) : i.url;
-            return { ...i, id: nextPath, path: nextPath, file: nextFile, url: nextUrl };
+            const searchText = buildSearchText({
+              prompt: i.prompt,
+              negativePrompt: i.negativePrompt,
+              rawPrompt: i.params?.prompt,
+              model: i.model,
+              seed: i.seed,
+              path: nextPath,
+            });
+            return { ...i, id: nextPath, path: nextPath, file: nextFile, url: nextUrl, searchText };
           }),
         );
       }
@@ -305,7 +338,7 @@ export function useGallery(): Gallery {
   }, []);
 
   const items = useMemo(
-    () => [...session, ...files].sort((a, b) => b.createdAt - a.createdAt),
+    () => (session.length === 0 ? files : [...session, ...files].sort((a, b) => b.createdAt - a.createdAt)),
     [session, files],
   );
 

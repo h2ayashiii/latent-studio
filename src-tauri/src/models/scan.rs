@@ -80,28 +80,29 @@ pub fn inspect_model_file(models_dir: &Path, target: &Path) -> Option<ModelFile>
     if !is_model_file(target) {
         return None;
     }
-    let root_canon = std::fs::canonicalize(models_dir).ok()?;
     let file_canon = std::fs::canonicalize(target).ok()?;
-    let rel_from_models = file_canon.strip_prefix(&root_canon).ok()?;
-    if rel_from_models
-        .components()
-        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
-    {
-        return None;
-    }
     let meta = std::fs::metadata(target).ok()?;
     if !meta.is_file() {
         return None;
     }
-    // Match against known ComfyUI model subfolders
+    // Match against each canonicalized ComfyUI model subfolder so subfolder symlinks/junctions
+    // and Windows case differences (e.g. `Checkpoints`) are accepted while paths outside remain blocked.
     let mut matched: Option<(&str, String)> = None;
     for (kind, folders) in model_folders() {
         if *kind == "configs" {
             continue;
         }
         for folder in *folders {
-            let folder_path = root_canon.join(folder);
-            if let Ok(rel) = file_canon.strip_prefix(&folder_path) {
+            let Ok(folder_canon) = std::fs::canonicalize(models_dir.join(folder)) else {
+                continue;
+            };
+            if let Ok(rel) = file_canon.strip_prefix(&folder_canon) {
+                if rel
+                    .components()
+                    .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+                {
+                    return None;
+                }
                 let comfy_name = rel
                     .components()
                     .map(|c| c.as_os_str().to_string_lossy())
@@ -139,14 +140,35 @@ pub fn scan(models_dir: &Path) -> Vec<ModelFile> {
         }
         for folder in *folders {
             let root = models_dir.join(folder);
-            walk(&root, &root, kind, &mut files);
+            let mut visited = std::collections::HashSet::new();
+            walk(&root, &root, kind, 0, true, &mut visited, &mut files);
         }
     }
     files.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.comfy_name.to_lowercase().cmp(&b.comfy_name.to_lowercase())));
     files
 }
 
-fn walk(root: &Path, dir: &Path, kind: &str, files: &mut Vec<ModelFile>) {
+const MAX_SCAN_DEPTH: usize = 32;
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    kind: &str,
+    depth: usize,
+    check_canon: bool,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    files: &mut Vec<ModelFile>,
+) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
+    if check_canon {
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            if !visited.insert(canon) {
+                return;
+            }
+        }
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut subdirs = Vec::new();
     let mut dir_files: HashMap<String, SidecarFile> = HashMap::new();
@@ -160,7 +182,8 @@ fn walk(root: &Path, dir: &Path, kind: &str, files: &mut Vec<ModelFile>) {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
-            subdirs.push(path);
+            let is_link = entry.file_type().is_ok_and(|ft| ft.is_symlink());
+            subdirs.push((path, is_link));
             continue;
         }
         if !meta.is_file() {
@@ -198,8 +221,8 @@ fn walk(root: &Path, dir: &Path, kind: &str, files: &mut Vec<ModelFile>) {
         });
     }
 
-    for subdir in subdirs {
-        walk(root, &subdir, kind, files);
+    for (subdir, is_link) in subdirs {
+        walk(root, &subdir, kind, depth + 1, is_link, visited, files);
     }
 }
 

@@ -69,6 +69,18 @@ impl Default for BackendSettings {
 }
 
 impl BackendSettings {
+    /// Trims whitespace from string fields so saved values match what `validate` checks.
+    pub fn normalize(&mut self) {
+        self.comfyui_version = self.comfyui_version.trim().to_string();
+        self.models_dir = self
+            .models_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(String::from);
+        self.extra_args = self.extra_args.trim().to_string();
+    }
+
     /// The models folder: the chosen one, or `default`
     pub fn models_dir_or(&self, default: &Path) -> PathBuf {
         self.models_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map_or_else(|| default.to_path_buf(), PathBuf::from)
@@ -80,11 +92,12 @@ impl BackendSettings {
         }
         let version = self.comfyui_version.trim();
         if version.is_empty()
+            || version.starts_with('-')
             || !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         {
             return Err("The ComfyUI version must be a tag such as v0.48.1".into());
         }
-        if let Some(dir) = self.models_dir.as_deref().filter(|d| !d.is_empty()) {
+        if let Some(dir) = self.models_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
             if !Path::new(dir).is_dir() {
                 return Err(format!("Models folder not found: {dir}"));
             }
@@ -97,7 +110,7 @@ impl BackendSettings {
 }
 
 /// `C:\...`: the only ':' a mount source may have
-fn is_windows_drive_path(path: &str) -> bool {
+pub(crate) fn is_windows_drive_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
@@ -144,12 +157,23 @@ impl SavedBackend {
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<(), String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
         std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let file = Self::file(data_dir);
-        let temp = file.with_extension("json.tmp");
-        std::fs::write(&temp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, &file).map_err(|e| e.to_string())
+        let id = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let temp = data_dir.join(format!(".backend.json.{}.{id}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&temp, text) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e.to_string());
+        }
+        if let Err(e) = std::fs::rename(&temp, &file) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e.to_string());
+        }
+        Ok(())
     }
 
     /// Why setup has to run (again) before ComfyUI can start, or None when it is up to date.
@@ -226,11 +250,27 @@ mod tests {
         assert!(s.validate().is_ok());
         s.comfyui_version = "v1; rm -rf /".into();
         assert!(s.validate().is_err());
+        s.comfyui_version = "--upload-pack=evil".into();
+        assert!(s.validate().is_err());
         s = BackendSettings { port: 80, ..BackendSettings::default() };
         assert!(s.validate().is_err());
         s = BackendSettings { models_dir: Some("/does/not/exist".into()), ..BackendSettings::default() };
         assert!(s.validate().is_err());
         assert!(is_windows_drive_path(r"C:\Models"));
         assert!(!is_windows_drive_path(r"C:\a:b"));
+    }
+
+    #[test]
+    fn normalize_trims_fields() {
+        let mut s = BackendSettings {
+            comfyui_version: "  v0.19.0  ".into(),
+            models_dir: Some("   ".into()),
+            extra_args: "  --lowvram  ".into(),
+            ..BackendSettings::default()
+        };
+        s.normalize();
+        assert_eq!(s.comfyui_version, "v0.19.0");
+        assert_eq!(s.models_dir, None);
+        assert_eq!(s.extra_args, "--lowvram");
     }
 }

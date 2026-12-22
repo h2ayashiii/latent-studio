@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::AsyncRead;
 use tokio::process::{Child, Command};
 
 /// Environment variable with the path of the wslc executable. Used on other systems for tests,
@@ -108,7 +108,12 @@ pub async fn run_logged(
 
 /// Runs without logging the output; true when it exits with 0
 pub async fn run_quiet(wslc: &Wslc, args: &[String]) -> bool {
-    let output = command(wslc, args).stdout(Stdio::null()).stderr(Stdio::null()).status().await;
+    let output = command(wslc, args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await;
     output.is_ok_and(|status| status.success())
 }
 
@@ -129,27 +134,70 @@ pub async fn run_output(wslc: &Wslc, args: &[String]) -> Result<String, String> 
     }
 }
 
-/// Splits on `\n` and `\r`; of the parts of a line that a progress bar rewrites, keeps the last
-async fn forward_lines(stream: impl AsyncRead + Unpin, log: impl Fn(String)) {
-    let mut reader = BufReader::new(stream);
-    let mut buffer = Vec::new();
+/// Splits on `\n` and `\r` with a bounded buffer so progress bars stream smoothly without unbounded memory growth.
+async fn forward_lines(mut stream: impl AsyncRead + Unpin, log: impl Fn(String)) {
+    use tokio::io::AsyncReadExt;
+
+    const MAX_LINE_BYTES: usize = 64 * 1024;
+    let mut chunk = [0u8; 4096];
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut last_cr_emit = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap_or_else(std::time::Instant::now);
+    let mut pending_cr: Option<String> = None;
+
+    fn emit_line(
+        raw: &[u8],
+        is_cr: bool,
+        last_cr: &mut std::time::Instant,
+        pending: &mut Option<String>,
+        log: &impl Fn(String),
+    ) {
+        let text = String::from_utf8_lossy(raw);
+        let line = strip_ansi(text.trim_end_matches(['\n', '\r']));
+        if line.trim().is_empty() {
+            return;
+        }
+        if is_cr {
+            let now = std::time::Instant::now();
+            if now.duration_since(*last_cr) >= std::time::Duration::from_millis(200) {
+                *last_cr = now;
+                *pending = None;
+                log(line);
+            } else {
+                *pending = Some(line);
+            }
+        } else {
+            *pending = None;
+            log(line);
+        }
+    }
+
     loop {
-        buffer.clear();
-        match reader.read_until(b'\n', &mut buffer).await {
+        match stream.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&buffer);
-                let line = text
-                    .trim_end_matches(['\n', '\r'])
-                    .rsplit('\r')
-                    .find(|part| !part.trim().is_empty())
-                    .unwrap_or("");
-                let line = strip_ansi(line);
-                if !line.trim().is_empty() {
-                    log(line);
+            Ok(n) => {
+                for &b in &chunk[..n] {
+                    if b == b'\n' || b == b'\r' {
+                        if !buffer.is_empty() {
+                            emit_line(&buffer, b == b'\r', &mut last_cr_emit, &mut pending_cr, &log);
+                            buffer.clear();
+                        }
+                    } else {
+                        buffer.push(b);
+                        if buffer.len() >= MAX_LINE_BYTES {
+                            emit_line(&buffer, false, &mut last_cr_emit, &mut pending_cr, &log);
+                            buffer.clear();
+                        }
+                    }
                 }
             }
         }
+    }
+    if !buffer.is_empty() {
+        emit_line(&buffer, false, &mut last_cr_emit, &mut pending_cr, &log);
+    } else if let Some(line) = pending_cr {
+        log(line);
     }
 }
 

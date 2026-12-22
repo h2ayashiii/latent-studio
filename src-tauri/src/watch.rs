@@ -11,7 +11,17 @@ use notify::{RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter};
 
 const QUIET: Duration = Duration::from_millis(800);
+const MAX_WAIT: Duration = Duration::from_secs(3);
 const SUPPRESS_TTL: Duration = Duration::from_secs(3);
+
+/// Normalizes a path for map keys and prefix comparisons (case-insensitive on Windows).
+fn normalize_path(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_ascii_lowercase().replace('/', "\\"))
+    } else {
+        path.to_path_buf()
+    }
+}
 
 /// Short-lived path suppression list so the app's own file operations do not cause redundant watcher refreshes.
 #[derive(Default)]
@@ -36,7 +46,7 @@ impl WatchSuppress {
         if map.len() > 256 {
             map.retain(|_, exp| *exp > now);
         }
-        map.insert(path.to_path_buf(), deadline);
+        map.insert(normalize_path(path), deadline);
     }
 
     /// True if `path` or any of its ancestors is currently suppressed.
@@ -47,7 +57,8 @@ impl WatchSuppress {
             return false;
         }
         map.retain(|_, exp| *exp > now);
-        let mut cur: Option<&Path> = Some(path);
+        let normalized = normalize_path(path);
+        let mut cur: Option<&Path> = Some(normalized.as_path());
         while let Some(p) = cur {
             if map.contains_key(p) {
                 return true;
@@ -58,13 +69,19 @@ impl WatchSuppress {
     }
 }
 
-/// Whether a change to this path matters: hidden files and temporary files do not
-pub fn relevant(root: &Path, path: &Path) -> bool {
-    let Ok(rel) = path.strip_prefix(root) else { return false };
+fn relevant_normalized(norm_root: &Path, path: &Path) -> bool {
+    let norm_path = normalize_path(path);
+    let Ok(rel) = norm_path.strip_prefix(norm_root) else { return false };
     !rel.components().any(|c| {
         let name = c.as_os_str().to_string_lossy();
         name.starts_with('.') || name.ends_with(".tmp") || name.ends_with(".part")
     })
+}
+
+/// Whether a change to this path matters: hidden files and temporary files do not
+#[cfg(test)]
+pub fn relevant(root: &Path, path: &Path) -> bool {
+    relevant_normalized(&normalize_path(root), path)
 }
 
 /// Watches `dir` (recursively) and emits `event` after changes settle. Keep the returned watcher:
@@ -76,14 +93,16 @@ pub fn watch(
     suppress: Arc<WatchSuppress>,
 ) -> Option<notify::RecommendedWatcher> {
     let (tx, rx) = mpsc::channel::<PathBuf>();
-    let root = dir.to_path_buf();
+    let norm_root = normalize_path(dir);
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(e) = result {
             if matches!(e.kind, notify::EventKind::Access(_)) {
                 return;
             }
             for path in e.paths {
-                let _ = tx.send(path);
+                if relevant_normalized(&norm_root, &path) && !suppress.is_suppressed(&path) {
+                    let _ = tx.send(path);
+                }
             }
         }
     })
@@ -92,14 +111,20 @@ pub fn watch(
     let app = app.clone();
     std::thread::spawn(move || {
         // Ends when the watcher (and with it the sender) is dropped
-        while let Ok(first) = rx.recv() {
-            let mut changed = relevant(&root, &first) && !suppress.is_suppressed(&first);
-            while let Ok(path) = rx.recv_timeout(QUIET) {
-                changed |= relevant(&root, &path) && !suppress.is_suppressed(&path);
+        while rx.recv().is_ok() {
+            let deadline = Instant::now() + MAX_WAIT;
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let wait = QUIET.min(remaining);
+                match rx.recv_timeout(wait) {
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
             }
-            if changed {
-                let _ = app.emit(event, ());
-            }
+            let _ = app.emit(event, ());
         }
     });
     Some(watcher)

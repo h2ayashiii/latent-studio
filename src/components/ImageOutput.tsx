@@ -1,5 +1,6 @@
 import type { GeneratedImage, GenerationProgress } from "../types";
 import { SAMPLERS } from "../defaults";
+import { formatAlgorithmLabel } from "../lib/optionLists";
 import { ZoomImage } from "./ZoomImage";
 
 interface Props {
@@ -14,6 +15,8 @@ interface Props {
 
 export function ImageOutput({ outputs, selectedId, onSelect, progress, previewUrl, onImageMenu }: Props) {
   const selected = outputs.find((o) => o.id === selectedId) ?? outputs[0];
+  const progressPct =
+    progress && progress.total > 0 ? Math.min(100, Math.max(0, (progress.current / progress.total) * 100)) : 0;
 
   return (
     <div className="image-output">
@@ -32,7 +35,7 @@ export function ImageOutput({ outputs, selectedId, onSelect, progress, previewUr
               {progress.total > 1 ? ` ${progress.current}/${progress.total}` : ""}
             </div>
             <div className="progress-track">
-              <div className="progress-fill" style={{ width: `${(progress.current / progress.total) * 100}%` }} />
+              <div className="progress-fill" style={{ width: `${progressPct}%` }} />
             </div>
           </div>
         )}
@@ -61,7 +64,7 @@ export function ImageOutput({ outputs, selectedId, onSelect, progress, previewUr
             Seed {selected.seed}
             {outputs.length > 1 && selected.params.batchSize > 1 ? ` #${selected.batchIndex + 1}` : ""}
           </span>
-          <span>{SAMPLERS.find((s) => s.value === selected.params.sampler)?.label}</span>
+          <span>{formatAlgorithmLabel(selected.params.sampler, SAMPLERS)}</span>
           <span>{selected.params.steps} steps</span>
           <span>CFG {selected.params.cfg}</span>
         </div>

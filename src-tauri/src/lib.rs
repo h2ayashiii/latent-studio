@@ -61,8 +61,12 @@ pub fn run() {
             let home = backend::documents_home(app.handle())?;
             let output = Arc::new(output::OutputDir::load(&data_dir, home.join("Image")));
             app.manage(output::OutputHandle(output.clone()));
-            let backend = backend::create(app.handle(), home.clone(), output.clone())?;
-            app.manage(backend::BackendHandle(Arc::new(backend)));
+            let backend = Arc::new(backend::create(app.handle(), home.clone(), output.clone())?);
+            let adopt = backend.clone();
+            tauri::async_runtime::spawn(async move {
+                adopt.adopt_running().await;
+            });
+            app.manage(backend::BackendHandle(backend));
             let models = models::create(app.handle(), home.join("Models"))?;
             models.watch(app.handle());
             app.manage(models::ModelHandle(Arc::new(models)));

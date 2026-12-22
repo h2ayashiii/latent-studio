@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 export interface VirtualGridMetrics {
   startIndex: number;
@@ -57,6 +57,20 @@ export function computeVirtualWindow({
   return { startIndex, endIndex, offsetTop, totalHeight, columns, cardWidth, cardHeight, rowStride, gap };
 }
 
+function sameMetrics(a: VirtualGridMetrics, b: VirtualGridMetrics): boolean {
+  return (
+    a.startIndex === b.startIndex &&
+    a.endIndex === b.endIndex &&
+    a.offsetTop === b.offsetTop &&
+    a.totalHeight === b.totalHeight &&
+    a.columns === b.columns &&
+    a.cardWidth === b.cardWidth &&
+    a.cardHeight === b.cardHeight &&
+    a.rowStride === b.rowStride &&
+    a.gap === b.gap
+  );
+}
+
 export function useVirtualGrid({
   scrollRef,
   gridRef,
@@ -74,37 +88,71 @@ export function useVirtualGrid({
   cardHeightForWidth: (cardWidth: number) => number;
   overscanRows?: number;
 }): VirtualGridMetrics {
-  const [layout, setLayout] = useState({ width: 0, viewportHeight: 0, scrollTop: 0 });
+  const paramsRef = useRef({ count, minCardWidth, gap, cardHeightForWidth, overscanRows });
+  paramsRef.current = { count, minCardWidth, gap, cardHeightForWidth, overscanRows };
 
+  const [metrics, setMetrics] = useState<VirtualGridMetrics>(() =>
+    computeVirtualWindow({
+      containerWidth: 0,
+      viewportHeight: 0,
+      scrollTop: 0,
+      count,
+      minCardWidth,
+      gap,
+      cardHeightForWidth,
+      overscanRows,
+    }),
+  );
+
+  const measureRef = useRef<() => void>(() => {});
+  measureRef.current = () => {
+    const scrollEl = scrollRef.current;
+    const gridEl = gridRef.current;
+    const p = paramsRef.current;
+    if (!scrollEl || !gridEl) {
+      const next = computeVirtualWindow({
+        containerWidth: 0,
+        viewportHeight: 0,
+        scrollTop: 0,
+        ...p,
+      });
+      setMetrics((prev) => (sameMetrics(prev, next) ? prev : next));
+      return;
+    }
+    const width = gridEl.clientWidth;
+    const viewportHeight = scrollEl.clientHeight;
+    const gridOffset = Math.max(
+      0,
+      gridEl.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop,
+    );
+    const scrollTop = Math.max(0, scrollEl.scrollTop - gridOffset);
+    const next = computeVirtualWindow({
+      containerWidth: width,
+      viewportHeight,
+      scrollTop,
+      ...p,
+    });
+    setMetrics((prev) => (sameMetrics(prev, next) ? prev : next));
+  };
+
+  const hasItems = count > 0;
   useEffect(() => {
     const scrollEl = scrollRef.current;
     const gridEl = gridRef.current;
     if (!scrollEl || !gridEl) return;
 
-    const measure = () => {
-      const width = gridEl.clientWidth;
-      const viewportHeight = scrollEl.clientHeight;
-      const gridOffset = Math.max(0, gridEl.offsetTop - scrollEl.offsetTop);
-      const scrollTop = Math.max(0, scrollEl.scrollTop - gridOffset);
-      setLayout((prev) =>
-        prev.width === width && prev.viewportHeight === viewportHeight && prev.scrollTop === scrollTop
-          ? prev
-          : { width, viewportHeight, scrollTop },
-      );
-    };
-
-    measure();
+    measureRef.current();
 
     let rafId = 0;
     const onScroll = () => {
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        measure();
+        measureRef.current();
       });
     };
 
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(() => measureRef.current());
     ro.observe(scrollEl);
     ro.observe(gridEl);
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
@@ -113,16 +161,11 @@ export function useVirtualGrid({
       ro.disconnect();
       scrollEl.removeEventListener("scroll", onScroll);
     };
-  }, [scrollRef, gridRef, count]);
+  }, [scrollRef, gridRef, hasItems]);
 
-  return computeVirtualWindow({
-    containerWidth: layout.width,
-    viewportHeight: layout.viewportHeight,
-    scrollTop: layout.scrollTop,
-    count,
-    minCardWidth,
-    gap,
-    cardHeightForWidth,
-    overscanRows,
-  });
+  useLayoutEffect(() => {
+    measureRef.current();
+  }, [count, minCardWidth, gap, cardHeightForWidth, overscanRows]);
+
+  return metrics;
 }

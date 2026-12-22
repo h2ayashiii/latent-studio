@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 use super::{
     meta, percent_decode, Gallery, GalleryImage, GalleryList, GallerySettings, RenamedImage, StoreResult, CHANGED_EVENT,
@@ -45,8 +46,13 @@ pub async fn gallery_set_output(
     };
     if dir != gallery.output() {
         app.asset_protocol_scope().allow_directory(&dir, true).map_err(|e| e.to_string())?;
-        gallery.set_output(dir.clone());
-        *gallery.watcher.lock().unwrap() = crate::watch::watch(&app, &dir, CHANGED_EVENT, gallery.suppress.clone());
+        tokio::task::spawn_blocking(move || {
+            gallery.set_output(dir.clone());
+            *gallery.watcher.lock().unwrap() =
+                crate::watch::watch(&app, &dir, CHANGED_EVENT, gallery.suppress.clone());
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     }
     Ok(output.info())
 }
@@ -150,42 +156,108 @@ pub async fn image_metadata(request: tauri::ipc::Request<'_>) -> Result<meta::Im
     tokio::task::spawn_blocking(move || meta::read_bytes(&bytes)).await.map_err(|e| e.to_string())?
 }
 
-/// Saves a copy of an image of the output folder where the user chose (the file is copied unchanged)
+fn is_supported_image_bytes(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+}
+
+async fn pick_save_destination(app: &AppHandle, default_name: &str) -> Result<Option<PathBuf>, String> {
+    let clean_name = Path::new(default_name)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "image.png".into());
+    let ext = Path::new(&clean_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+        .unwrap_or("png")
+        .to_string();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&clean_name)
+        .add_filter("Image", &[ext.as_str()])
+        .save_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let Some(file_path) = rx.await.map_err(|_| "Save dialog closed unexpectedly".to_string())? else {
+        return Ok(None);
+    };
+    file_path
+        .into_path()
+        .map(Some)
+        .map_err(|e| format!("Unsupported save location: {e}"))
+}
+
+/// Saves a copy of an image of the output folder where the user chooses in the OS save dialog
+/// (the file is copied unchanged). Returns the chosen path, or None when cancelled.
 #[tauri::command]
-pub async fn gallery_export(gallery: State<'_, GalleryHandle>, path: String, dest: String) -> Result<(), String> {
-    blocking(&gallery, move |g| g.export(&path, Path::new(&dest))).await?
+pub async fn gallery_export(
+    app: AppHandle,
+    gallery: State<'_, GalleryHandle>,
+    path: String,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    let name = default_name
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or("image.png"));
+    let Some(dest) = pick_save_destination(&app, name).await? else {
+        return Ok(None);
+    };
+    let dest_str = dest.to_string_lossy().into_owned();
+    blocking(&gallery, move |g| g.export(&path, &dest)).await??;
+    Ok(Some(dest_str))
 }
 
 /// Saves an image that is not in the output folder (this session only). The bytes are the request body and
-/// the header `x-dest` (percent-encoded) is the path the user chose in the save dialog.
+/// the optional header `x-name` (percent-encoded) suggests the default file name for the OS save dialog.
 #[tauri::command]
-pub async fn gallery_export_bytes(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+pub async fn gallery_export_bytes(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<String>, String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("Expected the image bytes".into());
     };
-    let dest = request
+    if !is_supported_image_bytes(bytes) {
+        return Err("Unsupported image format".into());
+    }
+    let name = request
         .headers()
-        .get("x-dest")
+        .get("x-name")
         .and_then(|v| v.to_str().ok())
         .map(percent_decode)
-        .filter(|d| !d.is_empty())
-        .ok_or("Missing x-dest")?;
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "image.png".into());
     let bytes = bytes.clone();
+    let Some(dest) = pick_save_destination(&app, &name).await? else {
+        return Ok(None);
+    };
+    let dest_str = dest.to_string_lossy().into_owned();
     tokio::task::spawn_blocking(move || {
-        std::fs::write(&dest, bytes).map_err(|e| format!("Cannot save to {dest}: {e}"))
+        std::fs::write(&dest, bytes).map_err(|e| format!("Cannot save to {}: {e}", dest.display()))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    Ok(Some(dest_str))
 }
 
 #[tauri::command]
-pub fn gallery_settings(gallery: State<'_, GalleryHandle>) -> GallerySettings {
-    gallery.0.settings()
+pub async fn gallery_settings(gallery: State<'_, GalleryHandle>) -> Result<GallerySettings, String> {
+    blocking(&gallery, Gallery::settings).await
 }
 
 #[tauri::command]
-pub fn gallery_save_settings(gallery: State<'_, GalleryHandle>, settings: GallerySettings) -> Result<(), String> {
-    gallery.0.save_settings(&settings)
+pub async fn gallery_save_settings(
+    gallery: State<'_, GalleryHandle>,
+    settings: GallerySettings,
+) -> Result<(), String> {
+    blocking(&gallery, move |g| g.save_settings(&settings)).await?
 }
 
 #[tauri::command]

@@ -390,5 +390,38 @@ describe("file name format", () => {
     expect(promptOnly.textEncoder).toBe("qwen_3_06b_base.safetensors");
     expect(promptOnly.vae).toBe("qwen_image_vae.safetensors");
   });
+
+  it("rejects unsafe savedImage paths, invalid styles, and empty numeric parameters", () => {
+    const raw = {
+      version: 1,
+      kind: "imageToImage",
+      params: {
+        ...createDefaultParams("imageToImage"),
+        inputImage: { name: "evil.png", outputPath: "../secret.png", width: 512, height: 512 },
+        styles: [{ id: "1", name: "valid", prompt: "x", negativePrompt: "" }, { id: "2", prompt: "bad" }],
+      },
+    };
+    const parsed = paramsFromMetadata(raw);
+    expect(parsed?.params.inputImage).toEqual({ name: "evil.png", url: "", width: 512, height: 512 });
+    expect(parsed?.params.inputImage?.outputPath).toBeUndefined();
+    expect(parsed?.params.styles).toHaveLength(1);
+    expect(parsed?.params.styles[0].name).toBe("valid");
+
+    const safe = paramsFromMetadata({
+      version: 1,
+      kind: "imageToImage",
+      params: {
+        ...createDefaultParams("imageToImage"),
+        inputImage: { name: "ok.png", outputPath: "Output/ok.png", width: 512, height: 512 },
+      },
+    });
+    expect(safe?.params.inputImage?.outputPath).toBe("Output/ok.png");
+
+    const a1111 = parseParametersText("a cat\nSteps: 20, CFG scale: 7, Seed: , Denoising strength: ");
+    expect(a1111?.steps).toBe(20);
+    expect(a1111?.seed).toBeUndefined();
+    expect(a1111?.denoise).toBeUndefined();
+    expect(a1111?.cfg).toBe(7);
+  });
 });
 
