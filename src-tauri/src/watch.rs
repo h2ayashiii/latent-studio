@@ -79,6 +79,7 @@ fn relevant_normalized(norm_root: &Path, path: &Path) -> bool {
 }
 
 /// Whether a change to this path matters: hidden files and temporary files do not
+#[cfg(test)]
 pub fn relevant(root: &Path, path: &Path) -> bool {
     relevant_normalized(&normalize_path(root), path)
 }
