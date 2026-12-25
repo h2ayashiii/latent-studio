@@ -115,6 +115,7 @@ Latent Studio（Tauri）
 | [29-high-severity-audit-fixes.md](history/29-high-severity-audit-fixes.md) | コード監査における重要度「高」16項目（セキュリティ・バグ・パフォーマンス）の修正 |
 | [30-medium-severity-audit-fixes.md](history/30-medium-severity-audit-fixes.md) | コード監査における重要度「中」18項目（セキュリティ・バグ・パフォーマンス・保守性）の修正 |
 | [31-low-severity-perf-fixes.md](history/31-low-severity-perf-fixes.md) | コード監査における重要度「低」パフォーマンス項目の修正 |
+| [32-gallery-cache-and-prompt-weight.md](history/32-gallery-cache-and-prompt-weight.md) | ギャラリーサムネイルの `.thumb` 化・キャッシュ削除ボタン追加、プロンプト `Ctrl + ↑ / ↓` 強調倍率調整 |
 
 ## 7. 動作確認の分担
 

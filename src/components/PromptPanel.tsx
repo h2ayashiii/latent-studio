@@ -4,6 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { highlightPrompt } from "../lib/prompt/highlight";
 import { parsePrompt, resolveModelName } from "../lib/prompt/parse";
 import { ensureTagsLoaded, loadTags, searchRemoteTags, useTagStatus } from "../lib/prompt/tags";
+import { adjustEmphasisWeight } from "../lib/prompt/weight";
 import { useStyleLibrary } from "../lib/styles";
 import type { GenerationParams, PromptStyle } from "../types";
 import { IconButton, Menu } from "./Controls";
@@ -409,7 +410,22 @@ function PromptEditor({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!suggestion || e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.nativeEvent.isComposing) return;
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      const el = e.currentTarget;
+      if (el.selectionStart === el.selectionEnd) {
+        const result = adjustEmphasisWeight(value, el.selectionStart, e.key === "ArrowUp" ? 1 : -1);
+        if (result) {
+          e.preventDefault();
+          if (result.text !== value) onChange(result.text);
+          requestAnimationFrame(() => {
+            el.setSelectionRange(result.cursor, result.cursor);
+          });
+        }
+      }
+      return;
+    }
+    if (!suggestion || e.ctrlKey || e.metaKey || e.altKey) return;
     const count = suggestion.items.length;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();

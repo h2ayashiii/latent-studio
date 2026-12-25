@@ -286,12 +286,36 @@ fn thumbnails() {
     gallery.store("", "a.png", None, &png_with_text(600, 300, &[]), None).unwrap();
     let thumb_path = gallery.thumbnail("a.png").unwrap();
     assert!(Path::new(&thumb_path).is_file());
-    assert!(thumb_path.ends_with(".jpg"));
+    assert!(thumb_path.ends_with(".thumb"));
     assert_eq!(std::fs::read_dir(dir.path().join("cache/thumbs")).unwrap().count(), 1);
     // Thumbnails of removed files are pruned when index shrinks
     std::fs::remove_file(dir.path().join("output/a.png")).unwrap();
     gallery.list();
     assert_eq!(std::fs::read_dir(dir.path().join("cache/thumbs")).unwrap().count(), 0);
+}
+
+#[test]
+fn clear_cache_removes_index_and_thumbs_but_keeps_data() {
+    let (dir, gallery) = setup();
+    gallery.store("", "a.png", None, &png_with_text(600, 300, &[]), None).unwrap();
+    gallery.set_favorite(&["a.png".into()], true).unwrap();
+    gallery.list();
+    gallery.thumbnail("a.png").unwrap();
+    assert!(dir.path().join("cache/index.json").is_file());
+    assert_eq!(std::fs::read_dir(dir.path().join("cache/thumbs")).unwrap().count(), 1);
+    // Legacy .jpg thumbnail left behind should also be cleared
+    std::fs::write(dir.path().join("cache/thumbs/legacy.jpg"), b"old").unwrap();
+
+    let removed = gallery.clear_cache().unwrap();
+    assert_eq!(removed, 2);
+    assert!(!dir.path().join("cache/index.json").exists());
+    assert_eq!(std::fs::read_dir(dir.path().join("cache/thumbs")).unwrap().count(), 0);
+    // Favorites and output image remain intact
+    assert!(dir.path().join("data/favorites.json").is_file());
+    assert!(dir.path().join("output/a.png").is_file());
+    let listed = gallery.list();
+    assert_eq!(listed.images.len(), 1);
+    assert!(listed.images[0].favorite);
 }
 
 #[test]

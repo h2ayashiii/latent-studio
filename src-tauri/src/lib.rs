@@ -103,6 +103,7 @@ pub fn run() {
             gallery::gallery_list,
             gallery::gallery_item_meta,
             gallery::gallery_thumbnail,
+            gallery::gallery_clear_cache,
             gallery::gallery_read,
             gallery::gallery_store,
             gallery::gallery_delete,

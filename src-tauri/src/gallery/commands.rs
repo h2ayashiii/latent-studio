@@ -82,6 +82,11 @@ pub async fn gallery_thumbnail(gallery: State<'_, GalleryHandle>, path: String) 
 }
 
 #[tauri::command]
+pub async fn gallery_clear_cache(gallery: State<'_, GalleryHandle>) -> Result<usize, String> {
+    blocking(&gallery, |g| g.clear_cache()).await?
+}
+
+#[tauri::command]
 pub async fn gallery_read(gallery: State<'_, GalleryHandle>, path: String) -> Result<tauri::ipc::Response, String> {
     blocking(&gallery, move |g| g.read(&path)).await?.map(tauri::ipc::Response::new)
 }
