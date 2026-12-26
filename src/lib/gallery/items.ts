@@ -324,11 +324,16 @@ export function sortItems(items: GalleryItem[], sort: ImageSort): GalleryItem[] 
 
 /**
  * Thumbnail asset URLs resolved in this session, the most recently used last.
- * Each entry is a short `asset://` URL string pointing to the cached JPEG on disk.
+ * Each entry is a short `asset://` URL string pointing to the cached thumbnail (`.thumb`) on disk.
  */
 const thumbnails = new Map<string, Promise<string | null>>();
 const resolvedThumbnails = new Map<string, string | null>();
 const MAX_THUMBNAILS = 1000;
+
+export function clearGalleryThumbnailCache(): void {
+  thumbnails.clear();
+  resolvedThumbnails.clear();
+}
 
 export function galleryThumbKey(item: Pick<GalleryItem, "path" | "size" | "createdAt">): string {
   return `${item.path}|${item.size}|${item.createdAt}`;

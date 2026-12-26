@@ -105,6 +105,42 @@ export function OutputSettings({
   );
 }
 
+/** Clears the gallery cache (`index.json` and `thumbs/`); settings and favorites are kept */
+export function CacheSettings({ gallery, notify }: { gallery: Gallery; notify: Props["notify"] }) {
+  const [busy, setBusy] = useState(false);
+  if (!gallery.available) return null;
+  const clear = async () => {
+    setBusy(true);
+    try {
+      const removed = await gallery.clearCache();
+      notify(
+        "info",
+        removed > 0
+          ? `Cleared gallery cache (${removed} thumbnail${removed === 1 ? "" : "s"} removed)`
+          : "Cleared gallery cache",
+      );
+    } catch (e) {
+      notify("error", String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <div className="model-section-label">Cache</div>
+      <div className="name-format-row">
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => void clear()}>
+          {busy ? "Clearing..." : "Clear cache"}
+        </button>
+      </div>
+      <div className="muted small">
+        Removes the gallery index and cached thumbnails (including any older preview files). Favorites and settings are kept,
+        and the cache is rebuilt as needed.
+      </div>
+    </>
+  );
+}
+
 /** The file name format of saved images */
 export function NameSettings({
   gallery,
@@ -162,6 +198,7 @@ export function NameSettings({
   return (
     <div className="name-settings">
       <OutputSettings gallery={gallery} notify={notify} onRestartBackend={onRestartBackend} />
+      <CacheSettings gallery={gallery} notify={notify} />
       <div className="model-section-label">File name of saved images</div>
       <div className="name-format-row">
         <input

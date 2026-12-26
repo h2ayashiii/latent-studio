@@ -93,7 +93,7 @@ Latent Studio は、Windows のアプリ（このアプリ）、wslc（WSL Conta
 
 | パス | 中身 |
 |---|---|
-| `gallery\` | ギャラリーの索引（`index.json`。各画像のパラメータを読んだ結果）、サムネイル（`thumbs\`） |
+| `gallery\` | ギャラリーの索引（`index.json`。各画像のパラメータを読んだ結果）、サムネイル（`thumbs\*.thumb`。エクスプローラーでプレビューされないよう拡張子を `.thumb` にした JPEG）。Images 画面の設定の「Clear cache」で削除できる |
 | `models\` | モデルの索引（`index.json`。ファイルのハッシュ）、Civitai で見つからなかったモデルやプレビュー画像がないモデルのフォールバック記録（`civitai\`） |
 | `wslc\session\` | wslc のセッション `latent-studio` のディスク（VHD）。イメージ、ボリューム、ビルドのキャッシュが入る。バックエンドの「Uninstall」で消える。**消すとセットアップのやり直しになる** |
 | `wslc\sdk\` | WSL Containers SDK（`wslcsdk.dll`、MIT ライセンス。`NOTICE.txt` を同梱）。アプリに埋め込んであり、セッションを作るときにここに書き出して読み込む |

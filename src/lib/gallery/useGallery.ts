@@ -3,7 +3,7 @@ import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { GeneratedImage } from "../../types";
 import type { ImageRef } from "../comfy/client";
-import { applyItemMeta, buildSearchText, itemFromFile, itemFromGenerated, itemFromSummary } from "./items";
+import { applyItemMeta, buildSearchText, clearGalleryThumbnailCache, itemFromFile, itemFromGenerated, itemFromSummary } from "./items";
 import { DEFAULT_FOLDER_FORMAT, DEFAULT_NAME_FORMAT } from "./naming";
 import type {
   GalleryFile,
@@ -38,6 +38,8 @@ export interface Gallery {
   output: OutputInfo | null;
   /** Changes the output folder (null: the default) and reads the list again */
   setOutput: (path: string | null) => Promise<OutputInfo>;
+  /** Removes all gallery cache files (`index.json` and `thumbs/`) and reloads the list */
+  clearCache: () => Promise<number>;
   /** Images of this session that are not saved */
   addSession: (images: GeneratedImage[]) => void;
   remove: (items: GalleryItem[]) => Promise<number>;
@@ -337,6 +339,16 @@ export function useGallery(): Gallery {
     await invoke<void>("gallery_open_folder", { path });
   }, []);
 
+  const clearCache = useCallback(async () => {
+    if (!available) return 0;
+    const removed = await invoke<number>("gallery_clear_cache");
+    clearGalleryThumbnailCache();
+    pendingMetaRef.current.clear();
+    setFiles([]);
+    await refresh(true);
+    return removed;
+  }, [available, refresh]);
+
   const items = useMemo(
     () => (session.length === 0 ? files : [...session, ...files].sort((a, b) => b.createdAt - a.createdAt)),
     [session, files],
@@ -358,6 +370,7 @@ export function useGallery(): Gallery {
     saveSettings,
     output,
     setOutput,
+    clearCache,
     addSession,
     remove,
     move,

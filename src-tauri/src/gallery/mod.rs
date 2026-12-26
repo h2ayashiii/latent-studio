@@ -25,6 +25,8 @@ pub use meta::ImageMeta;
 
 const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 const THUMBNAIL_SIZE: u32 = 320;
+/// Non-image extension so Windows Explorer does not generate previews for cached thumbnails
+const THUMBNAIL_EXT: &str = "thumb";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -873,13 +875,47 @@ impl Gallery {
 
     fn prune_thumbnails(&self, images: &[GalleryImageSummary]) {
         let keep: HashSet<String> =
-            images.iter().map(|i| format!("{}.jpg", thumb_key(&i.path, i.size, i.modified))).collect();
+            images.iter().map(|i| format!("{}.{THUMBNAIL_EXT}", thumb_key(&i.path, i.size, i.modified))).collect();
         let Ok(entries) = std::fs::read_dir(self.thumbs_dir()) else { return };
         for entry in entries.flatten() {
             if !keep.contains(&*entry.file_name().to_string_lossy()) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+    }
+
+    /// Removes all gallery cache files (`index.json` and everything in `thumbs/`).
+    /// Keeps user data (`settings.json`, `favorites.json`). Returns the number of removed thumbnail files.
+    pub fn clear_cache(&self) -> Result<usize, String> {
+        {
+            let mut guard = self.index.lock().unwrap();
+            *guard = None;
+        }
+        match std::fs::remove_file(self.index_file()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not remove gallery index: {e}")),
+        }
+        let mut removed = 0usize;
+        let thumbs_dir = self.thumbs_dir();
+        if thumbs_dir.is_dir() {
+            let entries = std::fs::read_dir(&thumbs_dir)
+                .map_err(|e| format!("Could not read {}: {e}", thumbs_dir.display()))?;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let res = if path.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+                match res {
+                    Ok(()) => removed += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("Could not remove {}: {e}", path.display())),
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// An image in the output folder, by its relative path
@@ -902,13 +938,14 @@ impl Gallery {
         std::fs::copy(&source, dest).map(|_| ()).map_err(|e| format!("Cannot save to {}: {e}", dest.display()))
     }
 
-    /// Ensures the cached JPEG thumbnail exists on disk and returns its absolute path for the asset protocol.
+    /// Ensures the cached thumbnail exists on disk (JPEG bytes with `.thumb` extension so file
+    /// managers do not show previews) and returns its absolute path for the asset protocol.
     pub fn thumbnail(&self, rel: &str) -> Result<String, String> {
         let path = self.resolve(rel)?;
         let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
         let thumbs_dir = self.thumbs_dir();
         let thumb = thumbs_dir.join(format!(
-            "{}.jpg",
+            "{}.{THUMBNAIL_EXT}",
             thumb_key(&relative_name(&checked_relative(rel)?), metadata.len(), modified_ms(&metadata))
         ));
         if !thumb.is_file() {
