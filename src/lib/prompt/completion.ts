@@ -31,8 +31,12 @@ const TAG_KINDS = [
   { kind: "wildcard", detail: "Random line of a wildcard file" },
 ];
 
-/** What ends a word of the prompt (not a `\(` that is part of a tag name) */
-const TAG_BREAKS = new Set([",", "\n", "|", "{", "}", "<", ">", "[", "]", ":"]);
+/** Hard prompt delimiters that always start a new tag word (even without a following space) */
+const TAG_BREAKS = new Set([",", "\n", "\r", "|", "{", "}", "<", ">", "[", "]", ":", ";", "\"", "、", "。"]);
+/** Any non-letter, non-number, non-underscore, non-whitespace symbol; breaks when followed by whitespace (e.g. ". ") */
+const SYMBOL = /[^\p{L}\p{N}_\s]/u;
+/** Matches `MAX_TAG_LEN` in `src-tauri/src/tags.rs`; longer strings can never match a tag */
+const MAX_TAG_QUERY_LEN = 100;
 
 const MODEL_EXTENSION = /\.(safetensors|ckpt|pt|pth|bin|sft|gguf)$/i;
 const MAX_ITEMS = 50;
@@ -54,12 +58,21 @@ function rank(names: string[], query: string): string[] {
   return scored.slice(0, MAX_ITEMS).map((s) => s.name);
 }
 
-/** Start of the prompt word that ends at `caret`, without leading spaces */
-function wordStart(text: string, caret: number): number {
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i--) backslashes++;
+  return backslashes % 2 === 1;
+}
+
+/** Start of the prompt word that ends at `caret` on the current line, without leading spaces */
+function wordStart(text: string, caret: number, lineStart: number): number {
   let start = caret;
-  while (start > 0) {
+  while (start > lineStart) {
     const c = text[start - 1];
-    if (TAG_BREAKS.has(c) || ((c === "(" || c === ")") && text[start - 2] !== "\\")) break;
+    if (TAG_BREAKS.has(c)) break;
+    const escapedParen = (c === "(" || c === ")") && isEscaped(text, start - 1);
+    if ((c === "(" || c === ")") && !escapedParen) break;
+    if (start < caret && /\s/.test(text[start]) && !escapedParen && SYMBOL.test(c)) break;
     start--;
   }
   while (start < caret && /\s/.test(text[start])) start++;
@@ -82,14 +95,16 @@ export function tagMatchesToCompletion(matches: TagMatch[], from: number, to: nu
 
 /** Word being typed at `caret` when it is not inside `<...>` or a special syntax */
 export function getTagWordQuery(text: string, caret: number): { from: number; to: number; query: string } | null {
-  const before = text.slice(0, caret);
-  if (/<(?:lora|embedding|wildcard):[^<>\n]*$/i.test(before) || /<[a-z]*$/i.test(before)) return null;
-  if (/(?:^|[\s(])embedding:[^\s,:()<>]*$/i.test(before)) return null;
-  const start = wordStart(text, caret);
-  const word = text.slice(start, caret);
   const lineStart = text.lastIndexOf("\n", caret - 1) + 1;
-  if (/^\s*(#|\/\/)/.test(text.slice(lineStart, caret))) return null;
-  if (word.length < MIN_TAG_QUERY || word.startsWith("__") || /^[\d.\s-]+$/.test(word)) return null;
+  const lineBefore = text.slice(lineStart, caret);
+  if (/^\s*(#|\/\/)/.test(lineBefore)) return null;
+  if (/<(?:lora|embedding|wildcard):[^<>\n]*$/i.test(lineBefore) || /<[a-z]*$/i.test(lineBefore)) return null;
+  if (/(?:^|[\s(])embedding:[^\s,:()<>]*$/i.test(lineBefore)) return null;
+  const start = wordStart(text, caret, lineStart);
+  const word = text.slice(start, caret);
+  if (word.length < MIN_TAG_QUERY || word.length > MAX_TAG_QUERY_LEN || word.startsWith("__") || /^[\d.\s-]+$/.test(word)) {
+    return null;
+  }
   return { from: start, to: caret, query: word };
 }
 

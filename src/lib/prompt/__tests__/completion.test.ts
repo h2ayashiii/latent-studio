@@ -79,17 +79,33 @@ describe("getCompletions", () => {
     expect(item).toMatchObject({ label: "hatsune miku (vocaloid)", insert: "hatsune miku \\(vocaloid\\)", detail: "初音ミク · 1.5k" });
   });
 
-  it("starts a word after a comma, a parenthesis, a colon or a line break", () => {
+  it("starts a word after a comma, a parenthesis, a colon, punctuation or a line break", () => {
     expect(getCompletions("(blu", 4, sources)!.from).toBe(1);
     expect(getCompletions("a\nblu", 5, sources)!.from).toBe(2);
     expect(getCompletions("a,blu", 5, sources)!.from).toBe(2);
+    expect(getCompletions("a; blu", 6, sources)!.from).toBe(3);
+    expect(getCompletions("a。blu", 5, sources)!.from).toBe(2);
+    expect(getCompletions("a、blu", 5, sources)!.from).toBe(2);
+    expect(getCompletions('"blu', 4, sources)!.from).toBe(1);
   });
 
-  it("does not suggest words in comments, wildcards, numbers or when there is no dictionary", () => {
+  it("starts a word after any symbol followed by whitespace (such as a period and space)", () => {
+    const afterPeriod = "a girl. blu";
+    expect(getCompletions(afterPeriod, afterPeriod.length, sources)).toMatchObject({ from: 8, to: 11 });
+    const multiWord = "a girl. blue ey";
+    expect(getCompletions(multiWord, multiWord.length, sources)!.items[0].insert).toBe("blue eyes");
+    expect(getCompletions("wow! blu", 8, sources)).toMatchObject({ from: 5, to: 8 });
+    expect(getCompletions("what? blu", 9, sources)).toMatchObject({ from: 6, to: 9 });
+    expect(getCompletions("red / blu", 9, sources)).toMatchObject({ from: 6, to: 9 });
+    expect(getCompletions("a girl. ", 8, sources)).toBeNull();
+  });
+
+  it("does not suggest words in comments, wildcards, numbers, overly long text or when there is no dictionary", () => {
     expect(getCompletions("# blue", 6, sources)).toBeNull();
     expect(getCompletions("// blue", 7, sources)).toBeNull();
     expect(getCompletions("__blue", 6, sources)).toBeNull();
     expect(getCompletions("(a:1.25", 7, sources)).toBeNull();
+    expect(getCompletions("a".repeat(101), 101, sources)).toBeNull();
     expect(getCompletions("blue", 4, { ...sources, tags: null })).toBeNull();
   });
 
