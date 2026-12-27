@@ -116,6 +116,7 @@ Latent Studio（Tauri）
 | [30-medium-severity-audit-fixes.md](history/30-medium-severity-audit-fixes.md) | コード監査における重要度「中」18項目（セキュリティ・バグ・パフォーマンス・保守性）の修正 |
 | [31-low-severity-perf-fixes.md](history/31-low-severity-perf-fixes.md) | コード監査における重要度「低」パフォーマンス項目の修正 |
 | [32-gallery-cache-and-prompt-weight.md](history/32-gallery-cache-and-prompt-weight.md) | ギャラリーサムネイルの `.thumb` 化・キャッシュ削除ボタン追加、プロンプト `Ctrl + ↑ / ↓` 強調倍率調整、タグ補完の発動条件改善 |
+| [33-unified-settings.md](history/33-unified-settings.md) | 画面各所に分散していた設定（歯車）をタイトルバー右上のタブ構成 Settings ダイアログ（ComfyUI / Models / Images / Backend）に統合 |
 
 ## 7. 動作確認の分担
 

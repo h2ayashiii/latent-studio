@@ -11,6 +11,4 @@ export interface ImageBrowserProps {
   /** Renames saved images with the file name format */
   onRename: (items: GalleryItem[]) => void;
   notify: (kind: "info" | "warning" | "error", message: string) => void;
-  /** Restarts ComfyUI started by this app (to use a new output folder) */
-  onRestartBackend: () => Promise<void>;
 }

@@ -24,7 +24,6 @@ import {
   type JobSummary,
   type ModelEntry,
   type Models,
-  type ModelSettings,
   type ModelSort,
 } from "../lib/models";
 import { observeOnceVisible } from "../lib/observeVisible";
@@ -110,79 +109,6 @@ function Thumbnail({ entry, large }: { entry: ModelEntry; large?: boolean }) {
   return (
     <div className={`model-thumb ${large ? "large" : ""}`} ref={ref}>
       {src ? <img src={src} alt="" draggable={false} /> : <Icon name="file" size={large ? 40 : 28} />}
-    </div>
-  );
-}
-
-function SettingsPanel({
-  models,
-  modelsDir,
-  onChangeFolder,
-  onClose,
-  notify,
-}: {
-  models: Models;
-  modelsDir: string | null;
-  /** Opens the app settings, where the models folder is changed (ComfyUI may need a restart) */
-  onChangeFolder: () => void;
-  onClose: () => void;
-  notify: Props["notify"];
-}) {
-  const [settings, setSettings] = useState<ModelSettings | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    void models
-      .settings()
-      .then((s) => {
-        if (!cancelled) setSettings(s);
-      })
-      .catch((e) => {
-        if (!cancelled) notify("error", String(e));
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  if (!settings) return null;
-  return (
-    <div className="model-settings">
-      <label htmlFor="models-folder">Models folder</label>
-      <div className="name-format-row">
-        <input id="models-folder" className="text-input" value={modelsDir ?? ""} readOnly title={modelsDir ?? ""} />
-        <button type="button" className="secondary-button" onClick={onChangeFolder}>
-          Change...
-        </button>
-      </div>
-      <label htmlFor="civitai-key">Civitai API key (optional)</label>
-      <input
-        id="civitai-key"
-        className="text-input"
-        type="password"
-        value={settings.civitaiApiKey ?? ""}
-        placeholder="Only for models that need a Civitai login"
-        onChange={(e) => setSettings({ ...settings, civitaiApiKey: e.target.value || null })}
-      />
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={settings.showNsfwPreviews}
-          onChange={(e) => setSettings({ ...settings, showNsfwPreviews: e.target.checked })}
-        />
-        Use NSFW preview images from Civitai
-      </label>
-      <div className="dialog-row">
-        <button
-          type="button"
-          className="primary-button"
-          onClick={() => void models.saveSettings(settings).then(onClose).catch((e) => notify("error", String(e)))}
-        >
-          Save
-        </button>
-        <button type="button" className="secondary-button" onClick={onClose}>
-          Cancel
-        </button>
-      </div>
     </div>
   );
 }
@@ -448,7 +374,6 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
   const [sort, setSort] = useState<ModelSort>(loadModelsSort);
   const [selectedPath, setSelectedPath] = useState<string | null>(() => modelBrowserSession.selectedPath);
   const [editingPath, setEditingPath] = useState<string | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [renaming, setRenaming] = useState<ModelEntry | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ModelEntry | null>(null);
@@ -718,23 +643,7 @@ export function ModelBrowser({ models, kindRequest, onUse, onOpenSettings, notif
             disabled={models.busy || models.loading}
             onClick={() => void refresh().catch((e) => notify("error", String(e)))}
           />
-          <IconButton
-            icon="settings"
-            title="Model settings: models folder, Civitai"
-            active={showSettings}
-            onClick={() => setShowSettings((v) => !v)}
-          />
         </div>
-
-        {showSettings && (
-          <SettingsPanel
-            models={models}
-            modelsDir={list?.modelsDir ?? null}
-            onChangeFolder={onOpenSettings}
-            onClose={() => setShowSettings(false)}
-            notify={notify}
-          />
-        )}
 
         {models.busy && (
           <div className="models-progress">

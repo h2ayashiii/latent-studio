@@ -31,7 +31,7 @@ const SECTIONS: { title: string; rows: [string, string][] }[] = [
     title: "Files",
     rows: [
       ["Images", "Saved in the output folder by date, with the parameters in the PNG"],
-      ["Models", "Read from the models folder chosen in the backend settings; the app does not download models"],
+      ["Models", "Read from the models folder chosen in Settings > Models; the app does not download models"],
     ],
   },
 ];

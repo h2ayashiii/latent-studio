@@ -25,7 +25,6 @@ import { ContextMenu, type ContextMenuItem, type ContextMenuState } from "./Cont
 import { imageMenuItems } from "./imageMenu";
 import { Details, SOURCE_LABELS } from "./imageBrowser/Details";
 import { NewFolderInput } from "./imageBrowser/NewFolderInput";
-import { NameSettings } from "./imageBrowser/Settings";
 import type { ImageBrowserProps as Props } from "./imageBrowser/types";
 
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
@@ -71,7 +70,7 @@ function folderOf(item: GalleryItem): string | null {
 }
 
 /** Images browser: Generated Images (Output) by default, Favorite Images, All Images, and Folders */
-export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBackend, ...actions }: Props) {
+export function ImageBrowser({ gallery, onDelete, onRename, notify, ...actions }: Props) {
   const [query, setQuery] = useState(() => imageBrowserSession.query);
   const deferredQuery = useDeferredValue(query);
   /** "all", "source:<GallerySource>", or "model:<model name>" */
@@ -85,7 +84,6 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
   const [sort, setSort] = useState<ImageSort>(loadImagesSort);
   const [selected, setSelected] = useState<Set<string>>(() => new Set(imageBrowserSession.selected));
   const [focusId, setFocusId] = useState<string | null>(() => imageBrowserSession.focusId);
-  const [showSettings, setShowSettings] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [selecting, setSelecting] = useState(false);
   const anchor = useRef<string | null>(imageBrowserSession.anchor);
@@ -844,19 +842,7 @@ export function ImageBrowser({ gallery, onDelete, onRename, notify, onRestartBac
             disabled={gallery.loading}
             onClick={() => void refresh(true)}
           />
-          {gallery.available && (
-            <IconButton icon="settings" title="Output folder and file names" onClick={() => setShowSettings((v) => !v)} />
-          )}
         </div>
-
-        {showSettings && (
-          <NameSettings
-            gallery={gallery}
-            onClose={() => setShowSettings(false)}
-            notify={notify}
-            onRestartBackend={onRestartBackend}
-          />
-        )}
 
         {gallery.error && <div className="models-empty small">Could not read the output folder: {gallery.error}</div>}
         {!gallery.available && (
