@@ -1,14 +1,112 @@
-/* Backend dialog */
-/* A fixed size: the log takes the space left, so new lines or messages do not resize the dialog */
-.backend-dialog {
+/* Settings dialog (tabbed: ComfyUI, Models, Images, Backend) */
+.settings-dialog {
   width: min(760px, 94vw);
-  height: min(780px, 92vh);
+  height: min(740px, 90vh);
   display: flex;
   flex-direction: column;
 }
 
-.backend-dialog > * {
+.settings-dialog > .dialog-header {
   flex: none;
+}
+
+.settings-tabs {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+
+.settings-tab {
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.settings-tab:hover {
+  color: var(--text);
+}
+
+.settings-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.settings-panel {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.settings-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-right: 4px;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-section + .settings-section {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.settings-section .model-section-label {
+  margin-top: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.settings-section .settings-grid {
+  margin-top: 2px;
+}
+
+.settings-section .dialog-actions {
+  margin-top: 6px;
+}
+
+.settings-field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 460px;
+}
+
+.settings-field-stack .dialog-label {
+  margin-bottom: 0;
+}
+
+.settings-backend-body {
+  flex: 1 1 0;
+  min-height: 0;
+  gap: 0;
+}
+
+.settings-backend-body > * {
+  flex: none;
+}
+
+.settings-backend-body > .dialog-status {
+  margin-top: 0;
+}
+
+.settings-backend-body > .backend-log {
+  flex: 1 1 0;
+  min-height: 100px;
 }
 
 .backend-pill.backend-running .dot,
@@ -26,20 +124,6 @@
 .backend-pill.backend-needsSetup,
 .backend-pill.backend-unsupported {
   color: #fca5a5;
-}
-
-
-
-.settings-dialog {
-  width: min(620px, 94vw);
-}
-
-.settings-dialog .model-section-label {
-  margin-top: 14px;
-}
-
-.settings-dialog .settings-grid {
-  margin-top: 6px;
 }
 
 .check-list {
@@ -232,11 +316,6 @@
 
 .storage-remove {
   margin-top: 6px;
-}
-
-.backend-dialog > .backend-log {
-  flex: 1 1 0;
-  min-height: 80px;
 }
 
 .backend-log {

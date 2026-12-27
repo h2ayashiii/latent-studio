@@ -14,3 +14,4 @@
 - アイコンとインストーラー：新しいアプリのアイコン。インストーラーの画面の画像（サイドバーとヘッダー）、インストーラーとアンインストーラーのアイコンをアプリと同じに
 - ライセンス：Commons Clause を付した MIT ライセンス。第三者ソフトウェアのライセンス表示（`THIRD-PARTY-NOTICES`）をアプリに同梱
 - 保存場所の整理：設定ファイルと自動生成する `extra_model_paths.yaml` を `%LOCALAPPDATA%\LatentStudio\` にまとめ（`%APPDATA%\LatentStudio\` を使用しない）、ワイルドカードを `ドキュメント\LatentStudio\Wildcards\` に移動（既存ファイルの自動移行は行わない）
+- 設定画面の統合：タイトルバーの各コントロール・Images 画面・Models 画面に分散していた設定（歯車）をタイトルバー右上の歯車ボタン 1 つに集約し、ComfyUI / Models / Images / Backend のタブ構成に整理

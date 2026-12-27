@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BackendDialog } from "./components/BackendDialog";
 import { ConfigPanel } from "./components/ConfigPanel";
-import { ConnectionDialog } from "./components/ConnectionDialog";
-import { SettingsDialog } from "./components/SettingsDialog";
+import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
 import { CloseDialog } from "./components/CloseDialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { Panel } from "./components/Controls";
@@ -64,9 +62,7 @@ export function App() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [generationQueue, setGenerationQueue] = useState<QueuedGeneration[]>([]);
   const [runningJob, setRunningJob] = useState<QueuedGeneration | null>(null);
-  const [showConnection, setShowConnection] = useState(false);
-  const [showBackend, setShowBackend] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [askClose, setAskClose] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
@@ -199,7 +195,7 @@ export function App() {
     const info = backend.info;
     if (!info || launched.current) return;
     launched.current = true;
-    if (info.status.phase === "needsSetup") setShowBackend(true);
+    if (info.status.phase === "needsSetup") setSettingsTab("backend");
     else if (info.status.phase === "stopped" && info.settings.autoStart) startBackend();
     else if (info.status.phase === "running" && info.status.url) void connectComfy(info.status.url);
   }, [backend.info, startBackend, connectComfy]);
@@ -877,11 +873,10 @@ export function App() {
         backend={backend.info?.status ?? null}
         view={view}
         onViewChange={setView}
-        onOpenBackend={() => setShowBackend(true)}
+        onOpenBackend={() => setSettingsTab("backend")}
         onStartBackend={startBackend}
         onStopBackend={stopBackend}
-        onOpenSettings={() => setShowSettings(true)}
-        onOpenConnection={() => setShowConnection(true)}
+        onOpenSettings={() => setSettingsTab("comfyui")}
         onConnectToggle={() => (connected ? comfy.disconnect() : void comfy.connect(comfy.state.url))}
         onOpenHelp={() => setShowHelp(true)}
       />
@@ -891,7 +886,7 @@ export function App() {
             models={models}
             kindRequest={kindRequest}
             onUse={useModel}
-            onOpenSettings={() => setShowSettings(true)}
+            onOpenSettings={() => setSettingsTab("models")}
             notify={notify}
           />
         </main>
@@ -908,7 +903,6 @@ export function App() {
             onDelete={deleteImages}
             onRename={(items) => void renameImages(items)}
             notify={notify}
-            onRestartBackend={restartBackend}
           />
         </main>
       )}
@@ -989,34 +983,25 @@ export function App() {
           />
         </Panel>
       </main>
-      {showConnection && (
-        <ConnectionDialog
-          state={comfy.state}
-          onConnect={(url) => void comfy.connect(url)}
-          onDisconnect={comfy.disconnect}
-          onRefresh={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
-          onClose={() => setShowConnection(false)}
-        />
-      )}
-      {showBackend && (
-        <BackendDialog
-          backend={backend}
-          onClose={() => setShowBackend(false)}
-          notify={notify}
-        />
-      )}
       {askClose && (
         <CloseDialog onCancel={() => setAskClose(false)} onStopping={disconnectComfy} notify={notify} />
       )}
-      {showSettings && (
+      {settingsTab && (
         <SettingsDialog
+          initialTab={settingsTab}
+          comfy={comfy.state}
+          onConnectComfy={(url) => void comfy.connect(url)}
+          onDisconnectComfy={comfy.disconnect}
+          onRefreshComfy={() => void comfy.refreshOptions().catch((e) => notify("error", String(e)))}
           backend={backend}
+          models={models}
+          gallery={gallery}
           onRestartBackend={restartBackend}
           onModelsDirChanged={() => {
             modelHashes.current.clear();
             void models.refresh().catch((e) => notify("error", String(e)));
           }}
-          onClose={() => setShowSettings(false)}
+          onClose={() => setSettingsTab(null)}
           notify={notify}
         />
       )}

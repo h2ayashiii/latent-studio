@@ -26,8 +26,9 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
 | パス | 内容 |
 |---|---|
 | `src/App.tsx` | 画面全体と、プロジェクト・ギャラリー・生成の状態 |
-| `src/components/` | 各パネル（Config、Prompt、Generate、Image Output、Gallery、タイトルバー）、接続設定、通知、共通部品 |
-| `src/components/imageBrowser/` | Images 画面の部品（詳細、フォルダ、output フォルダと名前の書式の設定） |
+| `src/components/` | 各パネル（Config、Prompt、Generate、Image Output、Gallery、タイトルバー）、通知、共通部品 |
+| `src/components/settings/` | 設定画面の各タブ（ComfyUI 接続・起動設定、Models、Images、Backend） |
+| `src/components/imageBrowser/` | Images 画面の部品（詳細、フォルダ） |
 | `src/defaults.ts` | サンプラー、スケジューラー、サイズのプリセット、初期値 |
 | `src/lib/comfy/client.ts` | ComfyUI の HTTP API（一覧、キュー投入、アップロード、画像の取得、中断） |
 | `src/lib/comfy/connection.ts` | WebSocket の接続と、キュー投入から結果の取得までの実行 |
@@ -37,7 +38,7 @@ Windows 向けの `npm run tauri dev` と `tauri build` は、先に `scripts/fe
 | `src/lib/gallery/` | 生成画像の一覧・検索・呼び戻し（`useGallery.ts`）、埋め込まれたパラメータの読み書き（`metadata.ts`）、ファイル名とフォルダの書式（`naming.ts`） |
 | `src/components/Gallery.tsx`、`src/components/ImageBrowser.tsx` | 生成画面の Gallery 欄と Images 画面 |
 | `src/lib/models.ts`、`src/components/ModelBrowser.tsx` | モデル画面と検索 |
-| `src/lib/backend.ts`、`src/components/BackendDialog.tsx`、`src/components/SettingsDialog.tsx` | バックエンドの状態、インストール画面（必要なもののチェック）、設定画面 |
+| `src/lib/backend.ts`、`src/components/SettingsDialog.tsx` | バックエンドの状態と、タブ構成の設定画面（ComfyUI・Models・Images・Backend） |
 | `src/lib/useComfy.ts` | 接続の管理と、ComfyUI から取得した一覧 |
 | `src/lib/generation.ts` | 生成の実行（ComfyUI、または未接続時のダミー） |
 | `src/styles/` | 画面のスタイル（部分ごとのファイル。`src/styles.css` が順に読み込む） |

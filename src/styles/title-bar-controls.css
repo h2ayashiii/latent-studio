@@ -37,7 +37,6 @@ button.split-part:disabled {
   color: var(--text-muted);
 }
 
-.split-settings,
 .split-power {
   justify-content: center;
   width: 30px;

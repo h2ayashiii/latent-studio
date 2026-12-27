@@ -1,20 +1,19 @@
 import type { ComfyState } from "../lib/useComfy";
 import { isBusy, isInstalled, type BackendStatus } from "../lib/backend";
-import { IconButton, Menu } from "./Controls";
+import { IconButton } from "./Controls";
 import { Icon } from "./Icon";
 
 interface Props {
   comfy: ComfyState;
   /** null outside the Tauri app */
   backend: BackendStatus | null;
-  /** The install / uninstall screen */
+  /** Opens Settings on the Backend tab (install / uninstall) */
   onOpenBackend: () => void;
   onStartBackend: () => void;
   onStopBackend: () => void;
   onOpenSettings: () => void;
   view: View;
   onViewChange: (view: View) => void;
-  onOpenConnection: () => void;
   onConnectToggle: () => void;
   onOpenHelp: () => void;
 }
@@ -50,28 +49,20 @@ export function TitleBar(props: Props) {
             onStop={props.onStopBackend}
           />
         )}
-        <ComfyControl comfy={comfy} onOpen={props.onOpenConnection} onToggle={props.onConnectToggle} />
+        <ComfyControl comfy={comfy} onToggle={props.onConnectToggle} />
         <IconButton icon="help" title="Help" onClick={props.onOpenHelp} />
-        {props.backend && (
-          <Menu
-            align="right"
-            trigger={(open) => <IconButton icon="more" title="Menu" onClick={open} />}
-            items={[{ label: "Settings...", onSelect: props.onOpenSettings }]}
-          />
-        )}
+        <IconButton icon="settings" title="Settings" onClick={props.onOpenSettings} />
       </div>
     </div>
   );
 }
 
 /**
- * A control that looks like one button but has separate parts: the settings (gear) on the left, the main action
- * in the middle, and, while the feature is on, a power button on the right that turns it off.
+ * A control that looks like one button with a main status/action part and, while the feature is on,
+ * a power button on the right that turns it off.
  */
 function SplitControl({
   className,
-  settingsTitle,
-  onSettings,
   label,
   title,
   onMain,
@@ -81,11 +72,9 @@ function SplitControl({
   powerDisabled,
 }: {
   className: string;
-  settingsTitle: string;
-  onSettings: () => void;
   label: string;
   title?: string;
-  /** Without it the middle part only shows the state */
+  /** Without it the main part only shows the state */
   onMain?: () => void;
   mainDisabled?: boolean;
   /** With it the control is "on" and shows the power button */
@@ -96,9 +85,6 @@ function SplitControl({
   const on = Boolean(onPower);
   return (
     <div className={`split-control ${on ? "on" : "off"} ${className}`}>
-      <button type="button" className="split-part split-settings" title={settingsTitle} aria-label={settingsTitle} onClick={onSettings}>
-        <Icon name="settings" size={14} />
-      </button>
       {onMain ? (
         <button type="button" className="split-part split-main" title={title} disabled={mainDisabled} onClick={onMain}>
           <span className="dot" />
@@ -137,7 +123,7 @@ const BACKEND_LABELS: Record<BackendStatus["phase"], string> = {
 };
 
 /**
- * The backend (ComfyUI in WSL): gear → install / uninstall screen; middle → install or start; power → stop.
+ * The backend (ComfyUI in WSL): main → install or start; power → stop.
  * Red: not installed, green: installed (a ring while stopped), yellow: busy.
  */
 function BackendControl({
@@ -163,8 +149,6 @@ function BackendControl({
   return (
     <SplitControl
       className={`backend-${phase}`}
-      settingsTitle="Backend: install / uninstall"
-      onSettings={onOpen}
       label={BACKEND_LABELS[phase]}
       title={[hint[phase], status.message].filter(Boolean).join(" · ") || undefined}
       onMain={main}
@@ -176,14 +160,12 @@ function BackendControl({
   );
 }
 
-/** ComfyUI connection: gear → connection settings; middle → connect; power → disconnect */
-function ComfyControl({ comfy, onOpen, onToggle }: { comfy: ComfyState; onOpen: () => void; onToggle: () => void }) {
+/** ComfyUI connection: main → connect; power → disconnect */
+function ComfyControl({ comfy, onToggle }: { comfy: ComfyState; onToggle: () => void }) {
   const connected = comfy.status === "connected";
   return (
     <SplitControl
       className={comfy.status}
-      settingsTitle="ComfyUI connection settings"
-      onSettings={onOpen}
       label={connected ? "ComfyUI connected" : comfy.status === "connecting" ? "Connecting..." : "Connect ComfyUI"}
       title={
         connected
